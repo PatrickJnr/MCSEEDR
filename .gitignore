@@ -1,0 +1,13 @@
+/target
+/cache
+/worlds
+/server-jars
+/vanilla
+/output
+*.jar
+*.mca
+*.png.tmp
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/core",
+    "crates/cubiomes",
+    "crates/java",
+    "crates/renderer",
+    "crates/cli",
+    "crates/ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.90"
+
+[workspace.dependencies]
+mcseedr-core = { path = "crates/core" }
+mcseedr-cubiomes = { path = "crates/cubiomes" }
+mcseedr-java = { path = "crates/java" }
+mcseedr-renderer = { path = "crates/renderer" }
+
+anyhow = "1"
+cc = "1"
+chunker-data = "=0.2.1"
+clap = { version = "4", features = ["derive"] }
+chunker-worldgen = "=0.2.1"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[profile.dev.package.chunker-worldgen]
+opt-level = 3
+
+[profile.dev.package.chunker-data]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4

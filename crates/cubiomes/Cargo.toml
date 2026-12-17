@@ -1,0 +1,13 @@
+[package]
+name = "mcseedr-cubiomes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+mcseedr-core.workspace = true
+thiserror.workspace = true
+
+[build-dependencies]
+cc.workspace = true

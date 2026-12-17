@@ -1,0 +1,143 @@
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Camera {
+    pub eye: [f64; 3],
+    pub target: [f64; 3],
+    pub up: [f64; 3],
+    pub fov_y_deg: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraBasis {
+    pub right: [f64; 3],
+    pub up: [f64; 3],
+    pub forward: [f64; 3],
+}
+
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+pub fn normalize(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if !length.is_finite() || length < 1e-12 {
+        return None;
+    }
+    Some([v[0] / length, v[1] / length, v[2] / length])
+}
+
+impl Camera {
+    pub fn look_at(eye: [f64; 3], target: [f64; 3], fov_y_deg: f64) -> Self {
+        Self {
+            eye,
+            target,
+            up: [0.0, 1.0, 0.0],
+            fov_y_deg,
+        }
+    }
+
+    pub fn basis(&self) -> Option<CameraBasis> {
+        let forward = normalize(sub(self.target, self.eye))?;
+        let right = normalize(cross(forward, self.up))?;
+        let up = cross(right, forward);
+        Some(CameraBasis { right, up, forward })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OrbitCamera {
+    pub target: [f64; 3],
+    pub yaw_deg: f64,
+    pub pitch_deg: f64,
+    pub distance: f64,
+    pub fov_y_deg: f64,
+}
+
+impl OrbitCamera {
+    pub fn new(target: [f64; 3], yaw_deg: f64, pitch_deg: f64, distance: f64) -> Self {
+        Self {
+            target,
+            yaw_deg,
+            pitch_deg: pitch_deg.clamp(-89.0, 89.0),
+            distance: distance.max(0.5),
+            fov_y_deg: 60.0,
+        }
+    }
+
+    pub fn eye(&self) -> [f64; 3] {
+        let yaw = self.yaw_deg.to_radians();
+        let pitch = self.pitch_deg.clamp(-89.0, 89.0).to_radians();
+        let horizontal = self.distance * pitch.cos();
+        [
+            self.target[0] + horizontal * yaw.sin(),
+            self.target[1] + self.distance * pitch.sin(),
+            self.target[2] + horizontal * yaw.cos(),
+        ]
+    }
+
+    pub fn camera(&self) -> Camera {
+        Camera::look_at(self.eye(), self.target, self.fov_y_deg)
+    }
+
+    pub fn orbit(&mut self, delta_yaw_deg: f64, delta_pitch_deg: f64) {
+        self.yaw_deg = (self.yaw_deg + delta_yaw_deg).rem_euclid(360.0);
+        self.pitch_deg = (self.pitch_deg + delta_pitch_deg).clamp(-89.0, 89.0);
+    }
+
+    pub fn zoom(&mut self, factor: f64) {
+        self.distance = (self.distance * factor).clamp(0.5, 20_000.0);
+    }
+
+    pub fn pan(&mut self, right: f64, up: f64) {
+        let Some(basis) = self.camera().basis() else {
+            return;
+        };
+        for axis in 0..3 {
+            self.target[axis] += basis.right[axis] * right + basis.up[axis] * up;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Camera, OrbitCamera};
+
+    #[test]
+    fn orbit_camera_keeps_distance() {
+        let orbit = OrbitCamera::new([10.0, 70.0, -5.0], 35.0, 25.0, 80.0);
+        let eye = orbit.eye();
+        let dx = eye[0] - 10.0;
+        let dy = eye[1] - 70.0;
+        let dz = eye[2] + 5.0;
+        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+        assert!((distance - 80.0).abs() < 1e-9);
+        assert!(orbit.camera().basis().is_some());
+    }
+
+    #[test]
+    fn orbit_and_zoom_clamp() {
+        let mut orbit = OrbitCamera::new([0.0, 0.0, 0.0], 0.0, 0.0, 10.0);
+        orbit.orbit(725.0, 200.0);
+        assert!((orbit.yaw_deg - 5.0).abs() < 1e-9);
+        assert_eq!(orbit.pitch_deg, 89.0);
+        orbit.zoom(1e-9);
+        assert_eq!(orbit.distance, 0.5);
+    }
+
+    #[test]
+    fn basis_is_orthonormal() {
+        let camera = Camera::look_at([3.0, 4.0, 5.0], [0.0, 0.0, 0.0], 60.0);
+        let basis = camera.basis().unwrap();
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        assert!(dot(basis.right, basis.up).abs() < 1e-9);
+        assert!(dot(basis.right, basis.forward).abs() < 1e-9);
+        assert!((dot(basis.forward, basis.forward) - 1.0).abs() < 1e-9);
+    }
+}

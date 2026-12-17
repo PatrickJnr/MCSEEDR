@@ -1,0 +1,17 @@
+[package]
+name = "mcseedr-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mcseedr-ui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "x11"] }
+mcseedr-core.workspace = true
+mcseedr-java.workspace = true
+mcseedr-renderer.workspace = true

@@ -1,0 +1,19 @@
+[package]
+name = "mcseedr-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "mcseedr"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+mcseedr-core.workspace = true
+mcseedr-cubiomes.workspace = true
+mcseedr-java.workspace = true
+mcseedr-renderer.workspace = true
+serde_json.workspace = true
