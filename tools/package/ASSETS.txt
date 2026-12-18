@@ -1,0 +1,23 @@
+MCSEEDR runtime assets and data
+===============================
+
+This package does not bundle Minecraft game assets, server jars, client jars, worlds or textures.
+
+Official server jars
+--------------------
+- Real Java terrain for chunker-worldgen versions reads the official server jar at runtime.
+- MCSEEDR looks in a server directory, then its local cache, and downloads the jar from the official Mojang version manifest only when you request it (for example with the Load button, or mcseedr.exe server-jar --cache-dir <dir> --allow-download).
+- Default cache locations live under your user profile, outside this package and outside the MCSEEDR repository.
+- Java 1.18.2 and 1.19 load generated worldgen tables built from official server --reports output; 1.19.3 and newer read worldgen data directly from the official server jar.
+
+Textures and client assets
+--------------------------
+- Block textures, block models and entity textures are optional. MCSEEDR reads them from your local Minecraft install or a cached official client jar at runtime.
+- Without local assets, blocks render with registry map colours and entities use coloured stand-in models.
+- No texture files, models or sounds are included in this package.
+
+Accuracy
+--------
+- Chunker-worldgen versions are labelled Compatible for terrain, features, structures, caves, heightmaps and spawn. They are not claimed bit-exact for every block.
+- Cubiomes versions provide biome maps, version-appropriate structure finders and Approximate surface-height relief shading. They do not generate block terrain.
+- Bedrock 1.18 to 1.21 provide Overworld biome maps and fixed slime-chunk patterns only.

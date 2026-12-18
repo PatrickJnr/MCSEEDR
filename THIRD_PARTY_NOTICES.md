@@ -6,7 +6,7 @@ MCSEEDR is not affiliated with Mojang or Microsoft. Minecraft server data is not
 
 ## Vendored Cubiomes
 
-The C sources and tables under `native/cubiomes` come from Cubiomes (`https://github.com/Cubitect/cubiomes`), snapshot commit `e61f90580cbdd883214a8054670dacae655e59c0`. The upstream license is preserved at `native/cubiomes/LICENSE` and reproduced here:
+The C sources and tables under `native/cubiomes` come from the xpple Cubiomes fork (`https://github.com/xpple/cubiomes`) of Cubiomes (`https://github.com/Cubitect/cubiomes`), snapshot commit `c46948910da94c7a1cd4747ac1db78474dc1a531`. Small MSVC portability fixes were applied to `rng.h`, `finders.c` and `terrainnoise.c`. The upstream license is preserved at `native/cubiomes/LICENSE` and reproduced here:
 
 ```text
 MIT License
@@ -59,4 +59,4 @@ The embedded default fonts brought in by `egui`/`epaint_default_fonts` are distr
 
 ## Runtime data
 
-Official Minecraft 26.3 server data is used at runtime through the `chunker-data` crate. It is downloaded to the user's cache outside the repository and is not redistributed by MCSEEDR. Users are responsible for complying with Mojang's terms when downloading and using that data.
+Official Minecraft 1.21.4, 26.3 and 26.4 server data is used at runtime through the `chunker-data` crate. It is downloaded to the user's cache outside the repository and is not redistributed by MCSEEDR. Users are responsible for complying with Mojang's terms when downloading and using that data.

@@ -1,105 +1,136 @@
 # MCSEEDR
 
-MCSEEDR is a Minecraft seed explorer and 3D terrain viewer for desktop. It combines map-only Java seed queries for versions supported by Cubiomes (Beta 1.7 through 1.21.4 Winter Drop) with a real Java 26.3 terrain-stage chunk generator driven by official Mojang server data, plus a desktop viewer built with Rust, egui and wgpu.
+<p align="center">
+  <img src="docs/logo.png" alt="MCSEEDR grass cube logo" width="160">
+</p>
 
-MCSEEDR is not affiliated with Mojang or Microsoft. No Minecraft server jars, worlds or textures are stored in this repository; runtime data lives in a cache outside the checkout.
+<h3 align="center">Minecraft seeds, seen in 3D.</h3>
+<p align="center">A desktop seed explorer and live world viewer for real Java terrain, structures, biomes and mobs.</p>
 
-## Current status
+<p align="center">
+  <a href="README_TECH.md">Technical guide</a> ·
+  <a href="docs/ACCURACY.md">Accuracy</a> ·
+  <a href="docs/VERSION_SUPPORT.md">Version support</a> ·
+  <a href="docs/ENTITY_GALLERY.md">Entity gallery</a>
+</p>
 
-- 42 registered versions: 36 Java and 6 Bedrock.
-- 28 Java versions from Beta 1.7 to 1.21.4 Winter Drop use the vendored Cubiomes library for biomes, structures, structure viability, slime chunks and approximate spawn. These entries are map-only: terrain, caves, features and block rendering are marked Unsupported.
-- Java 26.3 uses `chunker-worldgen` and `chunker-data` 0.2.1 with the official 26.3 server data downloaded at runtime. Biomes are labelled Exact, Terrain, Heightmaps, Caves, Overworld, Nether and End are labelled Compatible, and structures, features, structure viability, slime chunks, spawn and block rendering are Unsupported.
-- Java 1.21.5, 1.21.8, 1.21.10, 1.21.11, 26.1, 26.2 and 26.4 are registered as Unsupported pending a backend. Bedrock 1.16 through 1.21 are registered as Unsupported.
-- The CLI, the Java 26.3 terrain adapter, the chunk mesher and the CPU 3D rasterizer are built and exercised against real 26.3 server data.
-- The desktop app compiles and links in release mode. Its window could not be launched in the headless build environment because no display server or GPU surface was available, so runtime interaction in a real window is not yet verified.
-- Offline by default: network access happens only through an explicit download command, button or `--allow-download` flag.
+---
 
-The complete capability matrix is in [docs/VERSION_SUPPORT.md](docs/VERSION_SUPPORT.md).
+![MCSEEDR desktop viewer on seed dasboot](docs/screenshot-viewer.png)
 
-## Quick start
+MCSEEDR is a Rust desktop app built with egui and wgpu. It reads official Mojang server and client jars at runtime, so terrain, textures, models, structures and biomes match the version you load. No jars, worlds, textures or other game assets are stored in this repository.
 
-Requirements: Rust stable (the repository pins 1.100.1 in `rust-toolchain.toml`) and a C compiler for the Cubiomes shim. No Java runtime is needed.
+## Feature tour
+
+| Area | What you get |
+|---|---|
+| **Live 3D world view** | Stream real Java chunks in perspective, orbit or fly/walk, cut the world at any Y level, and watch near chunks plus a textured far LOD ring. |
+| **Biomes and structures** | Find villages, mansions, trial chambers, ancient cities, ruined portals and more from the loaded jar's own structure data; search, sort, jump and verify. |
+| **Mobs** | 98 common mob kinds with client-jar textures; 17 kinds (cow, pig, sheep, chicken, horse, wolf, cat, rabbit, squid, cod, salmon, tropical fish, zombie, skeleton, creeper, spider, villager) use real box geometry and poses extracted from 26.x client jars by `tools/extract_models.py`. The rest are clearly labelled box approximations. |
+| **Lighting and textures** | Nearest-neighbour pixel art, biome grass/foliage/water tints, animated `.mcmeta` textures, 15-level sky/block light flood fill, ambient occlusion, day/night shading and a moving cloud sky layer. |
+| **Compare** | Search two seeds side by side, swap them, jump to the best match and export the table. |
+| **Saved seeds and cache** | Save seeds with version, dimension and camera position; export/import JSON; batch export maps and structure lists; bounded per-version chunk cache. |
+| **CLI and exports** | One `mcseedr` binary for terrain dumps, biome maps, structure search, slime chunks, entity gallery and PNG export. |
+| **Honest labels** | Every version declares Exact, Compatible, Approximate or Unsupported. Missing data returns nothing or an error, never fake blocks. |
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Entity gallery](docs/entity-gallery.png) | ![GPU entity translucency check](docs/gpu-entity-translucency.png) |
+| **Entity gallery** — every mob kind and variant checked offscreen | **GPU translucency** — slime, phantom and ghast checked pixel by pixel |
+
+Narrative details of the Round 31 desert village check are in [docs/ACCURACY.md](docs/ACCURACY.md).
+
+## Run MCSEEDR
+
+**Requirements:** Rust stable, a C compiler for Cubiomes, and a desktop GPU supported by wgpu. Java is not needed to run the app; the model extraction tool uses `javap` only when you regenerate extracted data.
 
 ```sh
-cd MCSEEDR
 cargo build --workspace --release
-./target/release/mcseedr versions --edition java
-```
-
-On Windows the binaries are under `target\release\` with `.exe` suffixes.
-
-### Map-only queries
-
-```sh
-./target/release/mcseedr seed --edition java "hello"
-./target/release/mcseedr biome --version 1.18 --seed 262 0 0
-./target/release/mcseedr biomes --version 1.20 --seed 12345 --x=-512 --z=-512 --width 128 --height 128 --scale 4 --cell-size 4 --png biomes.png
-./target/release/mcseedr structures --version 1.20 --seed 12345 --kind village --radius 1500 --limit 5
-./target/release/mcseedr structures --version 1.20 --seed 3055141959546 --kind stronghold --radius 0 --limit 3
-./target/release/mcseedr spawn --version 1.20 --seed 3055141959546
-./target/release/mcseedr slime --seed 12345 --radius 4 --limit 5
-```
-
-Biome and structure results are Cubiomes maps. Structure statuses are biome- or ring-viability checks, not block confirmation. Add `--json` to commands that support it for machine-readable output.
-
-### Real Java 26.3 terrain
-
-Download the official 26.3 server jar into the cache outside the repository, then generate and render a terrain-stage chunk:
-
-```sh
-./target/release/mcseedr server-jar --cache-dir /tmp/mcseedr-cache/data --allow-download
-./target/release/mcseedr terrain --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2 --cache-dir /tmp/mcseedr-cache/data
-./target/release/mcseedr render --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2 --chunk-radius 2 --width 1280 --height 720 --out terrain.png --cache-dir /tmp/mcseedr-cache/data
-```
-
-Use `MCSEEDR_CACHE_DIR` or `--cache-dir` to choose the cache location. `terrain` labels its output as terrain-stage only: structures, features, beardifier, lighting and world spawn are not applied. Nether renders hide blocks above y=100 by default so the roof does not block the camera; `--cut-y` overrides that.
-
-### Desktop app
-
-```sh
 cargo run --release -p mcseedr-ui
 ```
 
-The app uses `eframe` 0.38.1 with the wgpu backend. On first use, if the 26.3 server jar is already in the cache, it loads the data and generates the default scene (Java 26.3, seed 20261130, Overworld, chunk 9, 2, radius 2). Otherwise click **Load 26.3 data and generate** to download the official server jar into the cache. Choose a version, seed, dimension, center chunk and radius on the left, then generate. Drag in the viewport to orbit, scroll to zoom, and double-click or press **Reset camera** to restore the view. The right panel shows scene and render timings.
+On Windows, start `target\release\mcseedr-ui.exe` directly. Pick a version, press **Load**, and the viewer streams seed `dasboot` around 0,0. If the server jar is not cached, press Load again to download it.
 
-The viewport image is produced by the CPU rasterizer and presented as a texture through the wgpu egui backend. A direct GPU mesh pipeline is not implemented yet. Only Java 26.3 has a 3D backend in this build; other versions are listed so their capability status is visible, with map-only use directed to the CLI.
+### Controls
 
-## Repository layout
+- **Orbit:** drag to orbit, right-drag or Shift-drag to pan, wheel to zoom, double-click to reset.
+- **Fly (F):** look with the mouse; W A S D move; Space up; Ctrl down; Shift boost; wheel changes speed.
+- **Walk (G):** W A S D, Space jump, Shift sprint, with gravity and collision.
+- **Shortcuts:** F1 help, F2 screenshot, F3 frame rate overlay, Esc closes dialogs.
 
-```text
-MCSEEDR/
-  crates/
-    core/       versions, editions, seeds, biomes, structures, coordinates, voxel trait, cache paths
-    cubiomes/   safe Rust wrapper over the vendored Cubiomes C library
-    java/       Java 26.3 server-data loader and terrain-stage chunk adapter
-    renderer/   chunk mesher, orbit camera, CPU z-buffer rasterizer, PNG writer
-    cli/        `mcseedr` command line tool and CLI integration tests
-    ui/         `mcseedr-ui` desktop application
-  native/cubiomes/  vendored Cubiomes sources, license and the MCSEEDR C shim
-  tests/fixtures/   JSON fixtures used by CLI integration tests
-  tools/            verification helper scripts
-  docs/             architecture, accuracy, version support, research, development and ADR notes
+The top bar holds edition, version, seed actions, dimension tabs and capability chips. The left rail opens World, Biomes, Structures, Find, Compare, Waypoints, Display, Go to, Export and Help. Menu holds Share coordinates, About and Keys.
+
+## Version support
+
+MCSEEDR lists **49 versions: 43 Java and 6 Bedrock.** The full generated matrix is in [docs/VERSION_SUPPORT.md](docs/VERSION_SUPPORT.md).
+
+| Group | Count | What you get |
+|---|---:|---|
+| Classic Java, Beta 1.7 to 1.19.2 (excluding 1.18.2, 1.19 and 1.19.3) | 22 | Cubiomes biomes, structure finder, slime chunks, approximate spawn and relief maps |
+| Modern Java, 1.18.2 to 26.4 | 21 | Real terrain, caves, structures, features, lighting, spawn, entities and block rendering |
+| Bedrock 1.18 to 1.21 | 4 | Overworld biome maps and fixed slime chunks |
+| Bedrock 1.16 and 1.17 | 2 | Unsupported: returns no fake terrain |
+
+Entity model extraction from jars works for **26.1, 26.2, 26.3 and 26.4** (17 of 17 listed common kinds). Cached pre-26 client jars use obfuscated class names, so those versions report 0 jar-extracted models and keep the labelled approximations.
+
+## CLI basics
+
+```sh
+mcseedr -seed dasboot
+mcseedr -seed dasboot -chunksize 32 -pos 0,0 -out map.png
+mcseedr terrain --version 1.21.1 --seed dasboot --chunk-x -47 --chunk-z 312
+mcseedr biomes --edition bedrock --version 1.20 --seed dasboot --x=-512 --z=-512 --width 128 --height 128 --scale 4 --png bedrock.png
+mcseedr structures --version 1.20 --seed 12345 --kind village --radius 1500 --limit 5
+mcseedr slime --version 26.3 --seed 12345 --radius 4 --limit 5
+mcseedr textures --version 1.21.3 --out atlas.png
+mcseedr entities --version 26.3 --out gallery.png
+mcseedr versions --edition java --matrix
 ```
+
+## Development
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+python tools/check-docs.py
+cargo build --workspace --release
+```
+
+Regenerate jar-extracted entity data from an unobfuscated client jar:
+
+```sh
+python tools/extract_models.py --jar "%LOCALAPPDATA%/MCSEEDR/jars/26.3/client-26.3.jar" --out dist/models.json
+python tools/render_extracted.py --json dist/models.json --out crates/renderer/src/extracted_models.rs
+```
+
+Build the standalone Windows x64 zip:
+
+```sh
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1 -SkipBuild
+```
+
+The zip is written to `dist/MCSEEDR-0.1.0-windows-x64.zip`. It contains the viewer, CLI, README, notices and license; no game jars, assets or worlds.
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Accuracy and verification](docs/ACCURACY.md)
+- **[README_TECH.md](README_TECH.md)** — architecture, internals, accuracy, tests and packaging
 - [Version support](docs/VERSION_SUPPORT.md)
-- [Research notes](docs/RESEARCH.md)
+- [Accuracy and verification](docs/ACCURACY.md)
+- [Architecture](docs/ARCHITECTURE.md)
 - [Development](docs/DEVELOPMENT.md)
-- [ADR 0001: technology stack](docs/adr/0001-stack.md)
+- [Bedrock support](docs/BEDROCK.md)
+- [Research notes](docs/RESEARCH.md)
+- [Entity gallery](docs/ENTITY_GALLERY.md)
 - [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [License](LICENSE)
 
-## Known limitations
+## Credits
 
-- Java 26.3 output is the terrain stage only. Structures, features (including trees and vegetation), the beardifier, lighting, block entities, entities and world spawn are absent.
-- Block colors are temporary map/fallback colors from the registry, not Minecraft textures. Non-full-cube blocks such as plants and fences are not meshed. Water uses a simple translucent pass; lava is opaque.
-- The mesher works chunk by chunk and does not cull faces across chunk boundaries, so boundary faces are duplicated. Triangles with a vertex behind the near plane are dropped rather than clipped.
-- The GUI runs chunk generation and rasterization synchronously on the UI thread.
-- No block-for-block comparison against a running vanilla 26.3 client or server has been performed by this project. The Exact biome label for 26.3 comes from upstream chunker-worldgen tests; no Java runtime was available in the build environment to rerun a JVM oracle.
-- Cubiomes stops at 1.21.4 Winter Drop in the vendored snapshot. Newer versions and Bedrock have no backend yet.
+Creator **Patrick Jr.**
 
-## License
+Third-party credits: Cubiomes by Extreme4all and contributors, chunker-worldgen and chunker-data, Rust, egui and eframe, wgpu, bytemuck, serde_json, ureq, zip, sha1 and png. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-MCSEEDR is released under the MIT License; see [LICENSE](LICENSE). Third-party components and their licenses are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MCSEEDR is released under the MIT License. See [LICENSE](LICENSE). MCSEEDR is not affiliated with Mojang or Microsoft.

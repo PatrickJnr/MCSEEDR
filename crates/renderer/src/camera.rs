@@ -105,6 +105,95 @@ impl OrbitCamera {
     }
 }
 
+pub fn mat4_mul(a: [[f32; 4]; 4], b: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for col in 0..4 {
+        for row in 0..4 {
+            let mut sum = 0.0f32;
+            for k in 0..4 {
+                sum += a[k][row] * b[col][k];
+            }
+            out[col][row] = sum;
+        }
+    }
+    out
+}
+
+pub fn perspective_matrix(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
+    let f = 1.0 / (fov_y_rad * 0.5).tan();
+    let mut m = [[0.0f32; 4]; 4];
+    m[0][0] = f / aspect.max(1e-4);
+    m[1][1] = f;
+    m[2][2] = far / (near - far);
+    m[2][3] = -1.0;
+    m[3][2] = (far * near) / (near - far);
+    m
+}
+
+pub fn look_at_view(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
+    let eye = [eye[0] as f64, eye[1] as f64, eye[2] as f64];
+    let target = [target[0] as f64, target[1] as f64, target[2] as f64];
+    let up = [up[0] as f64, up[1] as f64, up[2] as f64];
+    let forward = normalize(sub(target, eye)).unwrap_or([0.0, 0.0, -1.0]);
+    let right = normalize(cross(forward, up)).unwrap_or([1.0, 0.0, 0.0]);
+    let true_up = cross(right, forward);
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut m = [[0.0f32; 4]; 4];
+    m[0] = [
+        right[0] as f32,
+        true_up[0] as f32,
+        -(forward[0] as f32),
+        0.0,
+    ];
+    m[1] = [
+        right[1] as f32,
+        true_up[1] as f32,
+        -(forward[1] as f32),
+        0.0,
+    ];
+    m[2] = [
+        right[2] as f32,
+        true_up[2] as f32,
+        -(forward[2] as f32),
+        0.0,
+    ];
+    m[3] = [
+        -dot(right, eye) as f32,
+        -dot(true_up, eye) as f32,
+        dot(forward, eye) as f32,
+        1.0,
+    ];
+    m
+}
+
+pub fn view_projection_matrix(
+    eye_rel: [f32; 3],
+    target_rel: [f32; 3],
+    fov_y_deg: f64,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> [[f32; 4]; 4] {
+    let view = look_at_view(eye_rel, target_rel, [0.0, 1.0, 0.0]);
+    let proj = perspective_matrix(
+        fov_y_deg.clamp(1.0, 179.0).to_radians() as f32,
+        aspect,
+        near,
+        far,
+    );
+    mat4_mul(proj, view)
+}
+
+pub fn project_ndc(mvp: &[[f32; 4]; 4], point: [f32; 3]) -> Option<[f32; 2]> {
+    let x = mvp[0][0] * point[0] + mvp[1][0] * point[1] + mvp[2][0] * point[2] + mvp[3][0];
+    let y = mvp[0][1] * point[0] + mvp[1][1] * point[1] + mvp[2][1] * point[2] + mvp[3][1];
+    let w = mvp[0][3] * point[0] + mvp[1][3] * point[1] + mvp[2][3] * point[2] + mvp[3][3];
+    if w <= 1e-5 {
+        return None;
+    }
+    Some([x / w, y / w])
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Camera, OrbitCamera};

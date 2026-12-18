@@ -11,7 +11,16 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+chunker-data.workspace = true
 eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "x11"] }
 mcseedr-core.workspace = true
+mcseedr-cubiomes.workspace = true
+mcseedr-export.workspace = true
 mcseedr-java.workspace = true
 mcseedr-renderer.workspace = true
+png.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+winresource = "0.1"

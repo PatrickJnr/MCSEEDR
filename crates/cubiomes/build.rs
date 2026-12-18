@@ -11,7 +11,17 @@ fn main() {
         "layers.c",
         "noise.c",
         "quadbase.c",
+        "sin.c",
+        "terrainnoise.c",
         "util.c",
+        "xrms.c",
+        "features/abandoned_camp.c",
+        "features/end_city.c",
+        "features/fortress.c",
+        "features/mineshaft.c",
+        "features/ocean_ruin.c",
+        "features/overworld_fossil.c",
+        "features/stronghold.c",
         "mcseedr_shim.c",
     ];
     let mut build = cc::Build::new();

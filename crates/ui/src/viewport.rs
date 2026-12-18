@@ -1,0 +1,182 @@
+use eframe::egui;
+use eframe::egui_wgpu::{self, wgpu};
+use mcseedr_core::AtlasImage;
+use mcseedr_renderer::{Camera, FrameGlobals, RenderChunk, TranslucencyState, VoxelRenderer};
+use std::sync::{Arc, Mutex};
+
+pub struct ReadbackImage {
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_row: u32,
+    pub pixels: Vec<u8>,
+    pub bgra: bool,
+    pub srgb: bool,
+    pub globals: FrameGlobals,
+    pub camera: Camera,
+}
+
+struct PendingReadback {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    bytes_per_row: u32,
+    bgra: bool,
+    srgb: bool,
+    requested: bool,
+    globals: FrameGlobals,
+    camera: Camera,
+}
+
+#[derive(Default)]
+pub struct ReadbackState {
+    requested: bool,
+    pending: Option<PendingReadback>,
+    result: Option<Result<ReadbackImage, String>>,
+}
+
+impl ReadbackState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn request(&mut self) {
+        self.requested = true;
+    }
+
+    pub fn take_result(&mut self) -> Option<Result<ReadbackImage, String>> {
+        self.result.take()
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct GpuStats {
+    pub visible_chunks: usize,
+    pub gpu_chunks: usize,
+    pub queued_uploads: usize,
+    pub uploaded_this_frame: usize,
+    pub triangles_drawn: u64,
+    pub translucent_triangles_drawn: u64,
+    pub translucency: TranslucencyState,
+    pub translucent_resorts: u64,
+    pub rendered_frames: u64,
+    pub last_render_us: f32,
+}
+
+pub struct ViewportCallback {
+    pub size_px: [u32; 2],
+    pub globals: FrameGlobals,
+    pub chunks: Arc<Vec<RenderChunk>>,
+    pub stats: Arc<Mutex<GpuStats>>,
+    pub atlas_id: u64,
+    pub atlas: Option<Arc<AtlasImage>>,
+    pub readback: Arc<Mutex<ReadbackState>>,
+    pub camera: Camera,
+}
+
+impl egui_wgpu::CallbackTrait for ViewportCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(renderer) = callback_resources.get_mut::<VoxelRenderer>() else {
+            return Vec::new();
+        };
+        let started = std::time::Instant::now();
+        let frame = renderer.render(
+            device,
+            queue,
+            encoder,
+            self.size_px,
+            &self.globals,
+            &self.chunks,
+            self.atlas_id,
+            self.atlas.as_deref(),
+            &self.camera,
+        );
+        if let Ok(mut state) = self.readback.lock() {
+            if let Some(pending) = state.pending.as_mut() {
+                if !pending.requested {
+                    let buffer = pending.buffer.clone();
+                    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+                    pending.requested = true;
+                }
+                let _ = device.poll(wgpu::PollType::Poll);
+                let read = pending.buffer.slice(..).get_mapped_range();
+                if let Ok(data) = read {
+                    let pixels = data.to_vec();
+                    drop(data);
+                    pending.buffer.unmap();
+                    let image = ReadbackImage {
+                        width: pending.width,
+                        height: pending.height,
+                        bytes_per_row: pending.bytes_per_row,
+                        pixels,
+                        bgra: pending.bgra,
+                        srgb: pending.srgb,
+                        globals: pending.globals.clone(),
+                        camera: pending.camera,
+                    };
+                    state.result = Some(Ok(image));
+                    state.pending = None;
+                }
+            }
+            if state.requested && state.pending.is_none() {
+                state.requested = false;
+                if let Some((buffer, size, bytes_per_row, bgra, srgb)) =
+                    renderer.copy_viewport_to_buffer(device, encoder)
+                {
+                    state.pending = Some(PendingReadback {
+                        buffer,
+                        width: size[0],
+                        height: size[1],
+                        bytes_per_row,
+                        bgra,
+                        srgb,
+                        requested: false,
+                        globals: self.globals.clone(),
+                        camera: self.camera,
+                    });
+                } else {
+                    state.result = Some(Err("viewport is not ready".to_string()));
+                }
+            }
+        }
+        if let Ok(mut stats) = self.stats.lock() {
+            stats.visible_chunks = frame.visible_chunks;
+            stats.gpu_chunks = frame.gpu_chunks;
+            stats.queued_uploads = frame.queued_uploads;
+            stats.uploaded_this_frame = frame.uploaded_this_frame;
+            stats.triangles_drawn = frame.triangles_drawn;
+            stats.translucent_triangles_drawn = frame.translucent_triangles_drawn;
+            stats.translucency = frame.translucency;
+            stats.translucent_resorts = frame.translucent_resorts;
+            stats.rendered_frames += 1;
+            stats.last_render_us = started.elapsed().as_secs_f32() * 1_000_000.0;
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &egui_wgpu::CallbackResources,
+    ) {
+        if let Some(renderer) = callback_resources.get::<VoxelRenderer>() {
+            renderer.paint(render_pass);
+        }
+    }
+}
+
+pub fn install_renderer(render_state: &egui_wgpu::RenderState) {
+    let renderer = VoxelRenderer::new(&render_state.device, render_state.target_format);
+    render_state
+        .renderer
+        .write()
+        .callback_resources
+        .insert(renderer);
+}

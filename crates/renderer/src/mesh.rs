@@ -1,10 +1,15 @@
+use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{VoxelBlock, VoxelFluid, VoxelSource};
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub color: [u8; 4],
+    pub uv: [f32; 2],
+    pub anim: f32,
+    pub light: f32,
+    pub glow: f32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -128,6 +133,10 @@ fn emit_face(
             z as f32 + corner[2],
         ],
         color: shaded,
+        uv: [0.5, 0.5],
+        anim: 0.0,
+        light: 1.0,
+        glow: 0.0,
     };
     let a = point(&face.corners[0]);
     let b = point(&face.corners[1]);
@@ -267,26 +276,14 @@ mod tests {
         fn stone(&mut self, x: i32, y: i32, z: i32) {
             self.blocks.insert(
                 (x, y, z),
-                VoxelBlock {
-                    color: [125, 125, 125],
-                    air: false,
-                    opaque: true,
-                    full_cube: true,
-                    fluid: VoxelFluid::None,
-                },
+                VoxelBlock::untextured([125, 125, 125], true, true, VoxelFluid::None),
             );
         }
 
         fn water(&mut self, x: i32, y: i32, z: i32) {
             self.blocks.insert(
                 (x, y, z),
-                VoxelBlock {
-                    color: [52, 104, 220],
-                    air: false,
-                    opaque: false,
-                    full_cube: false,
-                    fluid: VoxelFluid::Water,
-                },
+                VoxelBlock::untextured([52, 104, 220], false, false, VoxelFluid::Water),
             );
         }
     }

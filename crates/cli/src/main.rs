@@ -1,16 +1,26 @@
-use anyhow::{Result, anyhow, bail};
-use clap::{Args, Parser, Subcommand};
+use anyhow::{Context, Result, anyhow, bail};
+use chunker_data::McVersion;
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use mcseedr_core::{
-    BiomeId, Dimension, Edition, Seed, StructureKind, VersionEntry, default_cache_dir, find,
-    for_edition, matrix_markdown,
+    Aspect, BiomeId, Dimension, Edition, Seed, StructureKind, VersionEntry, VoxelSource,
+    default_cache_dir, find, for_edition, is_bedrock_slime_chunk, is_slime_chunk, jar_version_ids,
+    matrix_markdown,
 };
 use mcseedr_cubiomes::{
-    BiomeGrid, CubiomesGenerator, GenFlags, GridPos, biome_color, biome_name, is_slime_chunk,
-    structure_config, structure_pos,
+    BiomeGrid, CubiomesGenerator, GenFlags, GridPos, biome_color, biome_name,
+    is_structure_supported, shaded_relief_color, structure_config, structure_pos,
+    supported_structures,
 };
-use mcseedr_java::{ChunkData, Java263Data, top_visible_y};
-use mcseedr_renderer::{OrbitCamera, RenderOptions, mesh_chunk_cropped, render_meshes, write_png};
-use std::collections::BTreeMap;
+use mcseedr_export::{ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready};
+use mcseedr_java::{
+    BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, Java263Data,
+    legacy_block_name, load_entity_variants, top_visible_y,
+};
+use mcseedr_renderer::{
+    EntityVariantTexture, GpuMeshOptions, LightingMode, OrbitCamera, RenderOptions, mesh_gpu_chunk,
+    render_entity_gallery, render_gpu_meshes, write_png,
+};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -21,8 +31,34 @@ use std::time::Instant;
     about = "MCSEEDR seed explorer and real terrain generator"
 )]
 struct Cli {
+    #[arg(long, allow_hyphen_values = true)]
+    seed: Option<String>,
+    #[arg(long)]
+    ver: Option<String>,
+    #[arg(long)]
+    dimension: Option<String>,
+    #[arg(long)]
+    chunksize: Option<u32>,
+    #[arg(long, allow_hyphen_values = true)]
+    pos: Option<String>,
+    #[arg(long, allow_hyphen_values = true)]
+    out: Option<PathBuf>,
+    #[arg(long)]
+    scale: Option<u32>,
+    #[arg(long)]
+    jars_dir: Option<PathBuf>,
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+    #[arg(long)]
+    server_jar: Option<PathBuf>,
+    #[arg(long)]
+    client_jar: Option<PathBuf>,
+    #[arg(long)]
+    threads: Option<usize>,
+    #[arg(long)]
+    no_download: bool,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -35,7 +71,7 @@ struct DataArgs {
     allow_download: bool,
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 enum Command {
     Versions {
         #[arg(long)]
@@ -51,6 +87,8 @@ enum Command {
         input: String,
     },
     Biome {
+        #[arg(long, default_value = "java")]
+        edition: String,
         #[arg(long)]
         version: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -71,6 +109,8 @@ enum Command {
         z: i32,
     },
     Biomes {
+        #[arg(long, default_value = "java")]
+        edition: String,
         #[arg(long)]
         version: String,
         #[arg(long, allow_hyphen_values = true)]
@@ -96,6 +136,8 @@ enum Command {
         #[arg(long)]
         large_biomes: bool,
         #[arg(long)]
+        relief: bool,
+        #[arg(long)]
         png: Option<PathBuf>,
         #[arg(long)]
         json: bool,
@@ -115,8 +157,12 @@ enum Command {
         radius: f64,
         #[arg(long)]
         attempts_only: bool,
+        #[arg(long)]
+        list: bool,
         #[arg(long, default_value_t = 50)]
         limit: usize,
+        #[arg(long)]
+        verify: bool,
         #[arg(long)]
         json: bool,
     },
@@ -125,10 +171,14 @@ enum Command {
         version: String,
         #[arg(long, allow_hyphen_values = true)]
         seed: String,
+        #[command(flatten)]
+        data: DataArgs,
         #[arg(long)]
         json: bool,
     },
     Slime {
+        #[arg(long, default_value = "java")]
+        edition: String,
         #[arg(long, allow_hyphen_values = true)]
         seed: String,
         #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
@@ -200,6 +250,52 @@ enum Command {
         #[command(flatten)]
         data: DataArgs,
     },
+    Textures {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        jars_dir: Option<PathBuf>,
+        #[arg(long)]
+        client_jar: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    Entities {
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        jars_dir: Option<PathBuf>,
+        #[arg(long)]
+        client_jar: Option<PathBuf>,
+        #[arg(long)]
+        out: Option<PathBuf>,
+        #[arg(long, default_value_t = 128)]
+        cell: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    SavedExport {
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 4)]
+        chunksize: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    Cache {
+        #[arg(long, default_value = "stats")]
+        action: String,
+        #[arg(long)]
+        cache_dir: Option<PathBuf>,
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 fn java_version(id: &str) -> Result<&'static VersionEntry> {
@@ -207,20 +303,52 @@ fn java_version(id: &str) -> Result<&'static VersionEntry> {
         .ok_or_else(|| anyhow!("unknown Java version {id}; run 'mcseedr versions'"))
 }
 
-fn cubiomes_version(id: &str) -> Result<&'static VersionEntry> {
-    let version = java_version(id)?;
-    if version.backend != "cubiomes" {
+fn edition_short(edition: Edition) -> &'static str {
+    match edition {
+        Edition::Java => "Java",
+        Edition::Bedrock => "Bedrock",
+    }
+}
+
+fn parse_edition_name(value: &str) -> Result<Edition> {
+    Edition::parse(value).ok_or_else(|| anyhow!("unknown edition {value}"))
+}
+
+fn cubiomes_version_for(edition: Edition, id: &str) -> Result<&'static VersionEntry> {
+    let version = find(edition, id).ok_or_else(|| {
+        anyhow!(
+            "unknown {} version {id}; run 'mcseedr versions'",
+            edition.label()
+        )
+    })?;
+    if version.backend != "cubiomes" && version.backend != "cubiomes-biomes" {
         bail!(
-            "Java {} has no Cubiomes backend in this build (backend: {}); run 'mcseedr versions'",
+            "{} {} has no Cubiomes biome backend in this build (backend: {}); run 'mcseedr versions'",
+            edition_short(edition),
             version.id,
             version.backend
+        );
+    }
+    if !version.capability(Aspect::Biomes).is_supported() {
+        bail!(
+            "{} {} has no supported biome backend in this build",
+            edition_short(edition),
+            version.id
         );
     }
     Ok(version)
 }
 
+fn cubiomes_version(id: &str) -> Result<&'static VersionEntry> {
+    cubiomes_version_for(Edition::Java, id)
+}
+
+fn parse_seed(edition: Edition, input: &str) -> Result<Seed> {
+    Seed::parse(edition, input).map_err(Into::into)
+}
+
 fn parse_java_seed(input: &str) -> Result<Seed> {
-    Seed::parse(Edition::Java, input).map_err(Into::into)
+    parse_seed(Edition::Java, input)
 }
 
 fn parse_dimension(value: &str) -> Result<Dimension> {
@@ -334,13 +462,42 @@ fn cmd_seed(edition: &str, input: &str) -> Result<()> {
     println!("unsigned: {}", seed.unsigned());
     println!("bits: 0x{:016x}", seed.bits());
     if seed.is_text() {
-        println!("note: text seeds use Java String.hashCode and are sign-extended to 64 bits");
+        match edition {
+            Edition::Java => {
+                println!(
+                    "note: text seeds use Java String.hashCode and are sign-extended to 64 bits"
+                )
+            }
+            Edition::Bedrock => println!(
+                "note: Bedrock 1.18+ text seeds use the same Java String.hashCode and 64-bit seed as Java Edition"
+            ),
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_dimension_capability(version: &VersionEntry, dimension: Dimension) -> Result<()> {
+    let cap = match dimension {
+        Dimension::Overworld => Aspect::Overworld,
+        Dimension::Nether => Aspect::Nether,
+        Dimension::End => Aspect::End,
+    };
+    if !version.capability(cap).is_supported() {
+        bail!(
+            "{} is {} for {} {} in this build",
+            dimension.label(),
+            version.capability(cap).label(),
+            edition_short(version.edition),
+            version.id
+        );
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
 fn cmd_biome(
+    edition_text: &str,
     version_id: &str,
     seed_text: &str,
     dimension_text: &str,
@@ -351,17 +508,26 @@ fn cmd_biome(
     x: i32,
     z: i32,
 ) -> Result<()> {
-    let version = cubiomes_version(version_id)?;
-    let seed = parse_java_seed(seed_text)?;
+    let edition = parse_edition_name(edition_text)?;
+    let version = cubiomes_version_for(edition, version_id)?;
+    let seed = parse_seed(edition, seed_text)?;
     let dimension = parse_dimension(dimension_text)?;
+    check_dimension_capability(version, dimension)?;
     let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
     let biome = generator.biome_at(scale, x, y, z)?;
     let name = biome_name(version, biome);
     let color = biome_color(biome);
+    let note = match edition {
+        Edition::Java => "Cubiomes biome model. This is not block terrain.",
+        Edition::Bedrock => {
+            "Bedrock Overworld biome parity with Java since 1.18.30 via the Cubiomes biome model. Overworld biomes and the fixed Bedrock slime-chunk pattern are supported; terrain, features, caves and structures are not supported."
+        }
+    };
     if json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "edition": edition.id(),
                 "version": version.id,
                 "seed": seed.signed(),
                 "dimension": dimension.id(),
@@ -373,6 +539,7 @@ fn cmd_biome(
                 "biome": name,
                 "color": color,
                 "level": "Compatible",
+                "note": note,
             }))?
         );
     } else {
@@ -384,11 +551,13 @@ fn cmd_biome(
             color[2]
         );
         println!(
-            "Java {}, seed {}, {}, ({x}, {y}, {z}), scale 1:{scale}",
+            "{} {}, seed {}, {}, ({x}, {y}, {z}), scale 1:{scale}",
+            edition_short(edition),
             version.id,
             seed.signed(),
             dimension.label()
         );
+        println!("note: {note}");
     }
     Ok(())
 }
@@ -412,6 +581,7 @@ fn biome_counts(version: &VersionEntry, grid: &BiomeGrid) -> Vec<(String, i32, u
 fn write_biome_png(
     version: &VersionEntry,
     grid: &BiomeGrid,
+    heights: Option<&[f32]>,
     cell_size: u32,
     path: &Path,
 ) -> Result<(u32, u32)> {
@@ -431,7 +601,10 @@ fn write_biome_png(
     for iz in 0..grid.size[2] {
         for ix in 0..grid.size[0] {
             let biome = BiomeId(grid.get(ix, 0, iz).unwrap_or(-1));
-            let color = biome_color(biome);
+            let mut color = biome_color(biome);
+            if let Some(heights) = heights {
+                color = shaded_relief_color(color, heights, grid.size[0], grid.size[2], ix, iz);
+            }
             for dy in 0..cell {
                 for dx in 0..cell {
                     let px = ix * cell as usize + dx as usize;
@@ -451,6 +624,7 @@ fn write_biome_png(
 
 #[allow(clippy::too_many_arguments)]
 fn cmd_biomes(
+    edition_text: &str,
     version_id: &str,
     seed_text: &str,
     dimension_text: &str,
@@ -462,17 +636,37 @@ fn cmd_biomes(
     height: usize,
     cell_size: u32,
     large_biomes: bool,
+    relief: bool,
     png: Option<&Path>,
     json: bool,
 ) -> Result<()> {
-    let version = cubiomes_version(version_id)?;
-    let seed = parse_java_seed(seed_text)?;
+    let edition = parse_edition_name(edition_text)?;
+    let version = cubiomes_version_for(edition, version_id)?;
+    let seed = parse_seed(edition, seed_text)?;
     let dimension = parse_dimension(dimension_text)?;
+    check_dimension_capability(version, dimension)?;
+    if relief && edition == Edition::Bedrock {
+        bail!("Approximate relief is not offered for Bedrock because block terrain is Unsupported");
+    }
     let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
     let grid = generator.biomes(scale, GridPos { x, y, z }, [width, 1, height])?;
+    let heights = if relief {
+        if scale != 4 {
+            bail!("--relief requires --scale 4 (1:4 Cubiomes relief cells)");
+        }
+        Some(generator.approx_heights(x, z, width, height)?)
+    } else {
+        None
+    };
     let counts = biome_counts(version, &grid);
     let image = match png {
-        Some(path) => Some(write_biome_png(version, &grid, cell_size, path)?),
+        Some(path) => Some(write_biome_png(
+            version,
+            &grid,
+            heights.as_deref(),
+            cell_size,
+            path,
+        )?),
         None => None,
     };
     if json {
@@ -485,6 +679,7 @@ fn cmd_biomes(
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "edition": edition.id(),
                 "version": version.id,
                 "seed": seed.signed(),
                 "dimension": dimension.id(),
@@ -493,13 +688,15 @@ fn cmd_biomes(
                 "cells": {"width": width, "height": height},
                 "image": image.map(|(w, h)| serde_json::json!({"width": w, "height": h, "path": png.map(|p| p.display().to_string())})),
                 "biomes": rows,
-                "level": "Compatible",
-                "note": "Biome cells at the selected scale. This is not block terrain.",
+                "relief": relief,
+                "level": if relief { "Compatible biomes, Approximate relief" } else { "Compatible" },
+                "note": if edition == Edition::Bedrock { "Bedrock Overworld biome parity with Java since 1.18.30 via the Cubiomes biome model. Overworld biomes and the fixed Bedrock slime-chunk pattern are supported; terrain, features, caves and structures are not supported." } else if relief { "Biome cells with approximate Cubiomes surface height shading. Approximate relief is not block terrain and omits caves, features and structures." } else { "Biome cells at the selected scale. This is not block terrain." },
             }))?
         );
     } else {
         println!(
-            "Java {} | seed {} | {} | scale 1:{scale} | {}x{} cells",
+            "{} {} | seed {} | {} | scale 1:{scale} | {}x{} cells",
+            edition_short(edition),
             version.id,
             seed.signed(),
             dimension.label(),
@@ -513,7 +710,17 @@ fn cmd_biomes(
         if let (Some(path), Some((w, h))) = (png, image) {
             println!("wrote {w}x{h} PNG to {}", path.display());
         }
-        println!("level: Compatible (Cubiomes biome model, not block terrain)");
+        if edition == Edition::Bedrock {
+            println!(
+                "level: Compatible Overworld biomes (Bedrock parity with Java since 1.18.30 via Cubiomes; terrain, features, caves and structures are Unsupported; Bedrock slime chunks use the fixed seed-independent pattern)"
+            );
+        } else if relief {
+            println!(
+                "level: Compatible biomes; Approximate relief from Cubiomes surface height estimate (not block terrain)"
+            );
+        } else {
+            println!("level: Compatible (Cubiomes biome model, not block terrain)");
+        }
     }
     Ok(())
 }
@@ -522,11 +729,14 @@ fn is_region_grid_kind(kind: StructureKind) -> bool {
     !matches!(
         kind,
         StructureKind::Stronghold
-            | StructureKind::Mineshaft
             | StructureKind::DesertWell
             | StructureKind::Geode
             | StructureKind::EndGateway
             | StructureKind::EndIsland
+            | StructureKind::WorldSpawn
+            | StructureKind::Dungeon
+            | StructureKind::Ravine
+            | StructureKind::BlueIceIceberg
     )
 }
 
@@ -539,13 +749,369 @@ fn cmd_structures(
     center_z: f64,
     radius: f64,
     attempts_only: bool,
+    list: bool,
     limit: usize,
+    verify: bool,
     json: bool,
 ) -> Result<()> {
+    let entry = java_version(version_id)?;
+    if entry.backend == "chunker-worldgen" {
+        if list {
+            let data = open_chunker_data(entry)?;
+            let inventory = data.structure_inventory()?;
+            let mut rows: Vec<serde_json::Value> = inventory
+                .iter()
+                .map(|detail| {
+                    serde_json::json!({
+                        "id": detail.kind.id(),
+                        "label": detail.kind.label(),
+                        "dimension": detail.dimension.id(),
+                        "finder": format!("official {} jar structure registry, placement and starts", entry.id),
+                        "source": detail.source,
+                        "structures": detail.structures.iter().map(|structure| serde_json::json!({
+                            "id": structure.id,
+                            "biomes": structure.biomes,
+                            "step": structure.step,
+                            "terrain_adaptation": structure.terrain_adaptation,
+                            "height_rule": structure.height_rule,
+                        })).collect::<Vec<_>>(),
+                        "sets": detail.sets.iter().map(|set| serde_json::json!({
+                            "id": set.id,
+                            "placement": set.placement,
+                            "spacing": set.spacing,
+                            "separation": set.separation,
+                            "salt": set.salt,
+                            "frequency": set.frequency,
+                            "frequency_reduction": set.frequency_reduction,
+                            "spread": set.spread,
+                            "exclusion": set.exclusion,
+                            "ring_distance": set.ring_distance,
+                            "ring_spread": set.ring_spread,
+                            "ring_count": set.ring_count,
+                            "entries": set.entries.iter().map(|entry| serde_json::json!({
+                                "id": entry.id,
+                                "weight": entry.weight,
+                            })).collect::<Vec<_>>(),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            rows.push(serde_json::json!({
+                "id": StructureKind::WorldSpawn.id(),
+                "label": StructureKind::WorldSpawn.label(),
+                "dimension": "overworld",
+                "finder": format!("official {} jar spawn search and surface rules", entry.id),
+                "note": "World spawn point; not a structure",
+            }));
+            let not_structures: Vec<serde_json::Value> = StructureKind::ALL
+                .iter()
+                .filter(|kind| kind.is_non_structure())
+                .map(|kind| {
+                    serde_json::json!({
+                        "id": kind.id(),
+                        "label": kind.label(),
+                        "note": kind.non_structure_note(),
+                    })
+                })
+                .collect();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "version": entry.id,
+                        "backend": entry.backend,
+                        "structures": rows,
+                        "not_structures": not_structures,
+                        "note": format!("Java {} lists only structure families present in the loaded official server jar data plus the exact world spawn point. Not-structure features and carvers are listed separately and never return a fake position.", entry.id),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Java {} | {} | {} jar structure finder entries (official structure registry, placement and starts):",
+                    entry.id, entry.backend, entry.id
+                );
+                for detail in &inventory {
+                    println!(
+                        "  {:<22} {:<10} {}",
+                        detail.kind.id(),
+                        detail.dimension.label(),
+                        detail.kind.label()
+                    );
+                }
+                println!(
+                    "  {:<22} {:<10} World Spawn (spawn point, not a structure)",
+                    StructureKind::WorldSpawn.id(),
+                    "Overworld"
+                );
+                println!("not structures in Java (not searchable, no fake positions):");
+                for kind in StructureKind::ALL
+                    .iter()
+                    .filter(|kind| kind.is_non_structure())
+                {
+                    println!(
+                        "  {:<22} {}",
+                        kind.id(),
+                        kind.non_structure_note().unwrap_or("not a structure")
+                    );
+                }
+            }
+            return Ok(());
+        }
+        let seed = parse_java_seed(seed_text)?;
+        let kind = StructureKind::parse(kind_text)
+            .ok_or_else(|| anyhow!("unknown structure kind {kind_text}"))?;
+        if let Some(note) = kind.non_structure_note() {
+            bail!("{note}");
+        }
+        let data = open_chunker_data(entry)?;
+        let inventory = data.structure_inventory()?;
+        if !kind.is_world_spawn() && !inventory.iter().any(|detail| detail.kind == kind) {
+            let available: Vec<&str> = inventory
+                .iter()
+                .map(|detail| detail.kind.id())
+                .chain(std::iter::once(StructureKind::WorldSpawn.id()))
+                .collect();
+            bail!(
+                "{} is not present in the loaded official {} server jar structure data; available: {}",
+                kind.label(),
+                entry.id,
+                available.join(", ")
+            );
+        }
+        let dimension = kind.default_dimension();
+        let generator = data.generator(seed, dimension)?;
+        let sites =
+            generator.find_structures(kind, center_x, center_z, radius.max(0.0), 0.0, limit)?;
+        let verification = if verify {
+            sites
+                .first()
+                .map(|site| generator.verify_structure_location(kind, site))
+                .transpose()?
+        } else {
+            None
+        };
+        let status = if kind.is_world_spawn() {
+            "jar world spawn"
+        } else {
+            "jar structure start"
+        };
+        if json {
+            let rows: Vec<serde_json::Value> = sites
+                .iter()
+                .map(|site| {
+                    serde_json::json!({
+                        "kind": kind.id(),
+                        "dimension": dimension.id(),
+                        "x": site.x,
+                        "y": site.y,
+                        "z": site.z,
+                        "distance": (site.distance * 10.0).round() / 10.0,
+                        "status": status,
+                        "structure_id": site.id,
+                    })
+                })
+                .collect();
+            let verified = verification.as_ref().map(|evidence| {
+                serde_json::json!({
+                    "chunks_scanned": evidence.chunks_scanned,
+                    "matched_blocks": evidence.matched_blocks.iter().map(|(name, count)| serde_json::json!({"block": name, "count": count})).collect::<Vec<_>>(),
+                    "block_entities": evidence.block_entities,
+                    "confirmed": !evidence.matched_blocks.is_empty(),
+                })
+            });
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "version": entry.id,
+                    "seed": seed.signed(),
+                    "kind": kind.id(),
+                    "dimension": dimension.id(),
+                    "results": rows,
+                    "verification": verified,
+                    "note": if kind.is_world_spawn() {
+                        format!("Position comes from the official {} jar world spawn search and surface rules. World spawn is not a structure.", entry.id)
+                    } else {
+                        format!("Positions come from the official {} server jar structure registry, placement and structure starts.", entry.id)
+                    },
+                }))?
+            );
+        } else {
+            println!(
+                "Java {} | seed {} | {} | {}",
+                entry.id,
+                seed.signed(),
+                kind.label(),
+                dimension.label()
+            );
+            for (index, site) in sites.iter().enumerate() {
+                println!(
+                    "  #{:<3} ({:>8}, {:>8})  {:>8.1} blocks  status: {}",
+                    index + 1,
+                    site.x,
+                    site.z,
+                    site.distance,
+                    status
+                );
+            }
+            if let Some(evidence) = &verification {
+                println!(
+                    "verification: {} chunks scanned, matched blocks {:?}, block entities {}",
+                    evidence.chunks_scanned, evidence.matched_blocks, evidence.block_entities
+                );
+            }
+            println!(
+                "note: {}",
+                if kind.is_world_spawn() {
+                    "world spawn is an exact spawn point, not a structure"
+                } else {
+                    "positions come from the official jar structure starts"
+                }
+            );
+        }
+        return Ok(());
+    }
     let version = cubiomes_version(version_id)?;
+    if list {
+        let supported = supported_structures(version);
+        let not_structures: Vec<serde_json::Value> = StructureKind::ALL
+            .iter()
+            .filter(|kind| kind.is_non_structure())
+            .map(|kind| {
+                serde_json::json!({
+                    "id": kind.id(),
+                    "label": kind.label(),
+                    "note": kind.non_structure_note(),
+                })
+            })
+            .collect();
+        if json {
+            let mut rows: Vec<serde_json::Value> = supported
+                .iter()
+                .map(|kind| {
+                    serde_json::json!({
+                        "id": kind.id(),
+                        "label": kind.label(),
+                        "dimension": structure_config(version, *kind).ok().flatten().map(|config| config.dimension.id()).or_else(|| kind.is_world_spawn().then_some("overworld")),
+                    })
+                })
+                .collect();
+            rows.push(serde_json::json!({
+                "id": StructureKind::WorldSpawn.id(),
+                "label": StructureKind::WorldSpawn.label(),
+                "dimension": "overworld",
+                "note": "Cubiomes spawn estimate; approximate, not block-confirmed; not a structure",
+            }));
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "version": version.id,
+                    "backend": version.backend,
+                    "structures": rows,
+                    "not_structures": not_structures,
+                }))?
+            );
+        } else {
+            println!(
+                "Java {} | {} | {}-appropriate structure finder entries:",
+                version.id, version.backend, version.id
+            );
+            for kind in supported {
+                let dimension = structure_config(version, kind)
+                    .ok()
+                    .flatten()
+                    .map(|config| config.dimension.label())
+                    .unwrap_or("Overworld");
+                println!("  {:<22} {:<10} {}", kind.id(), dimension, kind.label());
+            }
+            println!(
+                "  {:<22} {:<10} World Spawn (Cubiomes spawn estimate, approximate, not a structure)",
+                StructureKind::WorldSpawn.id(),
+                "Overworld"
+            );
+            println!("not structures in Java (not searchable, no fake positions):");
+            for kind in StructureKind::ALL
+                .iter()
+                .filter(|kind| kind.is_non_structure())
+            {
+                println!(
+                    "  {:<22} {}",
+                    kind.id(),
+                    kind.non_structure_note().unwrap_or("not a structure")
+                );
+            }
+        }
+        return Ok(());
+    }
     let seed = parse_java_seed(seed_text)?;
     let kind = StructureKind::parse(kind_text)
         .ok_or_else(|| anyhow!("unknown structure kind {kind_text}"))?;
+    if let Some(note) = kind.non_structure_note() {
+        bail!("{note}");
+    }
+    if kind.is_world_spawn() {
+        let mut generator =
+            CubiomesGenerator::new(version, Dimension::Overworld, seed, GenFlags::NONE)?;
+        let spawn = generator.spawn()?;
+        let estimate = generator.estimate_spawn()?;
+        let distance =
+            ((spawn.x as f64 - center_x).powi(2) + (spawn.z as f64 - center_z).powi(2)).sqrt();
+        let rows = if (radius == 0.0 || distance <= radius) && limit > 0 {
+            vec![serde_json::json!({
+                "kind": kind.id(),
+                "x": spawn.x,
+                "z": spawn.z,
+                "distance": (distance * 10.0).round() / 10.0,
+                "status": "cubiomes spawn estimate (approximate)",
+            })]
+        } else {
+            Vec::new()
+        };
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "version": version.id,
+                    "seed": seed.signed(),
+                    "kind": kind.id(),
+                    "dimension": "overworld",
+                    "results": rows,
+                    "first_estimate": {"x": estimate.x, "z": estimate.z},
+                    "note": "World spawn from Cubiomes biome/grass statistics is approximate, not block-confirmed, and is not a structure.",
+                }))?
+            );
+        } else {
+            println!(
+                "Java {} | seed {} | World Spawn | Overworld",
+                version.id,
+                seed.signed()
+            );
+            for (index, row) in rows.iter().enumerate() {
+                println!(
+                    "  #{:<3} ({:>8}, {:>8})  {:>8.1} blocks  status: cubiomes spawn estimate (approximate)",
+                    index + 1,
+                    row["x"].as_i64().unwrap_or_default(),
+                    row["z"].as_i64().unwrap_or_default(),
+                    row["distance"].as_f64().unwrap_or_default()
+                );
+            }
+            println!(
+                "note: Cubiomes estimates spawn from biomes and grass/podzol statistics, not generated blocks"
+            );
+        }
+        return Ok(());
+    }
+    if !is_structure_supported(version, kind) {
+        let available: Vec<&str> = supported_structures(version)
+            .into_iter()
+            .map(|entry| entry.label())
+            .collect();
+        bail!(
+            "{} is not available for Java {} in the Cubiomes finder; available: {}, World Spawn",
+            kind.label(),
+            version.id,
+            available.join(", ")
+        );
+    }
     let radius = radius.max(0.0);
     if kind == StructureKind::Stronghold {
         let mut generator =
@@ -623,7 +1189,7 @@ fn cmd_structures(
     let max_rz = (center_chunk_z + radius_chunks).div_euclid(region_size);
     let count_x = max_rx - min_rx + 1;
     let count_z = max_rz - min_rz + 1;
-    if count_x * count_z > 250_000 {
+    if count_x * count_z > 2_500_000 {
         bail!(
             "search area covers {} regions; reduce --radius",
             count_x * count_z
@@ -653,7 +1219,9 @@ fn cmd_structures(
             if radius > 0.0 && distance > radius {
                 continue;
             }
-            let viable = if let Some(generator) = generator.as_mut() {
+            let viable = if kind == StructureKind::Mineshaft {
+                true
+            } else if let Some(generator) = generator.as_mut() {
                 let x = i32::try_from(position.x)
                     .map_err(|_| anyhow!("structure x is outside i32 range"))?;
                 let z = i32::try_from(position.z)
@@ -767,9 +1335,42 @@ fn cmd_structures(
     Ok(())
 }
 
-fn cmd_spawn(version_id: &str, seed_text: &str, json: bool) -> Result<()> {
-    let version = cubiomes_version(version_id)?;
+fn cmd_spawn(version_id: &str, seed_text: &str, data: &DataArgs, json: bool) -> Result<()> {
+    let entry = java_version(version_id)?;
     let seed = parse_java_seed(seed_text)?;
+    if entry.backend == "chunker-worldgen" {
+        let world = load_data(data, version_id)?;
+        let generator = world.generator(seed, Dimension::Overworld)?;
+        let spawn = generator.world_spawn()?;
+        if json {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "version": entry.id,
+                    "seed": seed.signed(),
+                    "spawn": {"x": spawn.x, "y": spawn.y, "z": spawn.z},
+                    "level": "Compatible",
+                    "note": format!("Uses the {} spawn search and generated surface rules from the official server jar.", entry.id),
+                }))?
+            );
+        } else {
+            println!("Java {} | seed {}", entry.id, seed.signed());
+            println!(
+                "world spawn: x {}, y {}, z {} (block {} {})",
+                spawn.x,
+                spawn.y,
+                spawn.z,
+                spawn.x >> 4,
+                spawn.z >> 4
+            );
+            println!(
+                "level: Compatible ({} spawn search and surface rules)",
+                entry.id
+            );
+        }
+        return Ok(());
+    }
+    let version = cubiomes_version(version_id)?;
     let mut generator =
         CubiomesGenerator::new(version, Dimension::Overworld, seed, GenFlags::NONE)?;
     let estimate = generator.estimate_spawn()?;
@@ -796,6 +1397,7 @@ fn cmd_spawn(version_id: &str, seed_text: &str, json: bool) -> Result<()> {
 }
 
 fn cmd_slime(
+    edition_text: &str,
     seed_text: &str,
     center_chunk_x: i32,
     center_chunk_z: i32,
@@ -803,7 +1405,8 @@ fn cmd_slime(
     limit: usize,
     json: bool,
 ) -> Result<()> {
-    let seed = parse_java_seed(seed_text)?;
+    let edition = parse_edition_name(edition_text)?;
+    let seed = parse_seed(edition, seed_text)?;
     let radius = radius.clamp(0, 512);
     if (radius as i64 * 2 + 1).pow(2) > 1_000_000 {
         bail!("slime search area is too large");
@@ -818,7 +1421,11 @@ fn cmd_slime(
             let Some(cz) = center_chunk_z.checked_add(dz) else {
                 continue;
             };
-            if is_slime_chunk(seed, cx, cz) {
+            let slime = match edition {
+                Edition::Java => is_slime_chunk(seed, cx, cz),
+                Edition::Bedrock => is_bedrock_slime_chunk(cx, cz),
+            };
+            if slime {
                 counts += 1;
                 found.push((dx * dx + dz * dz, cx, cz));
             }
@@ -834,7 +1441,9 @@ fn cmd_slime(
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
+                "edition": edition.id(),
                 "seed": seed.signed(),
+                "seed_dependent": edition == Edition::Java,
                 "center_chunk": {"x": center_chunk_x, "z": center_chunk_z},
                 "radius_chunks": radius,
                 "count": counts,
@@ -845,7 +1454,13 @@ fn cmd_slime(
         );
     } else {
         println!(
-            "seed {} | chunks x {}..{} z {}..{} | {} slime chunks",
+            "{} {} | seed {} | chunks x {}..{} z {}..{} | {} slime chunks",
+            edition_short(edition),
+            if edition == Edition::Bedrock {
+                "fixed seed-independent pattern"
+            } else {
+                "seed-based pattern"
+            },
             seed.signed(),
             center_chunk_x - radius,
             center_chunk_x + radius,
@@ -856,25 +1471,64 @@ fn cmd_slime(
         for (_, cx, cz) in found.iter().take(limit) {
             println!("  chunk ({cx}, {cz})  blocks ({}, {})", cx * 16, cz * 16);
         }
-        println!("level: Compatible (slime chunks inside slime chunks are not included yet)");
+        if edition == Edition::Bedrock {
+            println!("level: Compatible (fixed Bedrock pattern, independent of the world seed)");
+        } else {
+            println!("level: Compatible (slime chunks inside slime chunks are not included yet)");
+        }
     }
     Ok(())
 }
 
-fn load_data(data: &DataArgs) -> Result<std::sync::Arc<Java263Data>> {
-    let cache = data.cache_dir.clone().unwrap_or_else(default_cache_dir);
-    Java263Data::open(&cache, data.server_jar.as_deref(), data.allow_download)
-}
-
-fn require_26_3(version_id: &str) -> Result<()> {
+fn chunker_version(version_id: &str) -> Result<McVersion> {
     let version = java_version(version_id)?;
-    if version.id != "26.3" || version.backend != "chunker-worldgen" {
+    if version.backend != "chunker-worldgen" {
+        let supported = mcseedr_core::for_edition(mcseedr_core::Edition::Java)
+            .filter(|entry| entry.backend == "chunker-worldgen")
+            .map(|entry| entry.id)
+            .collect::<Vec<_>>()
+            .join(", ");
         bail!(
-            "terrain generation is only enabled for Java 26.3 in this build; Java {} uses backend {}",
+            "terrain generation is only enabled for Java {} in this build; Java {} uses backend {}",
+            supported,
             version.id,
             version.backend
         );
     }
+    McVersion::parse(version.id)
+        .ok_or_else(|| anyhow!("unsupported chunker version {}", version.id))
+}
+
+fn load_data(data: &DataArgs, version_id: &str) -> Result<std::sync::Arc<Java263Data>> {
+    let cache = data.cache_dir.clone().unwrap_or_else(default_cache_dir);
+    let version = chunker_version(version_id)?;
+    Java263Data::open_version(
+        &cache,
+        version,
+        data.server_jar.as_deref(),
+        data.allow_download,
+        None,
+    )
+}
+
+fn load_data_textured(
+    data: &DataArgs,
+    version_id: &str,
+    textures: Option<std::sync::Arc<BlockTextures>>,
+) -> Result<std::sync::Arc<Java263Data>> {
+    let cache = data.cache_dir.clone().unwrap_or_else(default_cache_dir);
+    let version = chunker_version(version_id)?;
+    Java263Data::open_version(
+        &cache,
+        version,
+        data.server_jar.as_deref(),
+        data.allow_download,
+        textures,
+    )
+}
+
+fn require_26_3(version_id: &str) -> Result<()> {
+    chunker_version(version_id)?;
     Ok(())
 }
 
@@ -910,6 +1564,8 @@ fn chunk_json(chunk: &ChunkData) -> serde_json::Value {
         "center_column": {"x": chunk.position.block_x() + 8, "z": chunk.position.block_z() + 8, "surface_y": center_y, "surface_block": center_block, "biome": center_biome},
         "surface_biomes": biomes,
         "surface_blocks": blocks,
+        "block_entities": chunk.block_entities.iter().map(|entry| serde_json::json!({"x": entry.x, "y": entry.y, "z": entry.z, "kind": entry.kind})).collect::<Vec<_>>(),
+        "entities": chunk.entities.iter().map(|entry| serde_json::json!({"x": entry.x, "y": entry.y, "z": entry.z, "yaw": entry.yaw, "kind": entry.kind})).collect::<Vec<_>>(),
     })
 }
 
@@ -926,7 +1582,7 @@ fn cmd_terrain(
     let seed = parse_java_seed(seed_text)?;
     let dimension = parse_dimension(dimension_text)?;
     let started = Instant::now();
-    let world = load_data(data)?;
+    let world = load_data(data, version_id)?;
     let generator = world.generator(seed, dimension)?;
     let chunk = generator.generate(chunk_x, chunk_z)?;
     let elapsed = started.elapsed().as_secs_f64();
@@ -934,11 +1590,11 @@ fn cmd_terrain(
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "version": "26.3",
+                "version": version_id,
                 "backend": "chunker-worldgen 0.2.1",
                 "seed": seed.signed(),
                 "server_jar": world.jar_origin(),
-                "accuracy": "Terrain stage only. Structures, features, beardifier, lighting and spawn are not applied.",
+                "accuracy": terrain_accuracy(version_id),
                 "elapsed_seconds": elapsed,
                 "chunk": chunk_json(&chunk),
             }))?
@@ -947,7 +1603,7 @@ fn cmd_terrain(
     }
     let summary = chunk_json(&chunk);
     println!(
-        "Java 26.3 terrain-stage chunk ({chunk_x}, {chunk_z}) in {}",
+        "Java {version_id} feature-decorated chunk ({chunk_x}, {chunk_z}) in {}",
         dimension.label()
     );
     println!(
@@ -983,10 +1639,42 @@ fn cmd_terrain(
             row["columns"]
         );
     }
-    println!(
-        "accuracy: terrain stage only; structures, features, beardifier, lighting and world spawn are not applied"
-    );
+    println!("accuracy: {}", terrain_accuracy(version_id));
     Ok(())
+}
+
+fn terrain_accuracy(version_id: &str) -> &'static str {
+    if version_id == "26.4" {
+        "Terrain, jar-derived structures and feature placement applied; world spawn uses 26.4 spawn search and surface rules; the 26.4 ice cave feature types crevasse and large_speleothem are implemented and icicle_cluster placement options are honoured; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
+    } else if matches!(
+        version_id,
+        "1.18"
+            | "1.19"
+            | "1.19.3"
+            | "1.19.4"
+            | "1.20"
+            | "1.20.1"
+            | "1.20.4"
+            | "1.20.6"
+            | "1.21.1"
+            | "1.21.3"
+            | "1.21.4"
+            | "1.21.5"
+            | "1.21.6"
+            | "1.21.7"
+            | "1.21.8"
+            | "1.21.9"
+            | "1.21.10"
+            | "1.21.11"
+    ) {
+        "Terrain, jar-derived structures and feature placement applied through the legacy compatibility layer; world spawn uses the selected version's spawn search and surface rules; all feature types used in its biomes are normalised or implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
+    } else if version_id == "26.1" {
+        "Terrain, jar-derived structures and feature placement applied through the 26.1 compatibility layer; world spawn uses 26.1 spawn search and surface rules; all 47 feature types used in 26.1 biomes are implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
+    } else if version_id == "26.2" {
+        "Terrain, jar-derived structures and feature placement applied through the 26.2 compatibility layer; world spawn uses 26.2 spawn search and surface rules; all 48 feature types used in 26.2 biomes are implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
+    } else {
+        "Terrain, jar-derived structures and feature placement applied; world spawn uses 26.3 spawn search and surface rules; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1007,6 +1695,7 @@ fn cmd_render(
     fog_end: f64,
     cut_y: Option<i32>,
     out: &Path,
+    client_jar: Option<&Path>,
     data: &DataArgs,
     json: bool,
 ) -> Result<()> {
@@ -1027,13 +1716,21 @@ fn cmd_render(
     let seed = parse_java_seed(seed_text)?;
     let dimension = parse_dimension(dimension_text)?;
     let started = Instant::now();
-    let world = load_data(data)?;
+    let textures = client_jar
+        .and_then(BlockTextures::load_from_client_jar)
+        .or_else(|| BlockTextures::load_from_jars_dir(&default_jars_dir(), version_id))
+        .or_else(BlockTextures::load);
+    let world = load_data_textured(data, version_id, textures.clone())?;
     let generator = world.generator(seed, dimension)?;
     let side = chunk_radius * 2 + 1;
-    let mut chunks = Vec::with_capacity((side * side) as usize);
-    for cz in chunk_z - chunk_radius..=chunk_z + chunk_radius {
-        for cx in chunk_x - chunk_radius..=chunk_x + chunk_radius {
+    let side_with_border = side + 2;
+    let mut chunks = Vec::with_capacity((side_with_border * side_with_border) as usize);
+    let mut chunk_indices: HashMap<(i64, i64), usize> = HashMap::new();
+    for cz in chunk_z - chunk_radius - 1..=chunk_z + chunk_radius + 1 {
+        for cx in chunk_x - chunk_radius - 1..=chunk_x + chunk_radius + 1 {
+            let index = chunks.len();
             chunks.push(generator.generate(cx, cz)?);
+            chunk_indices.insert((cx, cz), index);
         }
     }
     let generation_seconds = started.elapsed().as_secs_f64();
@@ -1050,25 +1747,55 @@ fn cmd_render(
     ];
     let mut orbit = OrbitCamera::new(target, yaw, pitch, distance);
     orbit.fov_y_deg = fov.clamp(15.0, 110.0);
-    let meshes: Vec<_> = chunks
+    let mesh_options = GpuMeshOptions {
+        max_y: effective_cut,
+        lod_step: 1,
+        mapping: textures.as_ref().map(|entry| entry.atlas.mapping()),
+        lighting: LightingMode::Full15,
+        entity_variant: 0,
+    };
+    let mut meshes = Vec::with_capacity((side * side) as usize);
+    for cz in chunk_z - chunk_radius..=chunk_z + chunk_radius {
+        for cx in chunk_x - chunk_radius..=chunk_x + chunk_radius {
+            let source = |dx: i64, dz: i64| -> Option<&dyn VoxelSource> {
+                chunk_indices
+                    .get(&(cx + dx, cz + dz))
+                    .map(|&index| &chunks[index] as &dyn VoxelSource)
+            };
+            let sources: [Option<&dyn VoxelSource>; 9] = [
+                source(-1, -1),
+                source(0, -1),
+                source(1, -1),
+                source(-1, 0),
+                source(0, 0),
+                source(1, 0),
+                source(-1, 1),
+                source(0, 1),
+                source(1, 1),
+            ];
+            meshes.push(mesh_gpu_chunk(&sources, &mesh_options));
+        }
+    }
+    let vertices: usize = meshes
         .iter()
-        .map(|chunk| mesh_chunk_cropped(chunk, effective_cut))
-        .collect();
-    let vertices: usize = meshes.iter().map(|mesh| mesh.mesh.vertex_count()).sum();
-    let triangles: usize = meshes.iter().map(|mesh| mesh.mesh.triangle_count()).sum();
+        .map(|mesh| mesh.opaque.vertices.len() + mesh.translucent.vertices.len())
+        .sum();
+    let triangles: usize = meshes.iter().map(|mesh| mesh.triangle_count()).sum();
     let options = RenderOptions {
         background: [135, 180, 235],
         fog_start,
         fog_end,
         near: 0.05,
+        ..RenderOptions::default()
     };
     let meshing_started = Instant::now();
-    let image = render_meshes(
+    let image = render_gpu_meshes(
         &meshes,
         &orbit.camera(),
         width as usize,
         height as usize,
         &options,
+        textures.as_ref().map(|entry| &entry.atlas),
     );
     let render_seconds = meshing_started.elapsed().as_secs_f64();
     write_png(out, width, height, &image.rgb)?;
@@ -1078,11 +1805,12 @@ fn cmd_render(
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "version": "26.3",
+                "version": version_id,
                 "seed": seed.signed(),
                 "dimension": dimension.id(),
                 "backend": "chunker-worldgen 0.2.1",
-                "chunks": chunks.len(),
+                "chunks": side * side,
+                "generated_chunks": chunks.len(),
                 "chunk_radius": chunk_radius,
                 "cut_y": effective_cut,
                 "triangles": triangles,
@@ -1090,18 +1818,19 @@ fn cmd_render(
                 "image": {"width": width, "height": height, "path": out.display().to_string()},
                 "camera": {"eye": [camera.eye[0], camera.eye[1], camera.eye[2]], "target": camera.target, "fov_y_deg": camera.fov_y_deg},
                 "seconds": {"generation": generation_seconds, "render": render_seconds, "total": total_seconds},
-                "accuracy": "Terrain stage only, debug block colors, no Minecraft assets, no structures/features/lighting.",
+                "accuracy": if textures.is_some() { "Textured software render of real terrain, jar block models, cross plants, waterlogged blocks, full 15-level lighting and simple entity stand-ins." } else { "Software render of real terrain and jar block models with registry fallback colors, cross plants, full 15-level lighting and simple entity stand-ins; no Minecraft assets were found." },
             }))?
         );
     } else {
         println!(
-            "Java 26.3 terrain render | seed {} | {}",
+            "Java {version_id} terrain render | seed {} | {}",
             seed.signed(),
             dimension.label()
         );
         println!(
-            "generated {} chunks in {generation_seconds:.2}s",
-            chunks.len()
+            "generated {} chunks ({} rendered with border neighbours) in {generation_seconds:.2}s",
+            chunks.len(),
+            side * side
         );
         if let Some(limit) = effective_cut {
             println!("cut: blocks above y={limit} are hidden");
@@ -1126,21 +1855,479 @@ fn cmd_render(
             height,
             out.display()
         );
+        if textures.is_some() {
+            println!(
+                "note: textured software render uses runtime Minecraft assets, jar block models, cross plants and full 15-level sky and block lighting"
+            );
+        } else {
+            println!(
+                "note: no Minecraft client textures were found; block models and plants are rendered with registry fallback colors"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
+    let ids = jar_version_ids(version_id);
+    let mut paths = Vec::new();
+    for id in &ids {
+        paths.push(
+            default_cache_dir()
+                .join(id)
+                .join(format!("server-{id}.jar")),
+        );
+    }
+    for id in &ids {
+        paths.push(default_jars_dir().join(id).join(format!("server-{id}.jar")));
+    }
+    paths
+}
+
+fn open_chunker_data(entry: &'static VersionEntry) -> Result<std::sync::Arc<Java263Data>> {
+    let cache = default_cache_dir();
+    let candidates = server_jar_candidates(entry.id);
+    let Some(jar) = candidates.iter().find(|path| jar_file_ready(path)).cloned() else {
+        let checked = candidates
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!(
+            "no usable official {} server jar; checked {checked}. Open World and press Download official jars in the UI, or load Java {} once",
+            entry.id,
+            entry.id
+        );
+    };
+    Java263Data::open_version(&cache, chunker_version(entry.id)?, Some(&jar), false, None)
+}
+
+fn client_jar_candidates(version_id: &str, dir: &Path) -> Vec<PathBuf> {
+    jar_version_ids(version_id)
+        .into_iter()
+        .map(|id| dir.join(&id).join(format!("client-{id}.jar")))
+        .collect()
+}
+
+fn cmd_server_jar(data: &DataArgs) -> Result<()> {
+    let world = load_data(data, "26.3")?;
+    println!("Minecraft 26.3 server data: {}", world.jar_origin());
+    Ok(())
+}
+
+fn parse_pos(text: &str) -> Result<(i64, i64)> {
+    let parts: Vec<&str> = text
+        .split(|ch: char| ch == ',' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() != 2 {
+        bail!("position must be x,z in block coordinates (for example 0,0)");
+    }
+    let x = parts[0]
+        .parse::<i64>()
+        .with_context(|| format!("invalid position x {}", parts[0]))?;
+    let z = parts[1]
+        .parse::<i64>()
+        .with_context(|| format!("invalid position z {}", parts[1]))?;
+    Ok((x, z))
+}
+
+fn print_export_summary(summary: &ExportSummary) {
+    println!(
+        "Export summary: {} exported, {} skipped, {} failed in {:.1}s",
+        summary.exported.len(),
+        summary.skipped.len(),
+        summary.failed.len(),
+        summary.elapsed_ms as f64 / 1000.0
+    );
+    for file in &summary.exported {
         println!(
-            "note: debug block colors from the selected version registry, not Minecraft textures; terrain stage only"
+            "  exported {} [{}] -> {} ({}x{}, {} px/block, {} chunks, {:.1}s, {:.1} MB)",
+            file.version,
+            file.kind,
+            file.path.display(),
+            file.width,
+            file.height,
+            file.scale,
+            file.chunks,
+            file.elapsed_ms as f64 / 1000.0,
+            file.bytes as f64 / 1_000_000.0
+        );
+    }
+    if !summary.skipped.is_empty() {
+        let ids: Vec<&str> = summary
+            .skipped
+            .iter()
+            .map(|skip| skip.version.as_str())
+            .collect();
+        println!(
+            "  skipped {} unsupported selections or versions without an exporter: {}",
+            summary.skipped.len(),
+            ids.join(", ")
+        );
+    }
+    for failure in &summary.failed {
+        println!("  failed {}: {}", failure.version, failure.error);
+    }
+}
+
+fn default_saved_seeds_file() -> PathBuf {
+    if let Some(value) = std::env::var_os("MCSEEDR_USER_DIR")
+        && !value.is_empty()
+    {
+        return PathBuf::from(value).join("saved-seeds.json");
+    }
+    if cfg!(target_os = "windows")
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local)
+            .join("MCSEEDR")
+            .join("saved-seeds.json");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join(".config")
+            .join("mcseedr")
+            .join("saved-seeds.json");
+    }
+    std::env::temp_dir()
+        .join("mcseedr")
+        .join("saved-seeds.json")
+}
+
+fn saved_export_slug(value: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for character in value.trim().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !slug.is_empty() {
+            slug.push('-');
+            dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "seed".to_string()
+    } else {
+        slug
+    }
+}
+
+fn cmd_saved_export(file: Option<&Path>, out: &Path, chunksize: u32, json: bool) -> Result<()> {
+    let path = file
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_saved_seeds_file);
+    let text = std::fs::read_to_string(&path)
+        .with_context(|| format!("could not read saved seeds file {}", path.display()))?;
+    let root: serde_json::Value =
+        serde_json::from_str(&text).context("saved seeds file is not valid JSON")?;
+    let seeds = root
+        .get("seeds")
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if seeds.is_empty() {
+        bail!("no saved seeds in {}", path.display());
+    }
+    std::fs::create_dir_all(out)
+        .with_context(|| format!("could not create output folder {}", out.display()))?;
+    let mut rows = Vec::new();
+    let mut exported = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    for (index, seed) in seeds.iter().enumerate() {
+        let name = seed["name"].as_str().unwrap_or("").trim().to_string();
+        let seed_text = seed["seed"].as_str().unwrap_or("").trim().to_string();
+        let edition_text = seed["edition"].as_str().unwrap_or("java");
+        let version = seed["version"]
+            .as_str()
+            .unwrap_or("26.3")
+            .trim()
+            .to_string();
+        let dimension_text = seed["dimension"].as_str().unwrap_or("overworld");
+        let position = seed["position"]
+            .as_array()
+            .filter(|values| values.len() >= 3)
+            .and_then(|values| Some((values[0].as_f64()? as i64, values[2].as_f64()? as i64)))
+            .unwrap_or((0, 0));
+        let mut row = seed.clone();
+        let edition = Edition::parse(edition_text).unwrap_or(Edition::Java);
+        if edition != Edition::Java {
+            skipped += 1;
+            if let Some(object) = row.as_object_mut() {
+                object.insert("png".to_string(), serde_json::Value::Null);
+                object.insert(
+                    "status".to_string(),
+                    serde_json::json!("skipped: PNG export needs a Java version"),
+                );
+                object.insert("structures".to_string(), serde_json::json!(0));
+                object.insert(
+                    "structure_status".to_string(),
+                    serde_json::json!("skipped: structure list needs a Java version"),
+                );
+                object.insert("structure_file".to_string(), serde_json::Value::Null);
+            }
+            rows.push(row);
+            continue;
+        }
+        if seed_text.is_empty() {
+            failed += 1;
+            if let Some(object) = row.as_object_mut() {
+                object.insert("png".to_string(), serde_json::Value::Null);
+                object.insert(
+                    "status".to_string(),
+                    serde_json::json!("failed: empty seed"),
+                );
+            }
+            rows.push(row);
+            continue;
+        }
+        if name.is_empty() && seed_text.is_empty() {
+            skipped += 1;
+            rows.push(row);
+            continue;
+        }
+        let display_name = if name.is_empty() { &seed_text } else { &name };
+        let png_path = out.join(format!(
+            "{:02}-{}.png",
+            index + 1,
+            saved_export_slug(display_name)
+        ));
+        let config = ExportConfig {
+            seed_text: seed_text.clone(),
+            version: version.clone(),
+            dimension: Dimension::parse(dimension_text).unwrap_or(Dimension::Overworld),
+            chunksize,
+            pos: position,
+            out: Some(png_path.clone()),
+            scale: None,
+            cache_dir: None,
+            jars_dir: None,
+            server_jar: None,
+            client_jar: None,
+            allow_download: false,
+            threads: Some(2),
+        };
+        let status = match export(&config, |_| {}) {
+            Ok(summary) if summary.failed.is_empty() && !summary.exported.is_empty() => {
+                exported += 1;
+                "exported".to_string()
+            }
+            Ok(summary) => {
+                failed += 1;
+                format!(
+                    "failed: {} skipped, {} failed",
+                    summary.skipped.len(),
+                    summary.failed.len()
+                )
+            }
+            Err(err) => {
+                failed += 1;
+                format!("failed: {err}")
+            }
+        };
+        let center = seed["position"]
+            .as_array()
+            .filter(|values| values.len() >= 3)
+            .map(|values| {
+                [
+                    values[0].as_f64().unwrap_or(0.0),
+                    values[2].as_f64().unwrap_or(0.0),
+                ]
+            })
+            .unwrap_or([0.0, 0.0]);
+        let structures_path = out.join(format!(
+            "{:02}-{}-structures.json",
+            index + 1,
+            saved_export_slug(display_name)
+        ));
+        let (structure_count, structure_status) =
+            match mcseedr_export::structure_rows_for_saved_seed(
+                &version,
+                &seed_text,
+                config.dimension,
+                center,
+                512.0,
+                5,
+            ) {
+                Ok(rows) => {
+                    let body = mcseedr_export::structure_rows_json(&rows);
+                    match std::fs::write(&structures_path, body) {
+                        Ok(()) => (rows.len(), "ok".to_string()),
+                        Err(err) => (0, format!("failed: {err}")),
+                    }
+                }
+                Err(err) => (0, format!("failed: {err}")),
+            };
+        if let Some(object) = row.as_object_mut() {
+            object.insert(
+                "png".to_string(),
+                serde_json::json!(png_path.display().to_string()),
+            );
+            object.insert("status".to_string(), serde_json::json!(status));
+            object.insert("structures".to_string(), serde_json::json!(structure_count));
+            object.insert(
+                "structure_status".to_string(),
+                serde_json::json!(structure_status),
+            );
+            object.insert(
+                "structure_file".to_string(),
+                serde_json::json!(if structure_status == "ok" {
+                    serde_json::json!(structures_path.display().to_string())
+                } else {
+                    serde_json::Value::Null
+                }),
+            );
+        }
+        rows.push(row);
+    }
+    let manifest_path = out.join("batch-manifest.json");
+    let manifest = serde_json::to_string_pretty(&serde_json::json!({
+        "version": 1,
+        "entries": rows,
+    }))?;
+    std::fs::write(&manifest_path, manifest)?;
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "file": path.display().to_string(),
+                "out": out.display().to_string(),
+                "exported": exported,
+                "skipped": skipped,
+                "failed": failed,
+                "manifest": manifest_path.display().to_string(),
+            }))?
+        );
+    } else {
+        println!(
+            "Saved seeds export: {exported} exported, {skipped} skipped, {failed} failed · {}",
+            manifest_path.display()
         );
     }
     Ok(())
 }
 
-fn cmd_server_jar(data: &DataArgs) -> Result<()> {
-    let world = load_data(data)?;
-    println!("Minecraft 26.3 server data: {}", world.jar_origin());
+fn cmd_export(cli: &Cli) -> Result<()> {
+    let pos = parse_pos(cli.pos.as_deref().unwrap_or("0,0"))?;
+    let dimension = parse_dimension(cli.dimension.as_deref().unwrap_or("overworld"))?;
+    let config = ExportConfig {
+        seed_text: cli.seed.clone().unwrap_or_else(|| "dasboot".to_string()),
+        version: cli.ver.clone().unwrap_or_else(|| "26.3".to_string()),
+        dimension,
+        chunksize: cli.chunksize.unwrap_or(16),
+        pos,
+        out: cli.out.clone(),
+        scale: cli.scale,
+        cache_dir: cli.cache_dir.clone(),
+        jars_dir: cli.jars_dir.clone(),
+        server_jar: cli.server_jar.clone(),
+        client_jar: cli.client_jar.clone(),
+        allow_download: !cli.no_download,
+        threads: cli.threads,
+    };
+    println!(
+        "MCSEEDR textured PNG export | seed {} | version {} | {}x{} chunks | pos {},{} (block coordinates) | {}",
+        config.seed_text,
+        config.version,
+        config.chunksize,
+        config.chunksize,
+        config.pos.0,
+        config.pos.1,
+        config.dimension.label()
+    );
+    let mut last_stage = String::new();
+    let mut last_done = 0u64;
+    let mut last_time = Instant::now();
+    let summary = export(&config, |progress| {
+        let now = Instant::now();
+        let always = matches!(
+            progress.stage,
+            "skip" | "start" | "done" | "error" | "encode"
+        );
+        let step = (progress.total / 10).max(1);
+        let should_print = always
+            || progress.stage != last_stage
+            || progress.done == progress.total
+            || progress.done.saturating_sub(last_done) >= step
+            || now.duration_since(last_time).as_secs_f64() >= 2.0;
+        if should_print {
+            println!("{}", progress.message);
+            last_stage = progress.stage.to_string();
+            last_done = progress.done;
+            last_time = now;
+        }
+    })?;
+    print_export_summary(&summary);
+    if !summary.failed.is_empty() {
+        bail!("{} version(s) failed to export", summary.failed.len());
+    }
     Ok(())
 }
 
+fn normalize_args() -> Vec<std::ffi::OsString> {
+    let known = [
+        "seed",
+        "ver",
+        "dimension",
+        "chunksize",
+        "pos",
+        "out",
+        "scale",
+        "jars-dir",
+        "cache-dir",
+        "server-jar",
+        "client-jar",
+        "threads",
+        "no-download",
+        "help",
+        "version",
+    ];
+    std::env::args_os()
+        .map(|arg| {
+            if let Some(text) = arg.to_str()
+                && text.starts_with('-')
+                && !text.starts_with("--")
+                && text.len() > 1
+            {
+                let body = &text[1..];
+                let name = body.split('=').next().unwrap_or(body);
+                if known.contains(&name) {
+                    return std::ffi::OsString::from(format!("--{body}"));
+                }
+            }
+            arg
+        })
+        .collect()
+}
+
 fn run(cli: Cli) -> Result<()> {
-    match cli.command {
+    let Some(command) = cli.command.clone() else {
+        let has_export = cli.seed.is_some()
+            || cli.ver.is_some()
+            || cli.dimension.is_some()
+            || cli.chunksize.is_some()
+            || cli.pos.is_some()
+            || cli.out.is_some()
+            || cli.scale.is_some()
+            || cli.jars_dir.is_some()
+            || cli.cache_dir.is_some()
+            || cli.server_jar.is_some()
+            || cli.client_jar.is_some()
+            || cli.threads.is_some()
+            || cli.no_download;
+        if has_export {
+            return cmd_export(&cli);
+        }
+        Cli::command().print_help()?;
+        println!();
+        return Ok(());
+    };
+    match command {
         Command::Versions {
             edition,
             matrix,
@@ -1148,6 +2335,7 @@ fn run(cli: Cli) -> Result<()> {
         } => cmd_versions(edition.as_deref(), matrix, json),
         Command::Seed { edition, input } => cmd_seed(&edition, &input),
         Command::Biome {
+            edition,
             version,
             seed,
             dimension,
@@ -1158,6 +2346,7 @@ fn run(cli: Cli) -> Result<()> {
             x,
             z,
         } => cmd_biome(
+            &edition,
             &version,
             &seed,
             &dimension,
@@ -1169,6 +2358,7 @@ fn run(cli: Cli) -> Result<()> {
             z,
         ),
         Command::Biomes {
+            edition,
             version,
             seed,
             dimension,
@@ -1180,9 +2370,11 @@ fn run(cli: Cli) -> Result<()> {
             height,
             cell_size,
             large_biomes,
+            relief,
             png,
             json,
         } => cmd_biomes(
+            &edition,
             &version,
             &seed,
             &dimension,
@@ -1194,6 +2386,7 @@ fn run(cli: Cli) -> Result<()> {
             height,
             cell_size,
             large_biomes,
+            relief,
             png.as_deref(),
             json,
         ),
@@ -1205,7 +2398,9 @@ fn run(cli: Cli) -> Result<()> {
             center_z,
             radius,
             attempts_only,
+            list,
             limit,
+            verify,
             json,
         } => cmd_structures(
             &version,
@@ -1215,22 +2410,34 @@ fn run(cli: Cli) -> Result<()> {
             center_z,
             radius,
             attempts_only,
+            list,
             limit,
+            verify,
             json,
         ),
         Command::Spawn {
             version,
             seed,
+            data,
             json,
-        } => cmd_spawn(&version, &seed, json),
+        } => cmd_spawn(&version, &seed, &data, json),
         Command::Slime {
+            edition,
             seed,
             center_chunk_x,
             center_chunk_z,
             radius,
             limit,
             json,
-        } => cmd_slime(&seed, center_chunk_x, center_chunk_z, radius, limit, json),
+        } => cmd_slime(
+            &edition,
+            &seed,
+            center_chunk_x,
+            center_chunk_z,
+            radius,
+            limit,
+            json,
+        ),
         Command::Terrain {
             version,
             seed,
@@ -1276,15 +2483,377 @@ fn run(cli: Cli) -> Result<()> {
             fog_end,
             cut_y,
             &out,
+            cli.client_jar.as_deref(),
             &data,
             json,
         ),
         Command::ServerJar { data } => cmd_server_jar(&data),
+        Command::Textures {
+            version,
+            jars_dir,
+            client_jar,
+            out,
+            json,
+        } => cmd_textures(
+            &version,
+            jars_dir.as_deref(),
+            client_jar.as_deref(),
+            out.as_deref(),
+            json,
+        ),
+        Command::Entities {
+            version,
+            jars_dir,
+            client_jar,
+            out,
+            cell,
+            json,
+        } => cmd_entities(
+            &version,
+            jars_dir.as_deref(),
+            client_jar.as_deref(),
+            out.as_deref(),
+            cell,
+            json,
+        ),
+        Command::SavedExport {
+            file,
+            out,
+            chunksize,
+            json,
+        } => cmd_saved_export(file.as_deref(), &out, chunksize, json),
+        Command::Cache {
+            action,
+            cache_dir,
+            max_bytes,
+            json,
+        } => cmd_cache(&action, cache_dir.as_deref(), max_bytes, json),
     }
 }
 
+fn cmd_cache(
+    action: &str,
+    cache_dir: Option<&Path>,
+    max_bytes: Option<u64>,
+    json: bool,
+) -> Result<()> {
+    let base = cache_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_cache_dir);
+    let cache = ChunkDiskCache::new(&base, max_bytes.unwrap_or(DEFAULT_CHUNK_CACHE_BYTES));
+    let normalized = action.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "stats" | "status" => {
+            let stats = cache.stats();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": cache.root().display().to_string(),
+                        "files": stats.files,
+                        "bytes": stats.bytes,
+                        "limit_bytes": cache.max_bytes(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Chunk cache {}: {} file(s), {:.1} MiB (limit {:.1} MiB)",
+                    cache.root().display(),
+                    stats.files,
+                    stats.bytes as f64 / 1_048_576.0,
+                    cache.max_bytes() as f64 / 1_048_576.0
+                );
+            }
+        }
+        "trim" | "prune" => {
+            let stats = cache.trim();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": cache.root().display().to_string(),
+                        "files": stats.files,
+                        "bytes": stats.bytes,
+                        "limit_bytes": cache.max_bytes(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "Trimmed chunk cache {} to {} file(s), {:.1} MiB",
+                    cache.root().display(),
+                    stats.files,
+                    stats.bytes as f64 / 1_048_576.0
+                );
+            }
+        }
+        "clear" | "reset" => {
+            cache
+                .clear()
+                .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "path": cache.root().display().to_string(),
+                        "cleared": true,
+                    }))?
+                );
+            } else {
+                println!("Cleared chunk cache {}", cache.root().display());
+            }
+        }
+        other => bail!("unknown cache action {other}; use stats, trim or clear"),
+    }
+    Ok(())
+}
+
+fn resolve_client_jar(
+    entry: &VersionEntry,
+    jars_dir: Option<&Path>,
+    client_jar: Option<&Path>,
+) -> Result<PathBuf> {
+    let jar = match client_jar {
+        Some(path) => path.to_path_buf(),
+        None => {
+            let dir = jars_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(default_jars_dir);
+            let candidates = client_jar_candidates(entry.id, &dir);
+            if let Some(ready) = candidates.iter().find(|path| jar_file_ready(path)) {
+                ready.clone()
+            } else {
+                let checked = candidates
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let broken = candidates.iter().any(|path| path.exists());
+                if broken {
+                    bail!(
+                        "the official {} client jar is broken or incomplete; checked {checked}. Delete it and download jars again in the UI",
+                        entry.id
+                    );
+                }
+                bail!(
+                    "no official {} client jar; checked {checked}. Open World and press Download official jars in the UI",
+                    entry.id
+                );
+            }
+        }
+    };
+    if !jar_file_ready(&jar) {
+        bail!(
+            "the supplied {} client jar at {} is missing or not a valid jar",
+            entry.id,
+            jar.display()
+        );
+    }
+    Ok(jar)
+}
+
+fn cmd_textures(
+    version_id: &str,
+    jars_dir: Option<&Path>,
+    client_jar: Option<&Path>,
+    out: Option<&Path>,
+    json: bool,
+) -> Result<()> {
+    let entry = java_version(version_id)?;
+    let jar = resolve_client_jar(entry, jars_dir, client_jar)?;
+    let textures = BlockTextures::load_from_client_jar(&jar)
+        .ok_or_else(|| anyhow!("no block textures or models found in {}", jar.display()))?;
+    if let Some(out) = out {
+        let pixels = &textures.atlas.mip_levels[0];
+        let mut rgb = vec![0u8; (textures.atlas.width * textures.atlas.height * 3) as usize];
+        for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            rgb[index * 3..index * 3 + 3].copy_from_slice(&pixel[..3]);
+        }
+        write_png(out, textures.atlas.width, textures.atlas.height, &rgb)?;
+    }
+    let legacy_ids: Vec<u16> = (0..=255u16)
+        .filter(|id| textures.legacy_appearance(*id, 0).is_some())
+        .collect();
+    let legacy_names: Vec<serde_json::Value> = legacy_ids
+        .iter()
+        .filter_map(|id| {
+            legacy_block_name(*id).map(|name| serde_json::json!({"id": id, "name": name}))
+        })
+        .collect();
+    let info = serde_json::json!({
+        "version": entry.id,
+        "jar": jar.display().to_string(),
+        "source": textures.source,
+        "legacy": textures.is_legacy(),
+        "tile_count": textures.atlas.tile_count,
+        "texture_count": textures.texture_count,
+        "block_count": textures.block_count(),
+        "legacy_ids": legacy_ids,
+        "legacy_blocks": legacy_names,
+        "atlas": out.map(|path| path.display().to_string()),
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else {
+        println!(
+            "Java {} textures: {} tiles, {} blocks, {}",
+            entry.id,
+            textures.atlas.tile_count,
+            textures.block_count(),
+            if textures.is_legacy() {
+                format!(
+                    "legacy numeric palette with {} mapped ids",
+                    legacy_ids.len()
+                )
+            } else {
+                "modern blockstate and model palette".to_string()
+            }
+        );
+        println!("source: {}", textures.source);
+        if let Some(out) = out {
+            println!(
+                "wrote {}x{} atlas PNG to {}",
+                textures.atlas.width,
+                textures.atlas.height,
+                out.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_entities(
+    version_id: &str,
+    jars_dir: Option<&Path>,
+    client_jar: Option<&Path>,
+    out: Option<&Path>,
+    cell: usize,
+    json: bool,
+) -> Result<()> {
+    let entry = java_version(version_id)?;
+    let jar = resolve_client_jar(entry, jars_dir, client_jar)?;
+    let textures = BlockTextures::load_from_client_jar(&jar)
+        .ok_or_else(|| anyhow!("no block textures or models found in {}", jar.display()))?;
+    let variants = load_entity_variants(&jar)
+        .into_iter()
+        .map(|variant| EntityVariantTexture {
+            kind: variant.kind.to_string(),
+            label: variant.label,
+            pixels: variant.pixels,
+            tall: variant.tall,
+        })
+        .collect::<Vec<_>>();
+    let gallery = render_entity_gallery(&textures.atlas, &variants, cell);
+    if let Some(out) = out {
+        write_png(
+            out,
+            gallery.width as u32,
+            gallery.height as u32,
+            &gallery.rgb,
+        )?;
+    }
+    let flagged: Vec<_> = gallery
+        .entries
+        .iter()
+        .filter(|entry| !entry.flags.is_empty())
+        .collect();
+    let variant_flagged: Vec<_> = gallery
+        .variants
+        .iter()
+        .filter(|entry| !entry.flags.is_empty())
+        .collect();
+    let info = serde_json::json!({
+        "version": entry.id,
+        "jar": jar.display().to_string(),
+        "width": gallery.width,
+        "height": gallery.height,
+        "cell_size": gallery.cell_size,
+        "columns": gallery.columns,
+        "rows": gallery.rows,
+        "checked": gallery.entries.len(),
+        "flagged": flagged.len(),
+        "variants_checked": gallery.variants.len(),
+        "variants_flagged": variant_flagged.len(),
+        "entries": gallery.entries.iter().map(|entry| serde_json::json!({
+            "slot": entry.slot,
+            "kind": entry.kind,
+            "row": entry.row,
+            "column": entry.column,
+            "coverage": entry.coverage,
+            "foreground_pixels": entry.foreground_pixels,
+            "distinct_colors": entry.distinct_colors,
+            "rendered_aspect": entry.rendered_aspect,
+            "expected_aspect": entry.expected_aspect,
+            "animated_pixels": entry.animated_pixels,
+            "opaque_triangles": entry.opaque_triangles,
+            "translucent_triangles": entry.translucent_triangles,
+            "semi_alpha_pixels": entry.semi_alpha_pixels,
+            "transparent_pixels": entry.transparent_pixels,
+            "background_blended_pixels": entry.background_blended_pixels,
+            "translucent_sort_stable": entry.translucent_sort_stable,
+            "blend_inconsistent_pixels": entry.blend_inconsistent_pixels,
+            "cutout_background_pixels": entry.cutout_background_pixels,
+            "pose_frames": entry.pose_frames,
+            "flags": entry.flags,
+        })).collect::<Vec<_>>(),
+        "variants": gallery.variants.iter().map(|entry| serde_json::json!({
+            "kind": entry.kind,
+            "label": entry.label,
+            "row": entry.row,
+            "column": entry.column,
+            "foreground_pixels": entry.foreground_pixels,
+            "distinct_colors": entry.distinct_colors,
+            "differs_from_base": entry.differs_from_base,
+            "rendered_differs_from_base": entry.rendered_differs_from_base,
+            "flags": entry.flags,
+        })).collect::<Vec<_>>(),
+        "gallery": out.map(|path| path.display().to_string()),
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else {
+        println!(
+            "Java {} entities: checked {} kinds, {} flagged; {} variants checked, {} flagged",
+            entry.id,
+            gallery.entries.len(),
+            flagged.len(),
+            gallery.variants.len(),
+            variant_flagged.len()
+        );
+        for entry in &variant_flagged {
+            println!(
+                "  variant {} ({}): {}",
+                entry.label,
+                entry.kind,
+                entry.flags.join(", ")
+            );
+        }
+        for entry in &flagged {
+            println!(
+                "  slot {:2} {} (row {}, col {}): {}",
+                entry.slot,
+                entry.kind,
+                entry.row + 1,
+                entry.column + 1,
+                entry.flags.join(", ")
+            );
+        }
+        if let Some(out) = out {
+            println!(
+                "wrote {}x{} entity contact sheet to {}",
+                gallery.width,
+                gallery.height,
+                out.display()
+            );
+        }
+    }
+    if !flagged.is_empty() {
+        bail!("{} entity kinds have gallery flags", flagged.len());
+    }
+    Ok(())
+}
+
 fn main() {
-    let cli = Cli::parse();
+    let cli = Cli::parse_from(normalize_args());
     if let Err(error) = run(cli) {
         eprintln!("error: {error:#}");
         std::process::exit(1);

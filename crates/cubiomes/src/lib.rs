@@ -71,6 +71,14 @@ unsafe extern "C" {
     fn mcseedr_biome_name(mc: c_int, id: c_int) -> *const c_char;
     fn mcseedr_structure_name(stype: c_int) -> *const c_char;
     fn mcseedr_biome_color(id: c_int, r: *mut c_uchar, g: *mut c_uchar, b: *mut c_uchar) -> c_int;
+    fn mcseedr_gen_approx_height(
+        handle: *mut RawGen,
+        x: c_int,
+        z: c_int,
+        w: c_int,
+        h: c_int,
+        out: *mut f32,
+    ) -> c_int;
     fn mcseedr_strongholds_create(
         mc: c_int,
         seed: u64,
@@ -315,6 +323,46 @@ impl CubiomesGenerator {
         })
     }
 
+    pub fn approx_heights(
+        &self,
+        cell_x: i32,
+        cell_z: i32,
+        width: usize,
+        height: usize,
+    ) -> Result<Vec<f32>, CubiomesError> {
+        let w = c_int::try_from(width)
+            .map_err(|_| CubiomesError::InvalidArgument("relief width is too large".to_owned()))?;
+        let h = c_int::try_from(height)
+            .map_err(|_| CubiomesError::InvalidArgument("relief height is too large".to_owned()))?;
+        let len = width
+            .checked_mul(height)
+            .ok_or_else(|| CubiomesError::InvalidArgument("relief size overflows".to_owned()))?;
+        if len == 0 || len > 16_777_216 {
+            return Err(CubiomesError::InvalidArgument(
+                "relief grid must be between 1 and 16 million cells".to_owned(),
+            ));
+        }
+        let mut heights = vec![0.0f32; len];
+        let code = unsafe {
+            mcseedr_gen_approx_height(
+                self.raw.as_ptr(),
+                cell_x,
+                cell_z,
+                w,
+                h,
+                heights.as_mut_ptr(),
+            )
+        };
+        if code != 0 {
+            return Err(CubiomesError::InvalidArgument(format!(
+                "Cubiomes relief order is not available for {} {} (code {code})",
+                self.dimension.id(),
+                mc_name(self.mc)
+            )));
+        }
+        Ok(heights)
+    }
+
     pub fn structure_viable(
         &mut self,
         kind: StructureKind,
@@ -472,6 +520,73 @@ pub fn structure_pos(
     Ok((ok != 0).then(|| WorldPos::new(x as i64, 0, z as i64)))
 }
 
+pub fn is_structure_supported(version: &VersionEntry, kind: StructureKind) -> bool {
+    if matches!(
+        kind,
+        StructureKind::DesertWell
+            | StructureKind::Geode
+            | StructureKind::EndGateway
+            | StructureKind::EndIsland
+            | StructureKind::WorldSpawn
+            | StructureKind::Dungeon
+            | StructureKind::Ravine
+            | StructureKind::BlueIceIceberg
+    ) {
+        return false;
+    }
+    if kind == StructureKind::Stronghold {
+        return version.edition == mcseedr_core::Edition::Java
+            && version.backend_key.is_some()
+            && version.id != "b1.7";
+    }
+    matches!(structure_config(version, kind), Ok(Some(_)))
+}
+
+pub fn shaded_relief_color(
+    base: [u8; 3],
+    heights: &[f32],
+    width: usize,
+    height: usize,
+    x: usize,
+    z: usize,
+) -> [u8; 3] {
+    if width == 0 || height == 0 || heights.len() < width * height {
+        return base;
+    }
+    let sample = |sx: isize, sz: isize| -> f32 {
+        let cx = sx.clamp(0, width as isize - 1) as usize;
+        let cz = sz.clamp(0, height as isize - 1) as usize;
+        heights[cz * width + cx]
+    };
+    let center = sample(x as isize, z as isize);
+    let west = sample(x as isize - 1, z as isize);
+    let east = sample(x as isize + 1, z as isize);
+    let north = sample(x as isize, z as isize - 1);
+    let south = sample(x as isize, z as isize + 1);
+    if ![center, west, east, north, south]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return base;
+    }
+    let dx = (east - west) * 0.65;
+    let dz = (south - north) * 0.85;
+    let slope = (-(dx + dz) / 18.0).clamp(-0.45, 0.45);
+    let shade = (0.88 + slope).clamp(0.52, 1.28);
+    [
+        (base[0] as f32 * shade).round().clamp(0.0, 255.0) as u8,
+        (base[1] as f32 * shade).round().clamp(0.0, 255.0) as u8,
+        (base[2] as f32 * shade).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+pub fn supported_structures(version: &VersionEntry) -> Vec<StructureKind> {
+    StructureKind::ALL
+        .into_iter()
+        .filter(|kind| is_structure_supported(version, *kind))
+        .collect()
+}
+
 pub fn is_slime_chunk(seed: Seed, chunk_x: i32, chunk_z: i32) -> bool {
     unsafe { mcseedr_is_slime_chunk(seed.bits(), chunk_x, chunk_z) != 0 }
 }
@@ -483,6 +598,41 @@ mod tests {
 
     fn entry(id: &str) -> &'static VersionEntry {
         find(Edition::Java, id).unwrap()
+    }
+
+    #[test]
+    fn newer_java_versions_have_cubiomes_tables_and_values() {
+        let id = "1.19.2";
+        {
+            let version = entry(id);
+            assert_eq!(version.backend, "cubiomes");
+            assert!(
+                mc_id_for_version(version).is_some(),
+                "missing table for {id}"
+            );
+            let generator = CubiomesGenerator::new(
+                version,
+                Dimension::Overworld,
+                Seed::from_signed(12345),
+                GenFlags::NONE,
+            )
+            .unwrap();
+            let grid = generator
+                .biomes(
+                    4,
+                    GridPos {
+                        x: -64,
+                        y: 63,
+                        z: -64,
+                    },
+                    [32, 1, 32],
+                )
+                .unwrap();
+            assert_eq!(grid.len(), 32 * 32);
+            assert!(grid.ids.iter().all(|id| *id >= 0));
+            let biome = generator.biome_at(4, 0, 63, 0).unwrap();
+            assert!(biome.0 >= 0);
+        }
     }
 
     fn java_slime_chunk(seed: u64, chunk_x: i32, chunk_z: i32) -> bool {
@@ -504,21 +654,21 @@ mod tests {
     #[test]
     fn reads_the_cubiomes_readme_example() {
         let generator = CubiomesGenerator::new(
-            entry("1.18"),
+            entry("1.19.2"),
             Dimension::Overworld,
             Seed::from_signed(262),
             GenFlags::NONE,
         )
         .unwrap();
         assert_eq!(generator.biome_at(1, 0, 63, 0).unwrap(), BiomeId(14));
-        assert_eq!(biome_name(entry("1.18"), BiomeId(14)), "mushroom_fields");
+        assert_eq!(biome_name(entry("1.19.2"), BiomeId(14)), "mushroom_fields");
         assert_eq!(biome_color(BiomeId(14)), [255, 0, 255]);
     }
 
     #[test]
     fn generates_a_biome_grid() {
         let generator = CubiomesGenerator::new(
-            entry("1.20"),
+            entry("1.19.2"),
             Dimension::Overworld,
             Seed::from_signed(12345),
             GenFlags::NONE,
@@ -543,7 +693,7 @@ mod tests {
 
     #[test]
     fn exposes_structure_configs_and_positions() {
-        let version = entry("1.20");
+        let version = entry("1.19.2");
         let config = structure_config(version, StructureKind::Village)
             .unwrap()
             .unwrap();
@@ -563,7 +713,7 @@ mod tests {
 
     #[test]
     fn finds_spawn_strongholds_and_slime_chunks() {
-        let version = entry("1.20");
+        let version = entry("1.19.2");
         let seed = Seed::from_signed(3_055_141_959_546);
         let mut generator =
             CubiomesGenerator::new(version, Dimension::Overworld, seed, GenFlags::NONE).unwrap();
@@ -608,8 +758,66 @@ mod tests {
     }
 
     #[test]
+    fn builds_approximate_relief_and_filters_version_structures() {
+        let version = entry("1.21.4");
+        let generator = CubiomesGenerator::new(
+            version,
+            Dimension::Overworld,
+            Seed::from_signed(12345),
+            GenFlags::NONE,
+        )
+        .unwrap();
+        let heights = generator.approx_heights(0, 0, 32, 32).unwrap();
+        assert_eq!(heights.len(), 32 * 32);
+        assert!(heights.iter().all(|value| value.is_finite()));
+        let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        assert!(high > low, "relief should not be flat");
+        assert!(is_structure_supported(version, StructureKind::Village));
+        assert!(is_structure_supported(
+            version,
+            StructureKind::TrialChambers
+        ));
+        assert!(!is_structure_supported(
+            version,
+            StructureKind::AbandonedCamp
+        ));
+        assert!(is_structure_supported(version, StructureKind::Mineshaft));
+        assert!(!is_structure_supported(version, StructureKind::EndIsland));
+        let old = supported_structures(entry("1.7"));
+        assert!(old.contains(&StructureKind::Village));
+        assert!(old.contains(&StructureKind::Stronghold));
+        assert!(!old.contains(&StructureKind::TrialChambers));
+        assert!(!old.contains(&StructureKind::TrailRuins));
+        let newest = supported_structures(entry("26.3"));
+        assert!(newest.contains(&StructureKind::AbandonedCamp));
+        assert_eq!(
+            structure_config(version, StructureKind::TrailRuins)
+                .unwrap()
+                .unwrap()
+                .dimension,
+            Dimension::Overworld
+        );
+        assert_eq!(
+            structure_config(version, StructureKind::EndCity)
+                .unwrap()
+                .unwrap()
+                .dimension,
+            Dimension::End
+        );
+        let nether = CubiomesGenerator::new(
+            version,
+            Dimension::Nether,
+            Seed::from_signed(12345),
+            GenFlags::NONE,
+        )
+        .unwrap();
+        assert!(nether.approx_heights(0, 0, 8, 8).is_err());
+    }
+
+    #[test]
     fn rejects_versions_without_a_cubiomes_table() {
-        let version = entry("26.3");
+        let version = find(Edition::Bedrock, "1.16").unwrap();
         assert_eq!(mc_id_for_version(version), None);
         let result = CubiomesGenerator::new(
             version,
@@ -617,6 +825,24 @@ mod tests {
             Seed::from_signed(1),
             GenFlags::NONE,
         );
-        assert!(matches!(result, Err(CubiomesError::UnsupportedVersion(ref id)) if id == "26.3"));
+        assert!(matches!(result, Err(CubiomesError::UnsupportedVersion(ref id)) if id == "1.16"));
+    }
+
+    #[test]
+    fn bedrock_modern_biomes_match_the_java_profile() {
+        let bedrock = find(Edition::Bedrock, "1.21").unwrap();
+        let java = find(Edition::Java, "1.21.4").unwrap();
+        let seed = Seed::parse(Edition::Bedrock, "dasboot").unwrap();
+        let a =
+            CubiomesGenerator::new(bedrock, Dimension::Overworld, seed, GenFlags::NONE).unwrap();
+        let b = CubiomesGenerator::new(java, Dimension::Overworld, seed, GenFlags::NONE).unwrap();
+        assert_eq!(a.mc(), b.mc());
+        for (x, z) in [(0, 0), (5123, -997), (-12000, 6400)] {
+            assert_eq!(
+                a.biome_at(1, x, 63, z).unwrap(),
+                b.biome_at(1, x, 63, z).unwrap()
+            );
+        }
+        assert!(CubiomesGenerator::new(bedrock, Dimension::Nether, seed, GenFlags::NONE).is_ok());
     }
 }
