@@ -2,7 +2,7 @@
   "description": "Known Cubiomes biome outputs verified through the mcseedr CLI.",
   "vectors": [
     {
-      "version": "1.18",
+      "version": "1.19.2",
       "seed": "262",
       "dimension": "overworld",
       "x": 0,
@@ -11,10 +11,14 @@
       "scale": 1,
       "biome": "mushroom_fields",
       "biome_id": 14,
-      "color": [255, 0, 255]
+      "color": [
+        255,
+        0,
+        255
+      ]
     },
     {
-      "version": "1.20",
+      "version": "1.19.2",
       "seed": "12345",
       "dimension": "overworld",
       "x": -100,
@@ -23,10 +27,14 @@
       "scale": 1,
       "biome": "ocean",
       "biome_id": 0,
-      "color": [0, 0, 112]
+      "color": [
+        0,
+        0,
+        112
+      ]
     },
     {
-      "version": "1.20",
+      "version": "1.19.2",
       "seed": "12345",
       "dimension": "nether",
       "x": 0,
@@ -35,7 +43,11 @@
       "scale": 1,
       "biome": "nether_wastes",
       "biome_id": 8,
-      "color": [87, 37, 38]
+      "color": [
+        87,
+        37,
+        38
+      ]
     }
   ]
 }

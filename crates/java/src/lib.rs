@@ -1,15 +1,41 @@
+mod disk_cache;
+mod textures;
+
+pub use disk_cache::{
+    CHUNK_CACHE_REVISION, ChunkCacheStats, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
+    StructureCacheRequest, chunk_cache_key, jar_fingerprint, structure_cache_key,
+};
+pub use textures::{
+    BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, legacy_block_name,
+    load_entity_variants,
+};
+
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
-use chunker_worldgen::biome::{BiomeRegistry, BiomeSource};
+use chunker_nbt::Tag;
+use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, HeightmapKind, ProtoChunk};
+use chunker_worldgen::density::sampler::SamplerRef;
+use chunker_worldgen::density::{Df, SamplerContext};
+use chunker_worldgen::feature::{FeatureEnv, FeatureRegistry, Region as FeatureRegion, decorate};
 use chunker_worldgen::random_state::RandomState;
 use chunker_worldgen::registry::WorldgenRegistries;
+use chunker_worldgen::structure::StructureGenerator;
+use chunker_worldgen::structure::build::{decorate_step, writable_area};
+use chunker_worldgen::structure::cache::{StartCache, beardifier, structures_nbt};
+use chunker_worldgen::structure::placement::{FrequencyReduction, PlacementKind, SpreadType};
+use chunker_worldgen::structure::registry::StructureRegistry;
+use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
-use mcseedr_core::{ChunkPos, Dimension, Seed, VoxelBlock, VoxelFluid, VoxelSource};
-use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
-use std::sync::Arc;
+use mcseedr_core::{
+    BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, StructureKind, VoxelBlock, VoxelFluid,
+    VoxelSource,
+};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FluidKind {
@@ -27,12 +53,79 @@ pub struct BlockEntry {
     pub opaque: bool,
     pub full_cube: bool,
     pub fluid: FluidKind,
+    pub face_tiles: [u16; 6],
+    pub plant_tile: u16,
+    pub cactus: bool,
+    pub model_id: u16,
+    pub waterlogged: bool,
+    pub emission: u8,
+    pub fluid_tile: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockEntityEntry {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BiomeEntry {
     pub registry_id: i32,
     pub name: String,
+    pub grass_tint: [u8; 3],
+    pub foliage_tint: [u8; 3],
+    pub water_tint: [u8; 3],
+    pub swamp_grass: bool,
+}
+
+impl BiomeEntry {
+    pub fn grass_at(&self, x: i32, z: i32) -> [u8; 3] {
+        if self.swamp_grass {
+            let noise = chunker_worldgen::biome::data::noises()
+                .biome_info
+                .get2(x as f64 * 0.0225, z as f64 * 0.0225);
+            if noise < -0.1 {
+                [76, 118, 60]
+            } else {
+                [106, 112, 57]
+            }
+        } else {
+            self.grass_tint
+        }
+    }
+}
+
+fn parse_hex_color(value: &Value) -> Option<[u8; 3]> {
+    if let Some(text) = value.as_str() {
+        let hex = text.strip_prefix('#')?;
+        if hex.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+        return Some([r, g, b]);
+    }
+    if let Some(number) = value.as_u64() {
+        return Some([
+            ((number >> 16) & 0xff) as u8,
+            ((number >> 8) & 0xff) as u8,
+            (number & 0xff) as u8,
+        ]);
+    }
+    None
+}
+
+fn dark_forest_grass(color: [u8; 3]) -> [u8; 3] {
+    let packed = ((color[0] as u32) << 16) | ((color[1] as u32) << 8) | color[2] as u32;
+    let modified = ((packed & 0x00fefefeu32) + 0x0028_340a) >> 1;
+    [
+        ((modified >> 16) & 0xff) as u8,
+        ((modified >> 8) & 0xff) as u8,
+        (modified & 0xff) as u8,
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +139,9 @@ pub struct ChunkData {
     pub biome_quarts: Vec<u16>,
     pub biome_palette: Vec<BiomeEntry>,
     pub surface_heights: Vec<i32>,
+    pub models: Vec<Arc<BlockModel>>,
+    pub block_entities: Vec<BlockEntityEntry>,
+    pub entities: Vec<SimpleEntity>,
 }
 
 impl ChunkData {
@@ -89,6 +185,22 @@ impl ChunkData {
         let index = qy * 16 + qz * 4 + qx;
         let palette_index = *self.biome_quarts.get(index)? as usize;
         self.biome_palette.get(palette_index)
+    }
+
+    pub fn block_tints(
+        &self,
+        local_x: i32,
+        y: i32,
+        local_z: i32,
+        block_name: &str,
+    ) -> ([u8; 3], [u8; 3]) {
+        let path = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+        let Some(biome) = self.biome_at(local_x, y, local_z) else {
+            return ([255, 255, 255], [255, 255, 255]);
+        };
+        let wx = self.position.block_x() as i32 + local_x;
+        let wz = self.position.block_z() as i32 + local_z;
+        block_tint_for(path, biome, wx, wz)
     }
 
     pub fn non_air_count(&self) -> usize {
@@ -139,6 +251,44 @@ impl ChunkData {
     }
 }
 
+fn block_tint_for(
+    path: &str,
+    biome: &BiomeEntry,
+    world_x: i32,
+    world_z: i32,
+) -> ([u8; 3], [u8; 3]) {
+    let white = [255u8, 255, 255];
+    let grass = biome.grass_at(world_x, world_z);
+    let foliage = biome.foliage_tint;
+    match path {
+        "grass_block" => (white, grass),
+        "grass" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern"
+        | "sugar_cane" => (grass, grass),
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
+        | "mangrove_leaves" | "pale_oak_leaves" | "vine" => (foliage, foliage),
+        "spruce_leaves" => ([97, 153, 97], [97, 153, 97]),
+        "birch_leaves" => ([128, 167, 85], [128, 167, 85]),
+        "water" | "flowing_water" | "bubble_column" => (biome.water_tint, biome.water_tint),
+        _ => (white, white),
+    }
+}
+
+impl SurfaceBlock {
+    fn tint_kind(path: &str) -> u8 {
+        match path {
+            "grass_block" => 1,
+            "grass" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern"
+            | "sugar_cane" => 2,
+            "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
+            | "mangrove_leaves" | "pale_oak_leaves" | "vine" => 3,
+            "spruce_leaves" => 4,
+            "birch_leaves" => 5,
+            "water" | "flowing_water" | "bubble_column" => 6,
+            _ => 0,
+        }
+    }
+}
+
 pub fn top_visible_y(chunk: &ChunkData, cut: Option<i32>) -> i32 {
     let Some(limit) = cut else {
         return chunk.surface_y(8, 8).unwrap_or(chunk.min_y);
@@ -154,11 +304,16 @@ pub fn top_visible_y(chunk: &ChunkData, cut: Option<i32>) -> i32 {
     chunk.min_y
 }
 
+type SharedStructureData = Result<(Arc<StructureRegistry>, Arc<TemplateManager>), String>;
+
 pub struct Java263Data {
+    version: McVersion,
     registries: Arc<WorldgenRegistries>,
     biomes: Arc<BiomeRegistry>,
     env: Arc<BlockEnv>,
     jar_origin: String,
+    textures: Option<Arc<BlockTextures>>,
+    structure_data: std::sync::OnceLock<SharedStructureData>,
 }
 
 struct DimensionSpec {
@@ -242,7 +397,12 @@ fn block_color(registry: &BlockRegistry, state: BlockState, path: &str) -> [u8; 
     }
 }
 
-fn describe_block(registry: &BlockRegistry, state: BlockState) -> BlockEntry {
+fn describe_block(
+    registry: &BlockRegistry,
+    state: BlockState,
+    textures: Option<&BlockTextures>,
+    models: &mut Vec<Arc<BlockModel>>,
+) -> BlockEntry {
     let info = registry.block_info_of(state);
     let path = info.name.path();
     let flags = registry.flags(state);
@@ -254,8 +414,47 @@ fn describe_block(registry: &BlockRegistry, state: BlockState) -> BlockEntry {
         FluidKind::None
     };
     let air = flags.is_air();
-    let full_cube = !air && fluid == FluidKind::None && flags.is_shape_full_block();
-    let opaque = full_cube && !is_leaves(path) && flags.can_occlude();
+    let properties = registry.properties(state);
+    let appearance = textures
+        .map(|atlas| atlas.appearance_state(path, &properties))
+        .unwrap_or_default();
+    let plant = appearance.plant_tile != 0 && !air;
+    let cactus = path == "cactus";
+    let textured_cube = appearance.cube && !plant && (flags.is_shape_full_block() || cactus);
+    let full_cube = !air
+        && !plant
+        && fluid == FluidKind::None
+        && (flags.is_shape_full_block() || textured_cube)
+        && !cactus
+        && appearance.model.is_none();
+    let opaque = full_cube && !is_leaves(path) && flags.can_occlude() && !plant;
+    let render_fluid = if plant { FluidKind::None } else { fluid };
+    let model_id = if let Some(model) = appearance.model.as_ref() {
+        if let Some(index) = models
+            .iter()
+            .position(|existing| Arc::ptr_eq(existing, model))
+        {
+            index as u16
+        } else {
+            models.push(model.clone());
+            (models.len() - 1) as u16
+        }
+    } else {
+        0
+    };
+    let waterlogged = !plant
+        && !air
+        && properties
+            .iter()
+            .any(|(name, value)| *name == "waterlogged" && *value == "true");
+    let fluid_tile = textures
+        .and_then(|atlas| {
+            atlas.tile(match fluid {
+                FluidKind::Lava => "lava_still",
+                _ => "water_still",
+            })
+        })
+        .unwrap_or(0);
     BlockEntry {
         state: state.id(),
         name: info.name.to_string(),
@@ -263,7 +462,14 @@ fn describe_block(registry: &BlockRegistry, state: BlockState) -> BlockEntry {
         air,
         opaque,
         full_cube,
-        fluid,
+        fluid: render_fluid,
+        face_tiles: if plant { [0; 6] } else { appearance.face_tiles },
+        plant_tile: if plant { appearance.plant_tile } else { 0 },
+        cactus,
+        model_id,
+        waterlogged,
+        emission: if air { 0 } else { flags.light_emission() },
+        fluid_tile,
     }
 }
 
@@ -287,14 +493,68 @@ impl VoxelSource for ChunkData {
             FluidKind::Water => VoxelFluid::Water,
             FluidKind::Lava => VoxelFluid::Lava,
         };
+        let (tint, top_tint) = self.block_tints(local_x, y, local_z, &entry.name);
         Some(VoxelBlock {
             color: entry.color,
             air: entry.air,
             opaque: entry.opaque,
             full_cube: entry.full_cube,
             fluid,
+            face_tiles: entry.face_tiles,
+            plant_tile: entry.plant_tile,
+            tint,
+            top_tint,
+            cactus: entry.cactus,
+            model_id: entry.model_id,
+            waterlogged: entry.waterlogged,
+            emission: entry.emission,
+            fluid_tile: entry.fluid_tile,
         })
     }
+
+    fn model(&self, id: u16) -> Option<&BlockModel> {
+        self.models.get(id as usize).map(|model| model.as_ref())
+    }
+
+    fn entities(&self) -> &[SimpleEntity] {
+        &self.entities
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct OpenVersionCacheKey {
+    version: String,
+    jar_path: PathBuf,
+    jar_len: u64,
+    jar_modified: Option<std::time::SystemTime>,
+    textures: usize,
+}
+
+struct OpenVersionCacheEntry {
+    key: OpenVersionCacheKey,
+    data: Arc<Java263Data>,
+}
+
+fn open_version_cache_key(
+    version: McVersion,
+    jar: &Path,
+    textures: Option<&Arc<BlockTextures>>,
+) -> Option<OpenVersionCacheKey> {
+    let metadata = std::fs::metadata(jar).ok()?;
+    Some(OpenVersionCacheKey {
+        version: version.id().to_string(),
+        jar_path: jar.to_path_buf(),
+        jar_len: metadata.len(),
+        jar_modified: metadata.modified().ok(),
+        textures: textures
+            .map(|textures| Arc::as_ptr(textures) as usize)
+            .unwrap_or(0),
+    })
+}
+
+fn open_version_cache() -> &'static Mutex<Vec<OpenVersionCacheEntry>> {
+    static CACHE: OnceLock<Mutex<Vec<OpenVersionCacheEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 impl Java263Data {
@@ -303,12 +563,84 @@ impl Java263Data {
         server_jar: Option<&Path>,
         allow_download: bool,
     ) -> Result<Arc<Self>> {
-        let version = McVersion::V26_3;
+        Self::open_with_textures(cache_dir, server_jar, allow_download, None)
+    }
+
+    pub fn open_with_textures(
+        cache_dir: &Path,
+        server_jar: Option<&Path>,
+        allow_download: bool,
+        textures: Option<Arc<BlockTextures>>,
+    ) -> Result<Arc<Self>> {
+        Self::open_version(
+            cache_dir,
+            McVersion::V26_3,
+            server_jar,
+            allow_download,
+            textures,
+        )
+    }
+
+    pub fn open_version(
+        cache_dir: &Path,
+        version: McVersion,
+        server_jar: Option<&Path>,
+        allow_download: bool,
+        textures: Option<Arc<BlockTextures>>,
+    ) -> Result<Arc<Self>> {
+        let Some(key) =
+            server_jar.and_then(|jar| open_version_cache_key(version, jar, textures.as_ref()))
+        else {
+            return Self::open_version_uncached(
+                cache_dir,
+                version,
+                server_jar,
+                allow_download,
+                textures,
+            );
+        };
+        let mut cache = match open_version_cache().lock() {
+            Ok(cache) => cache,
+            Err(_) => {
+                return Self::open_version_uncached(
+                    cache_dir,
+                    version,
+                    server_jar,
+                    allow_download,
+                    textures,
+                );
+            }
+        };
+        if let Some(entry) = cache.iter().find(|entry| entry.key == key) {
+            return Ok(entry.data.clone());
+        }
+        let data =
+            Self::open_version_uncached(cache_dir, version, server_jar, allow_download, textures)?;
+        if cache.len() >= 4 {
+            cache.remove(0);
+        }
+        cache.push(OpenVersionCacheEntry {
+            key,
+            data: data.clone(),
+        });
+        Ok(data)
+    }
+
+    fn open_version_uncached(
+        cache_dir: &Path,
+        version: McVersion,
+        server_jar: Option<&Path>,
+        allow_download: bool,
+        textures: Option<Arc<BlockTextures>>,
+    ) -> Result<Arc<Self>> {
         let jar = vanilla::locate(version, server_jar, None, cache_dir, allow_download)
             .with_context(|| format!("locating the Minecraft {} server jar", version.id()))?;
         let origin = jar.origin.clone();
         let mut packs = DataPacks::new();
         packs.push(jar.vanilla_pack()?);
+        if let Some(pack) = jar.generated_worldgen_pack()? {
+            packs.push(pack);
+        }
         let registries = Arc::new(WorldgenRegistries::new(
             packs,
             BlockRegistry::for_version(version),
@@ -316,15 +648,40 @@ impl Java263Data {
         let biomes = BiomeRegistry::load(&registries.packs)?;
         let env = BlockEnv::load(&registries)?;
         Ok(Arc::new(Self {
+            version,
             registries,
             biomes,
             env,
             jar_origin: origin,
+            textures,
+            structure_data: std::sync::OnceLock::new(),
         }))
+    }
+
+    pub fn version(&self) -> McVersion {
+        self.version
     }
 
     pub fn jar_origin(&self) -> &str {
         &self.jar_origin
+    }
+
+    fn structure_data(&self) -> Result<(Arc<StructureRegistry>, Arc<TemplateManager>), String> {
+        self.structure_data
+            .get_or_init(|| {
+                let registry = StructureRegistry::load(&self.registries, &self.biomes)
+                    .map_err(|err| format!("{err:#}"))?;
+                let templates = TemplateManager::new(
+                    Arc::new(self.registries.packs.clone()),
+                    self.registries.blocks.clone(),
+                );
+                Ok((Arc::new(registry), Arc::new(templates)))
+            })
+            .clone()
+    }
+
+    pub fn textures(&self) -> Option<Arc<BlockTextures>> {
+        self.textures.clone()
     }
 
     pub fn generator(
@@ -340,13 +697,14 @@ impl Java263Data {
         let random_state = Arc::new(RandomState::new(
             self.registries.clone(),
             seed.signed(),
-            false,
+            settings.legacy_random_source,
         ));
         let source = Arc::new(BiomeSource::parse(
             &self.registries,
             &self.biomes,
             &spec.source,
         )?);
+        let possible = source.possible_biomes();
         let generator = TerrainGenerator::new(
             &self.registries,
             self.biomes.clone(),
@@ -355,6 +713,39 @@ impl Java263Data {
             source,
             self.env.clone(),
         )?;
+        let dimension_id = Identifier::vanilla(match dimension {
+            Dimension::Overworld => "overworld",
+            Dimension::Nether => "the_nether",
+            Dimension::End => "the_end",
+        });
+        let dimension_type = self
+            .registries
+            .packs
+            .require_json("dimension_type", &dimension_id)
+            .with_context(|| format!("loading dimension type {dimension_id}"))?;
+        let has_skylight = dimension_type
+            .get("has_skylight")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(dimension == Dimension::Overworld);
+        let feature_registry = Arc::new(FeatureRegistry::load(
+            &self.registries,
+            &self.biomes,
+            &possible,
+        )?);
+        let mut features = FeatureEnv::new(
+            self.registries.clone(),
+            &generator,
+            self.env.clone(),
+            feature_registry,
+            spec.min_y,
+            spec.height,
+            has_skylight,
+            dimension_id,
+            &dimension_type,
+        )?;
+        let (registry, templates) = self.structure_data().map_err(anyhow::Error::msg)?;
+        features.templates = templates.clone();
+        let structures = Some(StructureGenerator::new(registry, templates, &generator));
         Ok(Java263Generator {
             data: self.clone(),
             seed,
@@ -362,7 +753,634 @@ impl Java263Data {
             min_y: spec.min_y,
             height: spec.height,
             generator,
+            features,
+            structures,
+            starts: StartCache::new(spec.min_y, spec.height),
         })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureLocation {
+    pub kind: StructureKind,
+    pub id: String,
+    pub x: i64,
+    pub y: i64,
+    pub z: i64,
+    pub distance: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureEvidence {
+    pub chunks_scanned: usize,
+    pub matched_blocks: Vec<(String, usize)>,
+    pub block_entities: usize,
+}
+
+fn structure_signature_matches(kind: StructureKind, path: &str) -> bool {
+    let names: &[&str] = match kind {
+        StructureKind::Village => &[
+            "bell",
+            "composter",
+            "dirt_path",
+            "farmland",
+            "hay_block",
+            "oak_planks",
+            "spruce_planks",
+            "acacia_planks",
+            "sandstone",
+            "terracotta",
+        ],
+        StructureKind::Stronghold => &[
+            "end_portal_frame",
+            "iron_bars",
+            "stone_bricks",
+            "mossy_stone_bricks",
+            "cracked_stone_bricks",
+            "chiseled_stone_bricks",
+            "infested_stone_bricks",
+            "stone_brick_stairs",
+            "mossy_stone_brick_stairs",
+        ],
+        StructureKind::DesertPyramid => &[
+            "blue_terracotta",
+            "orange_terracotta",
+            "chiseled_sandstone",
+            "cut_sandstone",
+            "smooth_sandstone",
+            "sandstone_stairs",
+        ],
+        StructureKind::JungleTemple => &[
+            "mossy_cobblestone",
+            "cobblestone",
+            "chiseled_stone_bricks",
+            "dispenser",
+        ],
+        StructureKind::SwampHut => &["oak_planks", "oak_log", "oak_fence", "cauldron"],
+        StructureKind::Igloo => &[
+            "white_wool",
+            "packed_ice",
+            "brewing_stand",
+            "cauldron",
+            "snow_block",
+        ],
+        StructureKind::OceanRuin => &[
+            "stone_bricks",
+            "mossy_stone_bricks",
+            "cracked_stone_bricks",
+            "chiseled_stone_bricks",
+            "sandstone",
+            "cut_sandstone",
+            "chiseled_sandstone",
+            "smooth_sandstone",
+            "sandstone_stairs",
+            "suspicious_sand",
+            "suspicious_gravel",
+        ],
+        StructureKind::Shipwreck => &[
+            "oak_planks",
+            "spruce_planks",
+            "dark_oak_planks",
+            "jungle_planks",
+            "oak_log",
+            "spruce_log",
+            "oak_fence",
+            "spruce_fence",
+            "chest",
+        ],
+        StructureKind::Monument => &[
+            "prismarine",
+            "prismarine_bricks",
+            "dark_prismarine",
+            "sea_lantern",
+            "wet_sponge",
+            "gold_block",
+        ],
+        StructureKind::Mansion => &[
+            "dark_oak_planks",
+            "birch_planks",
+            "dark_oak_log",
+            "red_carpet",
+            "white_carpet",
+            "glass_pane",
+            "rail",
+        ],
+        StructureKind::Outpost => &[
+            "dark_oak_log",
+            "dark_oak_planks",
+            "dark_oak_fence",
+            "white_wool",
+            "cobblestone",
+            "birch_planks",
+            "oak_planks",
+        ],
+        StructureKind::RuinedPortal => &[
+            "obsidian",
+            "crying_obsidian",
+            "netherrack",
+            "magma_block",
+            "gold_block",
+            "chest",
+        ],
+        StructureKind::RuinedPortalNether => &[
+            "obsidian",
+            "crying_obsidian",
+            "gold_block",
+            "chest",
+            "nether_bricks",
+        ],
+        StructureKind::AncientCity => &[
+            "sculk",
+            "sculk_vein",
+            "sculk_catalyst",
+            "sculk_shrieker",
+            "sculk_sensor",
+            "reinforced_deepslate",
+            "bone_block",
+        ],
+        StructureKind::BuriedTreasure => &["chest"],
+        StructureKind::Mineshaft => &[
+            "oak_planks",
+            "oak_fence",
+            "rail",
+            "cobweb",
+            "mob_spawner",
+            "spawner",
+        ],
+        StructureKind::Fortress => &["nether_bricks", "nether_brick_fence", "nether_brick_stairs"],
+        StructureKind::Bastion => &[
+            "polished_blackstone_bricks",
+            "polished_blackstone",
+            "chiseled_polished_blackstone",
+            "gilded_blackstone",
+            "gold_block",
+            "blackstone",
+        ],
+        StructureKind::EndCity => &[
+            "purpur_block",
+            "purpur_pillar",
+            "end_stone_bricks",
+            "magenta_stained_glass",
+            "end_rod",
+        ],
+        StructureKind::TrailRuins => &[
+            "mud_bricks",
+            "mud",
+            "mud_brick_stairs",
+            "suspicious_gravel",
+            "decorated_pot",
+            "terracotta",
+        ],
+        StructureKind::TrialChambers => &[
+            "trial_spawner",
+            "vault",
+            "tuff_bricks",
+            "polished_tuff",
+            "chiseled_tuff",
+            "copper_bulb",
+            "waxed_copper_bulb",
+            "oxidized_copper_bulb",
+            "copper_grate",
+            "chiseled_copper",
+        ],
+        StructureKind::AbandonedCamp => &[
+            "campfire",
+            "soul_campfire",
+            "white_wool",
+            "brown_wool",
+            "red_wool",
+            "barrel",
+            "crafting_table",
+            "fletching_table",
+            "smithing_table",
+            "lantern",
+            "oak_planks",
+            "spruce_planks",
+            "dark_oak_planks",
+        ],
+        StructureKind::WorldSpawn => &[],
+        StructureKind::DesertWell
+        | StructureKind::Geode
+        | StructureKind::EndGateway
+        | StructureKind::EndIsland
+        | StructureKind::Dungeon
+        | StructureKind::Ravine
+        | StructureKind::BlueIceIceberg => &[],
+    };
+    names.contains(&path)
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureDefinitionDetails {
+    pub id: String,
+    pub biomes: Vec<String>,
+    pub step: String,
+    pub terrain_adaptation: String,
+    pub height_rule: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureSetEntryDetails {
+    pub id: String,
+    pub weight: i32,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureSetDetails {
+    pub id: String,
+    pub placement: &'static str,
+    pub spacing: Option<i32>,
+    pub separation: Option<i32>,
+    pub salt: i32,
+    pub frequency: f32,
+    pub frequency_reduction: &'static str,
+    pub spread: Option<&'static str>,
+    pub exclusion: Option<String>,
+    pub ring_distance: Option<i32>,
+    pub ring_spread: Option<i32>,
+    pub ring_count: Option<i32>,
+    pub entries: Vec<StructureSetEntryDetails>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StructureKindDetails {
+    pub kind: StructureKind,
+    pub dimension: Dimension,
+    pub structures: Vec<StructureDefinitionDetails>,
+    pub sets: Vec<StructureSetDetails>,
+    pub source: String,
+}
+
+fn frequency_reduction_name(method: FrequencyReduction) -> &'static str {
+    match method {
+        FrequencyReduction::Default => "default",
+        FrequencyReduction::LegacyType1 => "legacy_type_1",
+        FrequencyReduction::LegacyType2 => "legacy_type_2",
+        FrequencyReduction::LegacyType3 => "legacy_type_3",
+    }
+}
+
+fn spread_name(spread: SpreadType) -> &'static str {
+    match spread {
+        SpreadType::Linear => "linear",
+        SpreadType::Triangular => "triangular",
+    }
+}
+
+fn height_rule_text(structure: &chunker_worldgen::structure::Structure) -> String {
+    use chunker_worldgen::structure::registry::StructureKind as RegistryKind;
+    match &structure.kind {
+        RegistryKind::Jigsaw(config) => {
+            let project = config
+                .project_start_to_heightmap
+                .map(|heightmap| heightmap.key())
+                .unwrap_or("none");
+            format!(
+                "jar jigsaw start_height {:?}; project_start_to_heightmap {}; expansion_hack {}; max_distance horizontal {}, vertical {}; dimension_padding {:?}; liquid {:?}",
+                config.start_height,
+                project,
+                config.use_expansion_hack,
+                config.max_distance_horizontal,
+                config.max_distance_vertical,
+                config.dimension_padding,
+                config.liquid_settings
+            )
+        }
+        RegistryKind::NetherFossil { height } => {
+            format!("jar nether fossil height provider {height:?}")
+        }
+        RegistryKind::Mineshaft { mesa } => format!(
+            "jar mineshaft generation rule, mineshaft_type {}",
+            if *mesa { "mesa" } else { "normal" }
+        ),
+        _ => format!(
+            "jar placement rule for {}; terrain adaptation {:?}",
+            structure.id, structure.terrain_adaptation
+        ),
+    }
+}
+
+impl Java263Data {
+    pub fn structure_inventory(&self) -> Result<Vec<StructureKindDetails>> {
+        let (registry, _) = self.structure_data().map_err(anyhow::Error::msg)?;
+        let mut out = Vec::new();
+        for kind in StructureKind::ALL {
+            if kind.is_world_spawn() || kind.is_non_structure() {
+                continue;
+            }
+            let mut indices = Vec::new();
+            for (index, structure) in registry.structures.iter().enumerate() {
+                if structure_family_matches(kind, structure.id.path()) {
+                    indices.push(index);
+                }
+            }
+            if indices.is_empty() {
+                continue;
+            }
+            let structure_set: HashSet<usize> = indices.iter().copied().collect();
+            let structures = indices
+                .iter()
+                .map(|&index| {
+                    let structure = &registry.structures[index];
+                    let mut biomes: Vec<String> = structure
+                        .biomes
+                        .iter()
+                        .map(|biome| self.biomes.name(*biome).to_string())
+                        .collect();
+                    biomes.sort();
+                    StructureDefinitionDetails {
+                        id: structure.id.to_string(),
+                        biomes,
+                        step: structure.step.name().to_string(),
+                        terrain_adaptation: format!("{:?}", structure.terrain_adaptation),
+                        height_rule: height_rule_text(structure),
+                    }
+                })
+                .collect();
+            let mut sets = Vec::new();
+            for set in &registry.sets {
+                if !set
+                    .structures
+                    .iter()
+                    .any(|(structure, _)| structure_set.contains(structure))
+                {
+                    continue;
+                }
+                let mut spacing = None;
+                let mut separation = None;
+                let mut spread = None;
+                let mut ring_distance = None;
+                let mut ring_spread = None;
+                let mut ring_count = None;
+                let placement = match &set.placement.kind {
+                    PlacementKind::RandomSpread {
+                        spacing: s,
+                        separation: sep,
+                        spread: sp,
+                    } => {
+                        spacing = Some(*s);
+                        separation = Some(*sep);
+                        spread = Some(spread_name(*sp));
+                        "random_spread"
+                    }
+                    PlacementKind::ConcentricRings {
+                        distance,
+                        spread: sp,
+                        count,
+                        ..
+                    } => {
+                        ring_distance = Some(*distance);
+                        ring_spread = Some(*sp);
+                        ring_count = Some(*count);
+                        "concentric_rings"
+                    }
+                };
+                let exclusion = set.placement.exclusion_zone.map(|(other, chunks)| {
+                    format!("{} (chunk_count {})", registry.sets[other].id, chunks)
+                });
+                let entries = set
+                    .structures
+                    .iter()
+                    .map(|(index, weight)| StructureSetEntryDetails {
+                        id: registry.structures[*index].id.to_string(),
+                        weight: *weight,
+                    })
+                    .collect();
+                sets.push(StructureSetDetails {
+                    id: set.id.to_string(),
+                    placement,
+                    spacing,
+                    separation,
+                    salt: set.placement.salt,
+                    frequency: set.placement.frequency,
+                    frequency_reduction: frequency_reduction_name(
+                        set.placement.frequency_reduction,
+                    ),
+                    spread,
+                    exclusion,
+                    ring_distance,
+                    ring_spread,
+                    ring_count,
+                    entries,
+                });
+            }
+            out.push(StructureKindDetails {
+                kind,
+                dimension: kind.default_dimension(),
+                structures,
+                sets,
+                source: self.jar_origin.clone(),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn structure_family_matches(kind: StructureKind, path: &str) -> bool {
+    match kind {
+        StructureKind::WorldSpawn
+        | StructureKind::Dungeon
+        | StructureKind::Ravine
+        | StructureKind::BlueIceIceberg => false,
+        StructureKind::Village => path.starts_with("village"),
+        StructureKind::Stronghold => path == "stronghold",
+        StructureKind::DesertPyramid => path == "desert_pyramid",
+        StructureKind::JungleTemple => path == "jungle_pyramid" || path == "jungle_temple",
+        StructureKind::SwampHut => path == "swamp_hut",
+        StructureKind::Igloo => path == "igloo",
+        StructureKind::OceanRuin => path.starts_with("ocean_ruin"),
+        StructureKind::Shipwreck => path.starts_with("shipwreck"),
+        StructureKind::Monument => path.contains("monument"),
+        StructureKind::Mansion => path.contains("mansion"),
+        StructureKind::Outpost => path.contains("outpost"),
+        StructureKind::RuinedPortal => {
+            path.starts_with("ruined_portal") && !path.contains("nether")
+        }
+        StructureKind::RuinedPortalNether => path.contains("ruined_portal_nether"),
+        StructureKind::AncientCity => path.contains("ancient_city"),
+        StructureKind::BuriedTreasure => path.contains("buried_treasure"),
+        StructureKind::Mineshaft => path.starts_with("mineshaft"),
+        StructureKind::DesertWell => path.contains("desert_well"),
+        StructureKind::Geode => path.contains("geode"),
+        StructureKind::Fortress => path.contains("fortress"),
+        StructureKind::Bastion => path.contains("bastion"),
+        StructureKind::EndCity => path.contains("end_city"),
+        StructureKind::EndGateway => path.contains("end_gateway"),
+        StructureKind::EndIsland => path.contains("end_island"),
+        StructureKind::TrailRuins => path.contains("trail_ruins"),
+        StructureKind::TrialChambers => path.contains("trial_chambers"),
+        StructureKind::AbandonedCamp => path.contains("abandoned_camp"),
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SurfaceColumn {
+    pub ground: VoxelBlock,
+    pub plant: Option<VoxelBlock>,
+    pub floor: Option<VoxelBlock>,
+    pub height: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorldSpawn {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SpawnParam {
+    min: i64,
+    max: i64,
+}
+
+impl SpawnParam {
+    fn distance(self, value: i64) -> i64 {
+        let above = value - self.max;
+        let below = self.min - value;
+        if above > 0 { above } else { below.max(0) }
+    }
+}
+
+fn quantize_climate(value: f32) -> i64 {
+    (value * 10000.0) as i64
+}
+
+fn spawn_fitness(
+    ctx: &mut SamplerContext,
+    points: &[Vec<(SamplerRef, SpawnParam)>],
+    block_x: i32,
+    block_z: i32,
+) -> WorldSpawnResult {
+    let quart_x = (block_x >> 2) << 2;
+    let quart_z = (block_z >> 2) << 2;
+    let mut min_fitness = i64::MAX;
+    for point in points {
+        let mut fitness = 0i64;
+        for (sampler, param) in point {
+            let sampled = sampler.sample_value(ctx, quart_x, 0, quart_z);
+            let quantized = quantize_climate(sampled);
+            let distance = param.distance(quantized);
+            fitness = fitness.wrapping_add(distance.wrapping_mul(distance));
+        }
+        min_fitness = min_fitness.min(fitness);
+    }
+    let distance_sq = (block_x as i64)
+        .wrapping_mul(block_x as i64)
+        .wrapping_add((block_z as i64).wrapping_mul(block_z as i64));
+    let fitness = min_fitness
+        .wrapping_mul(2048i64.wrapping_mul(2048))
+        .wrapping_add(distance_sq);
+    WorldSpawnResult {
+        x: block_x,
+        z: block_z,
+        fitness,
+    }
+}
+
+struct WorldSpawnResult {
+    x: i32,
+    z: i32,
+    fitness: i64,
+}
+
+fn radial_spawn_search(
+    ctx: &mut SamplerContext,
+    points: &[Vec<(SamplerRef, SpawnParam)>],
+    result: &mut WorldSpawnResult,
+    max_radius: f32,
+    radius_increment: f32,
+) {
+    let mut angle = 0.0f32;
+    let mut radius = radius_increment;
+    while radius <= max_radius {
+        let candidate_x = result.x + ((angle as f64).sin() * radius as f64) as i32;
+        let candidate_z = result.z + ((angle as f64).cos() * radius as f64) as i32;
+        let candidate = spawn_fitness(ctx, points, candidate_x, candidate_z);
+        if candidate.fitness < result.fitness {
+            *result = candidate;
+        }
+        angle += radius_increment / radius;
+        if angle > std::f32::consts::TAU {
+            angle = 0.0;
+            radius += radius_increment;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct SurfaceTile {
+    pub base_block_x: i64,
+    pub base_block_z: i64,
+    pub size: usize,
+    pub columns: Vec<SurfaceColumn>,
+}
+
+#[derive(Clone, Copy)]
+struct SurfaceBlock {
+    color: [u8; 3],
+    air: bool,
+    opaque: bool,
+    full_cube: bool,
+    fluid: FluidKind,
+    face_tiles: [u16; 6],
+    plant_tile: u16,
+    emission: u8,
+    fluid_tile: u16,
+    waterlogged: bool,
+    tint_kind: u8,
+}
+
+impl SurfaceBlock {
+    fn from_entry(entry: &BlockEntry) -> Self {
+        let path = entry.name.strip_prefix("minecraft:").unwrap_or(&entry.name);
+        Self {
+            color: entry.color,
+            air: entry.air,
+            opaque: entry.opaque,
+            full_cube: entry.full_cube,
+            fluid: entry.fluid,
+            face_tiles: entry.face_tiles,
+            plant_tile: entry.plant_tile,
+            emission: entry.emission,
+            fluid_tile: entry.fluid_tile,
+            waterlogged: entry.waterlogged,
+            tint_kind: Self::tint_kind(path),
+        }
+    }
+
+    fn tinted(self, biome: &BiomeEntry, world_x: i32, world_z: i32) -> VoxelBlock {
+        let white = [255u8, 255, 255];
+        let grass = biome.grass_at(world_x, world_z);
+        let (tint, top_tint) = match self.tint_kind {
+            1 => (white, grass),
+            2 => (grass, grass),
+            3 => (biome.foliage_tint, biome.foliage_tint),
+            4 => ([97, 153, 97], [97, 153, 97]),
+            5 => ([128, 167, 85], [128, 167, 85]),
+            6 => (biome.water_tint, biome.water_tint),
+            _ => (white, white),
+        };
+        VoxelBlock {
+            color: self.color,
+            air: self.air,
+            opaque: self.opaque,
+            full_cube: self.full_cube,
+            fluid: match self.fluid {
+                FluidKind::None => VoxelFluid::None,
+                FluidKind::Water => VoxelFluid::Water,
+                FluidKind::Lava => VoxelFluid::Lava,
+            },
+            face_tiles: self.face_tiles,
+            plant_tile: self.plant_tile,
+            tint,
+            top_tint,
+            cactus: false,
+            model_id: 0,
+            waterlogged: self.waterlogged,
+            emission: self.emission,
+            fluid_tile: self.fluid_tile,
+        }
     }
 }
 
@@ -373,9 +1391,67 @@ pub struct Java263Generator {
     min_y: i32,
     height: i32,
     generator: TerrainGenerator,
+    features: FeatureEnv,
+    structures: Option<StructureGenerator>,
+    starts: StartCache,
 }
 
 impl Java263Generator {
+    fn biome_entry(&self, id: chunker_worldgen::biome::BiomeId) -> BiomeEntry {
+        let data = self.data.biomes.data(id);
+        let name = self.data.biomes.name(id).to_string();
+        let climate = &data.climate;
+        let effects = data.json.get("effects");
+        let textures = self.data.textures.as_deref();
+        let default_grass = textures
+            .map(|textures| textures.grass_color(climate.temperature, climate.downfall))
+            .unwrap_or([145, 189, 89]);
+        let default_foliage = textures
+            .map(|textures| textures.foliage_color(climate.temperature, climate.downfall))
+            .unwrap_or([119, 171, 47]);
+        let grass_override = effects
+            .and_then(|effects| effects.get("grass_color"))
+            .and_then(parse_hex_color);
+        let foliage_override = effects
+            .and_then(|effects| effects.get("foliage_color"))
+            .and_then(parse_hex_color);
+        let water_override = effects
+            .and_then(|effects| effects.get("water_color"))
+            .and_then(parse_hex_color);
+        let modifier = effects
+            .and_then(|effects| effects.get("grass_color_modifier"))
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let mut grass_tint = grass_override.unwrap_or(default_grass);
+        if modifier == "dark_forest" {
+            grass_tint = dark_forest_grass(grass_tint);
+        }
+        BiomeEntry {
+            registry_id: id.0 as i32,
+            name,
+            grass_tint,
+            foliage_tint: foliage_override.unwrap_or(default_foliage),
+            water_tint: water_override.unwrap_or([63, 118, 228]),
+            swamp_grass: modifier == "swamp",
+        }
+    }
+
+    fn biome_at_world(
+        &self,
+        chunk: &ProtoChunk,
+        block_x: i32,
+        block_y: i32,
+        block_z: i32,
+        cache: &mut HashMap<u16, BiomeEntry>,
+    ) -> BiomeEntry {
+        let id = chunk.noise_biome(block_x >> 2, block_y >> 2, block_z >> 2);
+        if let Some(entry) = cache.get(&id.0) {
+            return entry.clone();
+        }
+        let entry = self.biome_entry(id);
+        cache.insert(id.0, entry.clone());
+        entry
+    }
     pub const fn seed(&self) -> Seed {
         self.seed
     }
@@ -392,17 +1468,570 @@ impl Java263Generator {
         self.height
     }
 
+    fn build_proto<'a>(
+        &self,
+        chunk_cx: i32,
+        chunk_cz: i32,
+        neighbor: impl Fn(i32, i32) -> &'a BiomeResolver,
+    ) -> ProtoChunk {
+        let mut chunk = ProtoChunk::new(
+            self.data.env.clone(),
+            chunk_cx,
+            chunk_cz,
+            self.min_y,
+            self.height,
+        );
+        let mut beard = None;
+        if let Some(structures) = &self.structures {
+            let own = self
+                .starts
+                .starts(structures, &self.generator, chunk_cx, chunk_cz);
+            let references =
+                self.starts
+                    .references(structures, &self.generator, chunk_cx, chunk_cz);
+            beard = beardifier(structures, &references, chunk_cx, chunk_cz)
+                .map(|value| value.into_sampler());
+            chunk.structures_nbt = Some(structures_nbt(structures, &own, &references));
+        }
+        chunk.status = ChunkStatus::StructureReferences;
+        chunk.fill_biomes(neighbor(0, 0));
+        chunk.status = ChunkStatus::Biomes;
+        let neighbors = NeighborBiomes {
+            center_x: chunk_cx,
+            center_z: chunk_cz,
+            chunks: std::array::from_fn(|index| {
+                neighbor(index as i32 % 3 - 1, index as i32 / 3 - 1)
+            }),
+            beardifier: beard,
+        };
+        self.generator.build_terrain(&mut chunk, &neighbors);
+        chunk.status = ChunkStatus::Terrain;
+        chunk
+    }
+
+    fn decorate_region(&self, region: &mut FeatureRegion, center_x: i32, center_z: i32) {
+        if let Some(structures) = &self.structures {
+            let references =
+                self.starts
+                    .references(structures, &self.generator, center_x, center_z);
+            let mut chunk_bb = writable_area(region);
+            decorate(
+                region,
+                |region, step, random, seed| {
+                    decorate_step(
+                        region,
+                        structures,
+                        &references,
+                        step,
+                        random,
+                        seed,
+                        &mut chunk_bb,
+                        None,
+                    )
+                },
+                None,
+            );
+        } else {
+            decorate(region, |_, _, _, _| {}, None);
+        }
+    }
+
     pub fn generate(&self, chunk_x: i64, chunk_z: i64) -> Result<ChunkData> {
-        if !(-100_000_000..=100_000_000).contains(&chunk_x)
-            || !(-100_000_000..=100_000_000).contains(&chunk_z)
+        self.generate_mode(chunk_x, chunk_z, true)
+    }
+
+    pub fn generate_terrain_only(&self, chunk_x: i64, chunk_z: i64) -> Result<ChunkData> {
+        self.generate_mode(chunk_x, chunk_z, false)
+    }
+
+    pub fn find_structures(
+        &self,
+        kind: StructureKind,
+        center_x: f64,
+        center_z: f64,
+        radius: f64,
+        min_distance: f64,
+        limit: usize,
+    ) -> Result<Vec<StructureLocation>> {
+        if let Some(note) = kind.non_structure_note() {
+            bail!(note);
+        }
+        if kind.is_world_spawn() {
+            let spawn = self.world_spawn()?;
+            let x = i64::from(spawn.x);
+            let z = i64::from(spawn.z);
+            let distance = {
+                let dx = x as f64 - center_x;
+                let dz = z as f64 - center_z;
+                (dx * dx + dz * dz).sqrt()
+            };
+            if distance > radius || distance < min_distance || limit == 0 {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![StructureLocation {
+                kind,
+                id: "world_spawn".to_string(),
+                x,
+                y: i64::from(spawn.y),
+                z,
+                distance,
+            }]);
+        }
+        let Some(structures) = &self.structures else {
+            return Ok(Vec::new());
+        };
+        let registry = &structures.registry;
+        let possible = self.generator.biome_source.possible_biomes();
+        let matching: HashSet<usize> = registry
+            .structures
+            .iter()
+            .enumerate()
+            .filter(|(_, structure)| structure_family_matches(kind, structure.id.path()))
+            .filter(|(_, structure)| structure.biomes.iter().any(|b| possible.contains(b)))
+            .map(|(index, _)| index)
+            .collect();
+        if matching.is_empty() {
+            bail!(
+                "the loaded jar has no {} structure for this dimension",
+                kind.label()
+            );
+        }
+        let center_cx = (center_x / 16.0).floor() as i32;
+        let center_cz = (center_z / 16.0).floor() as i32;
+        let radius_chunks = (radius / 16.0).ceil().max(0.0) as i32;
+        let mut candidates: HashSet<(i32, i32)> = HashSet::new();
+        let mut grid_cells = 0usize;
+        for (set_index, set) in registry.sets.iter().enumerate() {
+            if !set
+                .structures
+                .iter()
+                .any(|(structure, _)| matching.contains(structure))
+            {
+                continue;
+            }
+            match &set.placement.kind {
+                PlacementKind::RandomSpread { spacing, .. } => {
+                    let spacing = (*spacing).max(1);
+                    let min_gx = (center_cx - radius_chunks).div_euclid(spacing);
+                    let max_gx = (center_cx + radius_chunks).div_euclid(spacing);
+                    let min_gz = (center_cz - radius_chunks).div_euclid(spacing);
+                    let max_gz = (center_cz + radius_chunks).div_euclid(spacing);
+                    let cells = ((max_gx - min_gx + 1) as i64) * ((max_gz - min_gz + 1) as i64);
+                    grid_cells += cells.max(0) as usize;
+                    if grid_cells > 2_500_000 {
+                        bail!("search area is too large; reduce the radius");
+                    }
+                    for gz in min_gz..=max_gz {
+                        for gx in min_gx..=max_gx {
+                            let Some((cx, cz)) = set.placement.potential_chunk(
+                                structures.seed,
+                                gx * spacing,
+                                gz * spacing,
+                            ) else {
+                                continue;
+                            };
+                            if structures.is_structure_chunk(&self.generator, set_index, cx, cz) {
+                                candidates.insert((cx, cz));
+                            }
+                        }
+                    }
+                }
+                PlacementKind::ConcentricRings { .. } => {
+                    if let Some(list) = structures.ring_positions(&self.generator).get(&set_index) {
+                        for &(cx, cz) in list {
+                            if (cx - center_cx).abs() <= radius_chunks + 32
+                                && (cz - center_cz).abs() <= radius_chunks + 32
+                            {
+                                candidates.insert((cx, cz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut sites: Vec<StructureLocation> = Vec::new();
+        let mut seen: HashSet<(i64, i64, String)> = HashSet::new();
+        for (cx, cz) in candidates {
+            let starts = self.starts.starts(structures, &self.generator, cx, cz);
+            for start in starts.iter() {
+                if !matching.contains(&start.structure) {
+                    continue;
+                }
+                let center = start.bbox.center();
+                let x = center.x as i64;
+                let z = center.z as i64;
+                let id = structures.structure_id(start).to_string();
+                if !seen.insert((x, z, id.clone())) {
+                    continue;
+                }
+                let distance = {
+                    let dx = x as f64 - center_x;
+                    let dz = z as f64 - center_z;
+                    (dx * dx + dz * dz).sqrt()
+                };
+                if distance > radius || distance < min_distance {
+                    continue;
+                }
+                sites.push(StructureLocation {
+                    kind,
+                    id,
+                    x,
+                    y: center.y as i64,
+                    z,
+                    distance,
+                });
+            }
+        }
+        sites.sort_by(|a, b| {
+            a.distance
+                .partial_cmp(&b.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        sites.truncate(limit);
+        Ok(sites)
+    }
+
+    pub fn verify_structure_location(
+        &self,
+        kind: StructureKind,
+        site: &StructureLocation,
+    ) -> Result<StructureEvidence> {
+        if let Some(note) = kind.non_structure_note() {
+            bail!(note);
+        }
+        let center_cx = site.x.div_euclid(16);
+        let center_cz = site.z.div_euclid(16);
+        let mut chunks = Vec::new();
+        let mut matched = BTreeMap::new();
+        let mut block_entities = 0usize;
+        let max_radius: i32 = if kind == StructureKind::WorldSpawn {
+            0
+        } else {
+            2
+        };
+        for radius in 0..=max_radius {
+            for dz in -radius..=radius {
+                for dx in -radius..=radius {
+                    if radius > 0 && dx.abs() < radius && dz.abs() < radius {
+                        continue;
+                    }
+                    let chunk =
+                        self.generate(center_cx + i64::from(dx), center_cz + i64::from(dz))?;
+                    block_entities += chunk.block_entities.len();
+                    for (index, entry) in chunk.block_palette.iter().enumerate() {
+                        let path = entry.name.strip_prefix("minecraft:").unwrap_or(&entry.name);
+                        if !structure_signature_matches(kind, path) {
+                            continue;
+                        }
+                        let count = chunk
+                            .blocks
+                            .iter()
+                            .filter(|&&b| b as usize == index)
+                            .count();
+                        if count > 0 {
+                            *matched.entry(entry.name.clone()).or_insert(0) += count;
+                        }
+                    }
+                    chunks.push(chunk);
+                }
+            }
+            if !matched.is_empty() || kind == StructureKind::WorldSpawn {
+                break;
+            }
+        }
+        if kind == StructureKind::WorldSpawn {
+            let local_x = ((site.x.rem_euclid(16)) as i32).clamp(0, 15);
+            let local_z = ((site.z.rem_euclid(16)) as i32).clamp(0, 15);
+            if let Some(chunk) = chunks.iter().find(|chunk| {
+                chunk.position.block_x() == center_cx * 16
+                    && chunk.position.block_z() == center_cz * 16
+            }) {
+                for offset in [-1, 0, 1] {
+                    if let Some(block) = chunk.block_at(local_x, site.y as i32 + offset, local_z)
+                        && !block.air
+                    {
+                        matched.insert(block.name.clone(), 1);
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(StructureEvidence {
+            chunks_scanned: chunks.len(),
+            matched_blocks: matched.into_iter().collect(),
+            block_entities,
+        })
+    }
+
+    pub fn generate_tile(&self, tile_x: i64, tile_z: i64) -> Result<Vec<ChunkData>> {
+        if !(-50_000_000..=50_000_000).contains(&tile_x)
+            || !(-50_000_000..=50_000_000).contains(&tile_z)
         {
             bail!("chunk coordinate is outside the supported range");
         }
-        let cx = chunk_x as i32;
-        let cz = chunk_z as i32;
-        let mut resolvers = Vec::with_capacity(9);
-        for dz in -1..=1 {
-            for dx in -1..=1 {
+        let base_x = tile_x * 2;
+        let base_z = tile_z * 2;
+        let cx0 = base_x as i32;
+        let cz0 = base_z as i32;
+        let mut resolvers = Vec::with_capacity(64);
+        for dz in -3i32..=4 {
+            for dx in -3i32..=4 {
+                resolvers.push(self.generator.resolve_biomes(
+                    cx0 + dx,
+                    cz0 + dz,
+                    self.min_y,
+                    self.height,
+                ));
+            }
+        }
+        let mut slots: Vec<Option<ProtoChunk>> = (0..36).map(|_| None).collect();
+        for dz in -2i32..=3 {
+            for dx in -2i32..=3 {
+                let chunk_cx = cx0 + dx;
+                let chunk_cz = cz0 + dz;
+                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
+                    &resolvers[((dz + ndz + 3) * 8 + (dx + ndx + 3)) as usize]
+                });
+                slots[((dz + 2) * 6 + (dx + 2)) as usize] = Some(proto);
+            }
+        }
+        for dcz in -1i32..=2 {
+            for dcx in -1i32..=2 {
+                let mut indices = [0usize; 9];
+                let mut cursor = 0usize;
+                for nz in -1i32..=1 {
+                    for nx in -1i32..=1 {
+                        let sx = (dcx + nx + 2) as usize;
+                        let sz = (dcz + nz + 2) as usize;
+                        indices[cursor] = sz * 6 + sx;
+                        cursor += 1;
+                    }
+                }
+                let mut taken: Vec<ProtoChunk> = indices
+                    .iter()
+                    .map(|&index| slots[index].take().expect("terrain slot missing"))
+                    .collect();
+                {
+                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
+                    let mut region =
+                        FeatureRegion::new(&self.features, cx0 + dcx, cz0 + dcz, refs, [true; 9]);
+                    self.decorate_region(&mut region, cx0 + dcx, cz0 + dcz);
+                }
+                for (&index, proto) in indices.iter().zip(taken) {
+                    slots[index] = Some(proto);
+                }
+            }
+        }
+        let mut outputs: Vec<ProtoChunk> = Vec::with_capacity(4);
+        for oz in 0..2 {
+            for ox in 0..2 {
+                let index = ((oz + 2) * 6 + (ox + 2)) as usize;
+                outputs.push(slots[index].take().expect("center chunk missing"));
+            }
+        }
+        drop(slots);
+        let mut result = Vec::with_capacity(4);
+        for (position, proto) in outputs.iter_mut().enumerate() {
+            let ox = (position % 2) as i64;
+            let oz = (position / 2) as i64;
+            result.push(self.extract_chunk(proto, base_x + ox, base_z + oz)?);
+        }
+        Ok(result)
+    }
+
+    pub fn generate_surface_tile(
+        &self,
+        base_chunk_x: i64,
+        base_chunk_z: i64,
+        tile_chunks: i32,
+        dimension: Dimension,
+    ) -> Result<SurfaceTile> {
+        if !(1..=8).contains(&tile_chunks) {
+            bail!("surface tile size must be between 1 and 8 chunks");
+        }
+        let last_x = base_chunk_x + tile_chunks as i64 - 1;
+        let last_z = base_chunk_z + tile_chunks as i64 - 1;
+        if !(-50_000_000..=50_000_000).contains(&base_chunk_x)
+            || !(-50_000_000..=50_000_000).contains(&base_chunk_z)
+            || !(-50_000_000..=50_000_000).contains(&last_x)
+            || !(-50_000_000..=50_000_000).contains(&last_z)
+        {
+            bail!("chunk coordinate is outside the supported range");
+        }
+        let t = tile_chunks;
+        let cx0 = base_chunk_x as i32;
+        let cz0 = base_chunk_z as i32;
+        let resolver_side = t + 6;
+        let terrain_side = t + 4;
+        let mut resolvers = Vec::with_capacity((resolver_side * resolver_side) as usize);
+        for dz in -3i32..=t + 2 {
+            for dx in -3i32..=t + 2 {
+                resolvers.push(self.generator.resolve_biomes(
+                    cx0 + dx,
+                    cz0 + dz,
+                    self.min_y,
+                    self.height,
+                ));
+            }
+        }
+        let mut slots: Vec<Option<ProtoChunk>> = (0..(terrain_side * terrain_side) as usize)
+            .map(|_| None)
+            .collect();
+        for dz in -2i32..=t + 1 {
+            for dx in -2i32..=t + 1 {
+                let chunk_cx = cx0 + dx;
+                let chunk_cz = cz0 + dz;
+                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
+                    &resolvers[((dz + ndz + 3) * resolver_side + (dx + ndx + 3)) as usize]
+                });
+                slots[((dz + 2) * terrain_side + (dx + 2)) as usize] = Some(proto);
+            }
+        }
+        for dcz in -1i32..=t {
+            for dcx in -1i32..=t {
+                let mut indices = [0usize; 9];
+                let mut cursor = 0usize;
+                for nz in -1i32..=1 {
+                    for nx in -1i32..=1 {
+                        let sx = (dcx + nx + 2) as usize;
+                        let sz = (dcz + nz + 2) as usize;
+                        indices[cursor] = sz * terrain_side as usize + sx;
+                        cursor += 1;
+                    }
+                }
+                let mut taken: Vec<ProtoChunk> = indices
+                    .iter()
+                    .map(|&index| slots[index].take().expect("terrain slot missing"))
+                    .collect();
+                {
+                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
+                    let mut region =
+                        FeatureRegion::new(&self.features, cx0 + dcx, cz0 + dcz, refs, [true; 9]);
+                    self.decorate_region(&mut region, cx0 + dcx, cz0 + dcz);
+                }
+                for (&index, proto) in indices.iter().zip(taken) {
+                    slots[index] = Some(proto);
+                }
+            }
+        }
+        let registry = &self.data.registries.blocks;
+        let textures = self.data.textures.as_deref();
+        let mut cache: HashMap<u16, SurfaceBlock> = HashMap::new();
+        let mut biome_cache: HashMap<u16, BiomeEntry> = HashMap::new();
+        let mut ignored_models: Vec<Arc<BlockModel>> = vec![Arc::new(BlockModel::default())];
+        let side = (t * 16) as usize;
+        let fallback = SurfaceColumn {
+            ground: VoxelBlock::untextured([10, 14, 22], false, false, VoxelFluid::None),
+            plant: None,
+            floor: None,
+            height: self.min_y,
+        };
+        let mut columns = vec![fallback; side * side];
+        let top_y = self.min_y + self.height - 1;
+        for oz in 0..t {
+            for ox in 0..t {
+                let slot_index = ((oz + 2) * terrain_side + (ox + 2)) as usize;
+                let chunk = slots[slot_index].as_mut().expect("center chunk missing");
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let world_x = (cx0 + ox) * 16 + x;
+                        let world_z = (cz0 + oz) * 16 + z;
+                        let mut start_y =
+                            (chunk.highest_section_position() + 15).clamp(self.min_y, top_y);
+                        if dimension == Dimension::Nether {
+                            start_y = start_y.min(100);
+                        }
+                        let mut plant: Option<SurfaceBlock> = None;
+                        let mut water: Option<(SurfaceBlock, i32)> = None;
+                        let mut ground: Option<(SurfaceBlock, i32)> = None;
+                        let mut floor: Option<SurfaceBlock> = None;
+                        for y in (self.min_y..=start_y).rev() {
+                            let state = chunk.get_block(x, y, z);
+                            let state_id = state.id();
+                            let block = match cache.get(&state_id) {
+                                Some(block) => *block,
+                                None => {
+                                    let entry = describe_block(
+                                        registry,
+                                        state,
+                                        textures,
+                                        &mut ignored_models,
+                                    );
+                                    let block = SurfaceBlock::from_entry(&entry);
+                                    cache.insert(state_id, block);
+                                    block
+                                }
+                            };
+                            if block.air {
+                                continue;
+                            }
+                            if block.plant_tile != 0 {
+                                if plant.is_none() {
+                                    plant = Some(block);
+                                }
+                                continue;
+                            }
+                            if block.fluid == FluidKind::Water {
+                                if water.is_none() {
+                                    water = Some((block, y));
+                                }
+                                continue;
+                            }
+                            if water.is_some() {
+                                floor = Some(block);
+                            } else {
+                                ground = Some((block, y));
+                            }
+                            break;
+                        }
+                        let selection_y = ground
+                            .map(|(_, y)| y)
+                            .or_else(|| water.map(|(_, y)| y))
+                            .unwrap_or(self.min_y);
+                        let biome = self.biome_at_world(
+                            chunk,
+                            world_x,
+                            selection_y,
+                            world_z,
+                            &mut biome_cache,
+                        );
+                        let (ground_block, height) = match (ground, water) {
+                            (Some((block, y)), _) => (block.tinted(&biome, world_x, world_z), y),
+                            (None, Some((block, y))) => (block.tinted(&biome, world_x, world_z), y),
+                            (None, None) => (
+                                VoxelBlock::untextured(
+                                    [10, 14, 22],
+                                    false,
+                                    false,
+                                    VoxelFluid::None,
+                                ),
+                                self.min_y,
+                            ),
+                        };
+                        let column_index = ((oz as usize * 16 + z as usize) * side)
+                            + (ox as usize * 16 + x as usize);
+                        columns[column_index] = SurfaceColumn {
+                            ground: ground_block,
+                            plant: plant.map(|block| block.tinted(&biome, world_x, world_z)),
+                            floor: floor.map(|block| block.tinted(&biome, world_x, world_z)),
+                            height,
+                        };
+                    }
+                }
+            }
+        }
+        Ok(SurfaceTile {
+            base_block_x: base_chunk_x * 16,
+            base_block_z: base_chunk_z * 16,
+            size: side,
+            columns,
+        })
+    }
+
+    fn generate_proto_full(&self, cx: i32, cz: i32) -> Result<ProtoChunk> {
+        let mut resolvers = Vec::with_capacity(49);
+        for dz in -3..=3 {
+            for dx in -3..=3 {
                 resolvers.push(self.generator.resolve_biomes(
                     cx + dx,
                     cz + dz,
@@ -411,19 +2040,245 @@ impl Java263Generator {
                 ));
             }
         }
-        let neighbors = NeighborBiomes {
-            center_x: cx,
-            center_z: cz,
-            chunks: std::array::from_fn(|index| &resolvers[index]),
-            beardifier: None,
-        };
-        let mut chunk = ProtoChunk::new(self.data.env.clone(), cx, cz, self.min_y, self.height);
-        chunk.fill_biomes(&resolvers[4]);
-        chunk.status = ChunkStatus::Biomes;
-        self.generator.build_terrain(&mut chunk, &neighbors);
-        chunk.status = ChunkStatus::Terrain;
+        let mut slots: Vec<Option<ProtoChunk>> = (0..25).map(|_| None).collect();
+        for dz in -2i32..=2 {
+            for dx in -2i32..=2 {
+                let chunk_cx = cx + dx;
+                let chunk_cz = cz + dz;
+                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
+                    &resolvers[((dz + ndz + 3) * 7 + (dx + ndx + 3)) as usize]
+                });
+                slots[((dz + 2) * 5 + (dx + 2)) as usize] = Some(proto);
+            }
+        }
+        for dcz in -1i32..=1 {
+            for dcx in -1i32..=1 {
+                let mut indices = [0usize; 9];
+                let mut cursor = 0usize;
+                for nz in -1i32..=1 {
+                    for nx in -1i32..=1 {
+                        let sx = (dcx + nx + 2) as usize;
+                        let sz = (dcz + nz + 2) as usize;
+                        indices[cursor] = sz * 5 + sx;
+                        cursor += 1;
+                    }
+                }
+                let mut taken: Vec<ProtoChunk> = indices
+                    .iter()
+                    .map(|&index| slots[index].take().expect("terrain slot missing"))
+                    .collect();
+                {
+                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
+                    let mut region =
+                        FeatureRegion::new(&self.features, cx + dcx, cz + dcz, refs, [true; 9]);
+                    self.decorate_region(&mut region, cx + dcx, cz + dcz);
+                }
+                for (&index, proto) in indices.iter().zip(taken) {
+                    slots[index] = Some(proto);
+                }
+            }
+        }
+        Ok(slots[12].take().expect("center chunk missing"))
+    }
 
+    fn generate_mode(
+        &self,
+        chunk_x: i64,
+        chunk_z: i64,
+        decorate_features: bool,
+    ) -> Result<ChunkData> {
+        if !(-100_000_000..=100_000_000).contains(&chunk_x)
+            || !(-100_000_000..=100_000_000).contains(&chunk_z)
+        {
+            bail!("chunk coordinate is outside the supported range");
+        }
+        let cx = chunk_x as i32;
+        let cz = chunk_z as i32;
+        if !decorate_features {
+            let mut resolvers = Vec::with_capacity(9);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    resolvers.push(self.generator.resolve_biomes(
+                        cx + dx,
+                        cz + dz,
+                        self.min_y,
+                        self.height,
+                    ));
+                }
+            }
+            let neighbors = NeighborBiomes {
+                center_x: cx,
+                center_z: cz,
+                chunks: std::array::from_fn(|index| &resolvers[index]),
+                beardifier: None,
+            };
+            let mut proto = ProtoChunk::new(self.data.env.clone(), cx, cz, self.min_y, self.height);
+            proto.fill_biomes(&resolvers[4]);
+            proto.status = ChunkStatus::Biomes;
+            self.generator.build_terrain(&mut proto, &neighbors);
+            proto.status = ChunkStatus::Terrain;
+            return self.extract_chunk(&mut proto, chunk_x, chunk_z);
+        }
+        let mut chunk = self.generate_proto_full(cx, cz)?;
+        self.extract_chunk(&mut chunk, chunk_x, chunk_z)
+    }
+
+    fn spawn_density(&self, key: &str) -> Result<Df> {
+        let short = key.rsplit('/').next().unwrap_or(key);
+        let router = &self.generator.settings.router;
+        match short {
+            "continents" | "continentalness" => Ok(router.continents.clone()),
+            "erosion" => Ok(router.erosion.clone()),
+            "ridges" | "weirdness" => Ok(router.ridges.clone()),
+            "temperature" => Ok(router.temperature.clone()),
+            "vegetation" | "humidity" => Ok(router.vegetation.clone()),
+            "depth" | "offset" => Ok(Arc::new(
+                chunker_worldgen::density::DensityFunction::Constant(0.0),
+            )),
+            _ => {
+                let id = Identifier::parse(key)
+                    .with_context(|| format!("invalid spawn target density function {key}"))?;
+                self.data.registries.density_function(&id)
+            }
+        }
+    }
+
+    fn spawn_target_points(&self) -> Result<Vec<Vec<(SamplerRef, SpawnParam)>>> {
+        let mut points = Vec::new();
+        let Some(targets) = self.generator.settings.spawn_target.as_array() else {
+            return Ok(points);
+        };
+        for target in targets {
+            let Some(map) = target.as_object() else {
+                continue;
+            };
+            let mut entries = Vec::new();
+            for (key, value) in map {
+                let Some(range) = value.as_array().filter(|range| range.len() == 2) else {
+                    continue;
+                };
+                let Some(min) = range[0].as_f64() else {
+                    continue;
+                };
+                let Some(max) = range[1].as_f64() else {
+                    continue;
+                };
+                let function = self.spawn_density(key)?;
+                let sampler = self.generator.state.sampler(&function);
+                entries.push((
+                    sampler,
+                    SpawnParam {
+                        min: quantize_climate(min as f32),
+                        max: quantize_climate(max as f32),
+                    },
+                ));
+            }
+            if !entries.is_empty() {
+                points.push(entries);
+            }
+        }
+        Ok(points)
+    }
+
+    fn spawn_origin_chunk(&self) -> Result<(i64, i64)> {
+        let points = self.spawn_target_points()?;
+        if points.is_empty() {
+            return Ok((0, 0));
+        }
+        let mut ctx = SamplerContext::cached(Default::default());
+        let mut result = spawn_fitness(&mut ctx, &points, 0, 0);
+        radial_spawn_search(&mut ctx, &points, &mut result, 2048.0, 512.0);
+        radial_spawn_search(&mut ctx, &points, &mut result, 512.0, 32.0);
+        Ok((
+            (result.x as i64).div_euclid(16),
+            (result.z as i64).div_euclid(16),
+        ))
+    }
+
+    fn spawn_in_chunk(&self, chunk: &mut ProtoChunk, cx: i64, cz: i64) -> Option<(i32, i32, i32)> {
         let registry = &self.data.registries.blocks;
+        let has_ceiling = self.dimension == Dimension::Nether;
+        let min_y = self.min_y;
+        let max_y = self.min_y + self.height;
+        for local_x in 0..16 {
+            for local_z in 0..16 {
+                let height = if has_ceiling {
+                    64
+                } else {
+                    chunk.height_at(HeightmapKind::MotionBlocking, local_x, local_z)
+                };
+                if height < min_y {
+                    continue;
+                }
+                let world_surface = chunk.height_at(HeightmapKind::WorldSurface, local_x, local_z);
+                let ocean_floor = chunk.height_at(HeightmapKind::OceanFloor, local_x, local_z);
+                if world_surface <= height && world_surface > ocean_floor {
+                    continue;
+                }
+                let block_x = (cx * 16 + local_x as i64) as i32;
+                let block_z = (cz * 16 + local_z as i64) as i32;
+                let mut y = (height + 1).min(max_y);
+                while y >= min_y {
+                    if y < max_y {
+                        let state = chunk.get_block(local_x, y, local_z);
+                        let flags = registry.flags(state);
+                        if !flags.has_fluid() && flags.collision_face_full_up() {
+                            return Some((block_x, y + 1, block_z));
+                        }
+                    }
+                    y -= 1;
+                }
+            }
+        }
+        None
+    }
+
+    pub fn world_spawn(&self) -> Result<WorldSpawn> {
+        let (origin_cx, origin_cz) = self.spawn_origin_chunk()?;
+        let mut spawn = WorldSpawn {
+            x: (origin_cx * 16 + 8) as i32,
+            y: 64,
+            z: (origin_cz * 16 + 8) as i32,
+        };
+        let mut j = 0i32;
+        let mut k = 0i32;
+        let mut l = 0i32;
+        let mut i1 = -1i32;
+        for _ in 0..121 {
+            if (-5..=5).contains(&j) && (-5..=5).contains(&k) {
+                let cx = origin_cx + j as i64;
+                let cz = origin_cz + k as i64;
+                if (-100_000_000..=100_000_000).contains(&cx)
+                    && (-100_000_000..=100_000_000).contains(&cz)
+                {
+                    let mut proto = self.generate_proto_full(cx as i32, cz as i32)?;
+                    if let Some((x, y, z)) = self.spawn_in_chunk(&mut proto, cx, cz) {
+                        spawn = WorldSpawn { x, y, z };
+                        break;
+                    }
+                }
+            }
+            if j == k || (j < 0 && j == -k) || (j > 0 && j == 1 - k) {
+                let tmp = l;
+                l = -i1;
+                i1 = tmp;
+            }
+            j += l;
+            k += i1;
+        }
+        Ok(spawn)
+    }
+
+    fn extract_chunk(
+        &self,
+        chunk: &mut ProtoChunk,
+        chunk_x: i64,
+        chunk_z: i64,
+    ) -> Result<ChunkData> {
+        let cx = chunk_x as i32;
+        let cz = chunk_z as i32;
+        let registry = &self.data.registries.blocks;
+        place_bubble_columns(chunk, registry);
         let mut state_lookup: HashMap<u16, u16> = HashMap::new();
         let mut state_ids: Vec<u16> = Vec::new();
         let mut blocks = Vec::with_capacity((self.height as usize) * 256);
@@ -446,9 +2301,17 @@ impl Java263Generator {
                 }
             }
         }
-        let block_palette = state_ids
+        let mut models: Vec<Arc<BlockModel>> = vec![Arc::new(BlockModel::default())];
+        let block_palette: Vec<BlockEntry> = state_ids
             .iter()
-            .map(|state_id| describe_block(registry, BlockState(*state_id)))
+            .map(|state_id| {
+                describe_block(
+                    registry,
+                    BlockState(*state_id),
+                    self.data.textures.as_deref(),
+                    &mut models,
+                )
+            })
             .collect();
 
         let mut biome_lookup: HashMap<u16, u16> = HashMap::new();
@@ -476,14 +2339,7 @@ impl Java263Generator {
         }
         let biome_palette = biome_ids
             .iter()
-            .map(|key| BiomeEntry {
-                registry_id: *key as i32,
-                name: self
-                    .data
-                    .biomes
-                    .name(chunker_worldgen::biome::BiomeId(*key))
-                    .to_string(),
-            })
+            .map(|key| self.biome_entry(chunker_worldgen::biome::BiomeId(*key)))
             .collect();
 
         let mut surface_heights = Vec::with_capacity(256);
@@ -493,6 +2349,96 @@ impl Java263Generator {
             }
         }
 
+        let mut block_entities = Vec::new();
+        for &(bx, by, bz) in chunk.block_entities.keys() {
+            if (bx >> 4) != cx || (bz >> 4) != cz {
+                continue;
+            }
+            if by < self.min_y || by >= self.min_y + self.height {
+                continue;
+            }
+            let local_x = (bx & 15) as usize;
+            let local_z = (bz & 15) as usize;
+            let index = ((by - self.min_y) as usize) * 256 + local_z * 16 + local_x;
+            let Some(&palette_index) = blocks.get(index) else {
+                continue;
+            };
+            let kind = block_palette
+                .get(palette_index as usize)
+                .map(|entry| entry.name.clone())
+                .unwrap_or_default();
+            block_entities.push(BlockEntityEntry {
+                x: local_x as i32,
+                y: by,
+                z: local_z as i32,
+                kind,
+            });
+        }
+        let mut entities = Vec::new();
+        for tag in &chunk.entities {
+            let kind = tag
+                .get_str("id")
+                .unwrap_or("")
+                .strip_prefix("minecraft:")
+                .unwrap_or_else(|| tag.get_str("id").unwrap_or(""));
+            if kind.is_empty() {
+                continue;
+            }
+            let mut kind = kind.to_string();
+            if kind == "villager" {
+                let profession = tag
+                    .get_compound("VillagerData")
+                    .and_then(|data| data.get_str("profession"))
+                    .unwrap_or("")
+                    .strip_prefix("minecraft:")
+                    .unwrap_or("");
+                if matches!(
+                    profession,
+                    "armorer"
+                        | "butcher"
+                        | "cartographer"
+                        | "cleric"
+                        | "farmer"
+                        | "fisherman"
+                        | "fletcher"
+                        | "leatherworker"
+                        | "librarian"
+                        | "mason"
+                        | "nitwit"
+                        | "shepherd"
+                        | "toolsmith"
+                        | "weaponsmith"
+                ) {
+                    kind = format!("villager_{profession}");
+                }
+            }
+            let Some(pos) = tag.get_list("Pos") else {
+                continue;
+            };
+            let px = pos.get(0).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+            let py = pos.get(1).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+            let pz = pos.get(2).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+            if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+                continue;
+            }
+            if (px.floor() as i64).div_euclid(16) != chunk_x
+                || (pz.floor() as i64).div_euclid(16) != chunk_z
+            {
+                continue;
+            }
+            let yaw = tag
+                .get_list("Rotation")
+                .and_then(|list| list.get(0))
+                .and_then(Tag::as_f64)
+                .unwrap_or(0.0) as f32;
+            entities.push(SimpleEntity {
+                kind,
+                x: (px - (chunk_x * 16) as f64) as f32,
+                y: py as f32,
+                z: (pz - (chunk_z * 16) as f64) as f32,
+                yaw,
+            });
+        }
         Ok(ChunkData {
             position: ChunkPos::new(chunk_x, chunk_z),
             dimension: self.dimension,
@@ -503,13 +2449,58 @@ impl Java263Generator {
             biome_quarts,
             biome_palette,
             surface_heights,
+            models,
+            block_entities,
+            entities,
         })
+    }
+}
+
+fn place_bubble_columns(chunk: &mut ProtoChunk, registry: &chunker_data::blocks::BlockRegistry) {
+    let Some(bubble) = registry.default_state(&Identifier::vanilla("bubble_column")) else {
+        return;
+    };
+    let Some(magma) = registry.block_by_name(&Identifier::vanilla("magma_block")) else {
+        return;
+    };
+    let soul = registry.block_by_name(&Identifier::vanilla("soul_sand"));
+    let drag_true = registry
+        .with_property(bubble, "drag", "true")
+        .unwrap_or(bubble);
+    let drag_false = registry
+        .with_property(bubble, "drag", "false")
+        .unwrap_or(bubble);
+    let top = chunk.min_y + chunk.height;
+    for z in 0..16 {
+        for x in 0..16 {
+            for y in chunk.min_y..top - 1 {
+                let base = chunk.get_block(x, y, z);
+                let id = registry.block_of(base);
+                let is_soul = soul == Some(id);
+                if id != magma && !is_soul {
+                    continue;
+                }
+                let above = chunk.get_block(x, y + 1, z);
+                if !registry.flags(above).is_water_fluid() {
+                    continue;
+                }
+                let column = if id == magma { drag_true } else { drag_false };
+                for yy in y + 1..top {
+                    let state = chunk.get_block(x, yy, z);
+                    if !registry.flags(state).is_water_fluid() {
+                        break;
+                    }
+                    chunk.set_block_raw(x, yy, z, column);
+                }
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::disk_cache::StructureCacheRequest;
     use mcseedr_core::default_cache_dir;
 
     #[test]
@@ -518,6 +2509,337 @@ mod tests {
         assert_eq!(fallback_color("lava"), [235, 110, 25]);
         assert!(is_leaves("oak_leaves"));
         assert!(!is_leaves("oak_log"));
+    }
+
+    #[test]
+    fn block_tints_follow_biome_rules() {
+        let white = [255u8, 255, 255];
+        let plains = BiomeEntry {
+            registry_id: 0,
+            name: "minecraft:plains".to_string(),
+            grass_tint: [145, 189, 89],
+            foliage_tint: [119, 171, 47],
+            water_tint: [63, 118, 228],
+            swamp_grass: false,
+        };
+        assert_eq!(
+            block_tint_for("grass_block", &plains, 0, 0),
+            (white, [145, 189, 89])
+        );
+        assert_eq!(
+            block_tint_for("short_grass", &plains, 0, 0),
+            ([145, 189, 89], [145, 189, 89])
+        );
+        assert_eq!(
+            block_tint_for("sugar_cane", &plains, 0, 0),
+            ([145, 189, 89], [145, 189, 89])
+        );
+        assert_eq!(
+            block_tint_for("oak_leaves", &plains, 0, 0),
+            ([119, 171, 47], [119, 171, 47])
+        );
+        assert_eq!(
+            block_tint_for("spruce_leaves", &plains, 0, 0),
+            ([97, 153, 97], [97, 153, 97])
+        );
+        assert_eq!(
+            block_tint_for("cherry_leaves", &plains, 0, 0),
+            (white, white)
+        );
+        assert_eq!(
+            block_tint_for("water", &plains, 0, 0),
+            ([63, 118, 228], [63, 118, 228])
+        );
+        let swamp = BiomeEntry {
+            registry_id: 1,
+            name: "minecraft:swamp".to_string(),
+            grass_tint: [145, 189, 89],
+            foliage_tint: [106, 112, 57],
+            water_tint: [97, 123, 100],
+            swamp_grass: true,
+        };
+        let (_, top) = block_tint_for("grass_block", &swamp, 0, 0);
+        assert!(top == [76, 118, 60] || top == [106, 112, 57]);
+        assert_eq!(swamp.grass_at(0, 0), top);
+    }
+
+    #[test]
+    fn real_chunk_voxels_carry_biome_and_block_tints() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let chunk = generator.generate(0, 0).unwrap();
+        let mut checked_grass = false;
+        let mut checked_water = false;
+        for z in 0..16 {
+            for x in 0..16 {
+                let Some(height) = chunk.surface_y(x, z) else {
+                    continue;
+                };
+                let wildcard = [255u8, 255, 255];
+                let (_, top_tint) = chunk.block_tints(x, height, z, "minecraft:grass_block");
+                if top_tint != wildcard {
+                    checked_grass = true;
+                }
+                for y in
+                    (height - 8).max(chunk.min_y)..=(height + 2).min(chunk.min_y + chunk.height - 1)
+                {
+                    if let Some(voxel) = chunk.voxel(x, y, z) {
+                        let entry = chunk.block_at(x, y, z).unwrap();
+                        if entry.name == "minecraft:water" {
+                            let biome = chunk.biome_at(x, y, z).unwrap();
+                            assert_eq!(voxel.tint, biome.water_tint);
+                            checked_water = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked_grass || checked_water);
+    }
+
+    #[test]
+    fn dasboot_desert_village_meeting_point_keeps_all_template_blocks() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let count_named = |chunk: &ChunkData, names: &[&str]| -> Vec<usize> {
+            let mut counts = vec![0usize; names.len()];
+            for y in chunk.min_y..chunk.min_y + chunk.height {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        if let Some(entry) = chunk.block_at(x, y, z)
+                            && let Some(index) = names.iter().position(|name| entry.name == *name)
+                        {
+                            counts[index] += 1;
+                        }
+                    }
+                }
+            }
+            counts
+        };
+        let stalls = generator.generate(1, 10).unwrap();
+        let counts = count_named(
+            &stalls,
+            &[
+                "minecraft:smooth_sandstone",
+                "minecraft:smooth_sandstone_slab",
+                "minecraft:sandstone_wall",
+                "minecraft:white_glazed_terracotta",
+                "minecraft:bell",
+            ],
+        );
+        assert!(counts[0] >= 47, "smooth sandstone walls/floors {counts:?}");
+        assert!(counts[1] >= 34, "roof slabs {counts:?}");
+        assert!(counts[2] >= 36, "stall corner posts {counts:?}");
+        assert!(counts[3] >= 8, "glazed terracotta floor {counts:?}");
+        assert!(counts[4] >= 1, "bell {counts:?}");
+        let farm = generator.generate(2, 9).unwrap();
+        let farm_counts = count_named(
+            &farm,
+            &[
+                "minecraft:water",
+                "minecraft:farmland",
+                "minecraft:wheat",
+                "minecraft:composter",
+            ],
+        );
+        assert!(farm_counts[0] >= 6, "farm water channel {farm_counts:?}");
+        assert!(farm_counts[1] >= 8, "farmland {farm_counts:?}");
+        assert!(farm_counts[2] >= 1, "wheat {farm_counts:?}");
+        assert!(farm_counts[3] >= 1, "composter {farm_counts:?}");
+    }
+
+    #[test]
+    fn disk_chunk_cache_round_trips_and_validates() {
+        let cache_dir =
+            std::env::temp_dir().join(format!("mcseedr-chunk-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let cache = ChunkDiskCache::new(&cache_dir, 1_000_000);
+        let chunk = ChunkData {
+            position: ChunkPos::new(3, -4),
+            dimension: Dimension::Overworld,
+            min_y: -64,
+            height: 4,
+            blocks: vec![0, 1, 0, 0],
+            block_palette: vec![
+                BlockEntry {
+                    state: 0,
+                    name: "minecraft:air".to_string(),
+                    color: [0, 0, 0],
+                    air: true,
+                    opaque: false,
+                    full_cube: false,
+                    fluid: FluidKind::None,
+                    face_tiles: [0; 6],
+                    plant_tile: 0,
+                    cactus: false,
+                    model_id: 0,
+                    waterlogged: false,
+                    emission: 0,
+                    fluid_tile: 0,
+                },
+                BlockEntry {
+                    state: 1,
+                    name: "minecraft:grass_block".to_string(),
+                    color: [110, 170, 70],
+                    air: false,
+                    opaque: true,
+                    full_cube: true,
+                    fluid: FluidKind::None,
+                    face_tiles: [1; 6],
+                    plant_tile: 0,
+                    cactus: false,
+                    model_id: 0,
+                    waterlogged: false,
+                    emission: 0,
+                    fluid_tile: 0,
+                },
+            ],
+            biome_quarts: vec![0],
+            biome_palette: vec![BiomeEntry {
+                registry_id: 1,
+                name: "minecraft:plains".to_string(),
+                grass_tint: [145, 189, 89],
+                foliage_tint: [119, 171, 47],
+                water_tint: [63, 118, 228],
+                swamp_grass: false,
+            }],
+            surface_heights: vec![-63; 256],
+            models: vec![Arc::new(BlockModel::default())],
+            block_entities: Vec::new(),
+            entities: vec![SimpleEntity {
+                kind: "cow".to_string(),
+                x: 1.0,
+                y: 2.0,
+                z: 3.0,
+                yaw: 90.0,
+            }],
+        };
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let key = chunk_cache_key(
+            "26.3",
+            seed,
+            Dimension::Overworld,
+            chunk.position,
+            CHUNK_CACHE_REVISION,
+            7,
+        );
+        assert_ne!(
+            key,
+            chunk_cache_key(
+                "26.3",
+                seed,
+                Dimension::Overworld,
+                chunk.position,
+                CHUNK_CACHE_REVISION + 1,
+                7
+            )
+        );
+        assert_ne!(
+            key,
+            chunk_cache_key(
+                "26.4",
+                seed,
+                Dimension::Overworld,
+                chunk.position,
+                CHUNK_CACHE_REVISION,
+                7
+            )
+        );
+        cache.store(&key, &chunk);
+        let loaded = cache.load(&key).expect("cached chunk");
+        assert_eq!(loaded.position, chunk.position);
+        assert_eq!(loaded.blocks, chunk.blocks);
+        assert_eq!(loaded.block_palette, chunk.block_palette);
+        assert_eq!(loaded.biome_palette, chunk.biome_palette);
+        assert_eq!(loaded.entities.len(), 1);
+        assert_eq!(loaded.entities[0].kind, "cow");
+        let stats = cache.stats();
+        assert_eq!(stats.files, 1);
+        assert!(stats.bytes > 0);
+        let path = cache.root().join(&key[0..2]).join(format!("{key}.mcc"));
+        let mut corrupt = std::fs::read(&path).unwrap();
+        corrupt[10] ^= 0xff;
+        std::fs::write(&path, corrupt).unwrap();
+        assert!(cache.load(&key).is_none());
+        cache.clear().unwrap();
+        assert_eq!(cache.stats().files, 0);
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
+    fn structure_cache_round_trips_and_trim_bounds() {
+        let cache_dir = std::env::temp_dir().join(format!(
+            "mcseedr-structure-cache-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let cache = ChunkDiskCache::new(&cache_dir, 900);
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let request = |center_x: f64, revision: u32| StructureCacheRequest {
+            version_id: "26.3",
+            seed,
+            dimension: Dimension::Overworld,
+            kind: "village",
+            center: [center_x, 0.0],
+            radius: 1500.0,
+            min_distance: 0.0,
+            limit: 10,
+            revision,
+            jar_fingerprint: 7,
+        };
+        let key = structure_cache_key(&request(0.0, CHUNK_CACHE_REVISION));
+        let locations = vec![
+            StructureLocation {
+                kind: StructureKind::Village,
+                id: "village_plains".to_string(),
+                x: 128,
+                y: 64,
+                z: -64,
+                distance: 143.108,
+            },
+            StructureLocation {
+                kind: StructureKind::Village,
+                id: "village_desert".to_string(),
+                x: -512,
+                y: 70,
+                z: 256,
+                distance: 572.433,
+            },
+        ];
+        cache.store_structures(&key, &locations);
+        let loaded = cache.load_structures(&key).expect("cached structures");
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].kind, StructureKind::Village);
+        assert_eq!(loaded[0].id, "village_plains");
+        assert_eq!((loaded[1].x, loaded[1].y, loaded[1].z), (-512, 70, 256));
+        assert!((loaded[1].distance - 572.433).abs() < 1e-9);
+        assert_ne!(
+            key,
+            structure_cache_key(&request(0.0, CHUNK_CACHE_REVISION + 1))
+        );
+        for index in 0..8 {
+            let extra = structure_cache_key(&request(index as f64 * 100.0, CHUNK_CACHE_REVISION));
+            cache.store_structures(&extra, &locations);
+        }
+        assert!(cache.stats().bytes > 900);
+        let trimmed = cache.trim();
+        assert!(trimmed.bytes <= 900);
+        assert!(trimmed.files >= 1);
+        let _ = std::fs::remove_dir_all(&cache_dir);
     }
 
     #[test]
@@ -532,9 +2854,8 @@ mod tests {
             return;
         }
         let data = Java263Data::open(&cache, Some(&jar), false).unwrap();
-        let generator = data
-            .generator(Seed::from_signed(12_345), Dimension::Overworld)
-            .unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
         let chunk = generator.generate(0, 0).unwrap();
         assert_eq!(chunk.position, ChunkPos::new(0, 0));
         assert_eq!(chunk.blocks.len(), 384 * 256);
@@ -557,6 +2878,960 @@ mod tests {
             chunk
                 .biome_at(8, chunk.surface_y(8, 8).unwrap(), 8)
                 .is_some()
+        );
+        let spawn = generator.world_spawn().unwrap();
+        eprintln!("dasboot world spawn: {spawn:?}");
+        assert!(spawn.x.abs() < 10_000);
+        assert!(spawn.z.abs() < 10_000);
+        assert!(spawn.y > -64 && spawn.y <= 320);
+        let villages = generator
+            .find_structures(StructureKind::Village, 0.0, 0.0, 2048.0, 0.0, 8)
+            .unwrap();
+        assert!(!villages.is_empty());
+        for village in &villages {
+            assert!(village.distance <= 2048.0);
+            assert!(village.id.contains("village"));
+        }
+    }
+
+    #[test]
+    fn real_1_21_4_chunks_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("1.21.4").join("server-1.21.4.jar");
+        if !jar.is_file() {
+            eprintln!(
+                "skipping 1.21.4 generation check: {} not found",
+                jar.display()
+            );
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V1_21_4, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let chunk = generator.generate(-47, 312).unwrap();
+        assert_eq!(chunk.position, ChunkPos::new(-47, 312));
+        assert_eq!(chunk.blocks.len(), 384 * 256);
+        assert_eq!(chunk.surface_heights.len(), 256);
+        assert_eq!(chunk.biome_quarts.len(), 96 * 16);
+        assert!(
+            chunk
+                .block_palette
+                .iter()
+                .any(|entry| entry.name == "minecraft:air")
+        );
+        assert!(chunk.non_air_count() > 20_000);
+        assert!(
+            chunk
+                .biome_palette
+                .iter()
+                .any(|entry| entry.name.contains("snowy_plains"))
+        );
+        assert!(!chunk.surface_biome_counts().is_empty());
+        assert!(!chunk.block_entities.is_empty());
+        let (low, high) = chunk.surface_height_range().unwrap();
+        assert!(low >= -64 && high < 320);
+        assert!(high > 40);
+    }
+
+    #[test]
+    fn real_1_21_4_features_on_dasboot_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("1.21.4").join("server-1.21.4.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V1_21_4, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let count = |chunk: &ChunkData, name: &str| -> usize {
+            chunk
+                .block_palette
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name == name)
+                .map(|(i, _)| chunk.blocks.iter().filter(|&&b| b as usize == i).count())
+                .sum()
+        };
+        let nether = data.generator(seed, Dimension::Nether).unwrap();
+        let chunk = nether.generate(-250, -512).unwrap();
+        let terrain = nether.generate_terrain_only(-250, -512).unwrap();
+        assert!(count(&chunk, "minecraft:basalt") > count(&terrain, "minecraft:basalt"));
+        assert!(
+            chunk
+                .surface_biome_counts()
+                .keys()
+                .any(|k| k.contains("basalt_deltas"))
+        );
+        let chunk = nether.generate(-512, -512).unwrap();
+        assert!(count(&chunk, "minecraft:glowstone") > 0);
+        let chunk = nether.generate(-448, -512).unwrap();
+        assert!(count(&chunk, "minecraft:crimson_roots") > 0);
+        assert!(count(&chunk, "minecraft:crimson_fungus") > 0);
+        assert!(count(&chunk, "minecraft:weeping_vines") > 0);
+        assert!(count(&chunk, "minecraft:weeping_vines_plant") > 0);
+        let chunk = nether.generate(-432, -512).unwrap();
+        assert!(count(&chunk, "minecraft:warped_roots") > 0);
+        assert!(count(&chunk, "minecraft:warped_fungus") > 0);
+        assert!(count(&chunk, "minecraft:twisting_vines") > 0);
+        assert!(count(&chunk, "minecraft:twisting_vines_plant") > 0);
+        let overworld = data.generator(seed, Dimension::Overworld).unwrap();
+        let chunk = overworld.generate(-160, -256).unwrap();
+        assert!(count(&chunk, "minecraft:kelp") > 0);
+        assert!(count(&chunk, "minecraft:kelp_plant") > 0);
+        assert!(count(&chunk, "minecraft:seagrass") > 0);
+        assert!(count(&chunk, "minecraft:tall_seagrass") > 0);
+        let chunk = overworld.generate(14, -90).unwrap();
+        assert!(count(&chunk, "minecraft:sea_pickle") > 0);
+        let chunk = overworld.generate(1923, -2045).unwrap();
+        assert_eq!(count(&chunk, "minecraft:suspicious_sand"), 2);
+        assert_eq!(count(&chunk, "minecraft:sandstone_slab"), 12);
+        assert_eq!(
+            chunk
+                .block_entities
+                .iter()
+                .filter(|be| be.kind == "minecraft:suspicious_sand")
+                .count(),
+            2
+        );
+        let end = data.generator(seed, Dimension::End).unwrap();
+        let chunk = end.generate(6, 0).unwrap();
+        assert!(count(&chunk, "minecraft:obsidian") > 0);
+        let chunk = end.generate(0, 0).unwrap();
+        assert_eq!(count(&chunk, "minecraft:cobblestone"), 0);
+    }
+
+    #[test]
+    fn real_woodland_mansion_at_400_3008_when_data_is_present() {
+        let cache = default_cache_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let count = |chunk: &ChunkData, name: &str| -> usize {
+            chunk
+                .block_palette
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name == name)
+                .map(|(i, _)| chunk.blocks.iter().filter(|&&b| b as usize == i).count())
+                .sum()
+        };
+        for (version, name) in [
+            (McVersion::V1_18_2, "1.18.2"),
+            (McVersion::V1_20_4, "1.20.4"),
+            (McVersion::V1_21_4, "1.21.4"),
+            (McVersion::V26_3, "26.3"),
+        ] {
+            let jar = cache.join(name).join(format!("server-{name}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let generator = data.generator(seed, Dimension::Overworld).unwrap();
+            let sites = generator
+                .find_structures(StructureKind::Mansion, 400.0, 3008.0, 64.0, 0.0, 4)
+                .unwrap();
+            assert!(
+                sites.iter().any(|site| {
+                    site.id.contains("mansion")
+                        && (site.x - 400).abs() <= 30
+                        && (site.z - 3008).abs() <= 30
+                }),
+                "{name} mansion site missing: {sites:?}"
+            );
+            let chunk = generator.generate(25, 188).unwrap();
+            assert!(
+                count(&chunk, "minecraft:dark_oak_planks") > 500,
+                "{name} dark_oak_planks"
+            );
+            assert!(
+                count(&chunk, "minecraft:birch_planks") > 300,
+                "{name} birch_planks"
+            );
+            assert!(
+                count(&chunk, "minecraft:dark_oak_log") > 50,
+                "{name} dark_oak_log"
+            );
+            assert!(
+                count(&chunk, "minecraft:red_carpet") > 100,
+                "{name} red_carpet"
+            );
+            assert!(
+                count(&chunk, "minecraft:cobblestone") > 150,
+                "{name} cobblestone"
+            );
+            assert!(
+                count(&chunk, "minecraft:glass_pane") > 20,
+                "{name} glass_pane"
+            );
+            assert!(count(&chunk, "minecraft:rail") >= 6, "{name} rail");
+            assert!(count(&chunk, "minecraft:water") >= 6, "{name} water");
+        }
+    }
+
+    #[test]
+    fn real_chunk_block_models_at_origin_and_mansion() {
+        let cache = default_cache_dir();
+        let server = cache.join("26.3").join("server-26.3.jar");
+        let client = std::env::var_os("LOCALAPPDATA").map(|base| {
+            std::path::PathBuf::from(base)
+                .join("MCSEEDR")
+                .join("jars")
+                .join("26.3")
+                .join("client-26.3.jar")
+        });
+        let Some(client) = client.filter(|path| path.is_file()) else {
+            eprintln!("skipping block model chunk check: no 26.3 client jar");
+            return;
+        };
+        if !server.is_file() {
+            eprintln!("skipping block model chunk check: no 26.3 server jar");
+            return;
+        }
+        let Some(textures) = BlockTextures::load_from_client_jar(&client) else {
+            eprintln!("skipping block model chunk check: client jar has no assets");
+            return;
+        };
+        let data = Java263Data::open_version(
+            &cache,
+            McVersion::V26_3,
+            Some(&server),
+            false,
+            Some(textures),
+        )
+        .unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let summarize = |chunk: &ChunkData| {
+            let mut model_blocks = 0usize;
+            let mut plant_blocks = 0usize;
+            let mut cube_blocks = 0usize;
+            let mut model_names = std::collections::BTreeMap::new();
+            for (index, entry) in chunk.block_palette.iter().enumerate() {
+                if entry.air {
+                    continue;
+                }
+                let count = chunk
+                    .blocks
+                    .iter()
+                    .filter(|&&b| b as usize == index)
+                    .count();
+                if count == 0 {
+                    continue;
+                }
+                if entry.model_id != 0 {
+                    model_blocks += count;
+                    *model_names.entry(entry.name.clone()).or_insert(0usize) += count;
+                } else if entry.plant_tile != 0 {
+                    plant_blocks += count;
+                } else if entry.full_cube {
+                    cube_blocks += count;
+                }
+            }
+            (model_blocks, plant_blocks, cube_blocks, model_names)
+        };
+        let origin = generator.generate(0, 0).unwrap();
+        let (origin_models, origin_plants, origin_cubes, origin_names) = summarize(&origin);
+        eprintln!(
+            "BLOCK MODEL CHUNK origin model_blocks={} plant_blocks={} cube_blocks={} model_kinds={} top={:?}",
+            origin_models,
+            origin_plants,
+            origin_cubes,
+            origin_names.len(),
+            origin_names.iter().take(8).collect::<Vec<_>>()
+        );
+        assert!(origin_models > 0, "origin model blocks");
+        assert!(origin_plants > 0, "origin plant blocks");
+        assert!(origin_cubes > 0, "origin cube blocks");
+        let mansion = generator.generate(25, 188).unwrap();
+        let (mansion_models, mansion_plants, mansion_cubes, mansion_names) = summarize(&mansion);
+        eprintln!(
+            "BLOCK MODEL CHUNK mansion model_blocks={} plant_blocks={} cube_blocks={} model_kinds={} top={:?}",
+            mansion_models,
+            mansion_plants,
+            mansion_cubes,
+            mansion_names.len(),
+            mansion_names.iter().take(12).collect::<Vec<_>>()
+        );
+        assert!(mansion_models > 0, "mansion model blocks");
+        assert!(mansion_cubes > 0, "mansion cube blocks");
+        for required in [
+            "minecraft:dark_oak_stairs",
+            "minecraft:glass_pane",
+            "minecraft:rail",
+        ] {
+            assert!(
+                mansion_names.contains_key(required),
+                "mansion model missing {required}"
+            );
+        }
+        let _ = mansion_plants;
+    }
+
+    #[test]
+    fn real_mansion_trees_features_and_entities_when_data_is_present() {
+        let cache = default_cache_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let count = |chunk: &ChunkData, name: &str| -> usize {
+            chunk
+                .block_palette
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name == name)
+                .map(|(i, _)| chunk.blocks.iter().filter(|&&b| b as usize == i).count())
+                .sum()
+        };
+        for (version, name) in [(McVersion::V1_20_4, "1.20.4"), (McVersion::V26_3, "26.3")] {
+            let jar = cache.join(name).join(format!("server-{name}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let generator = data.generator(seed, Dimension::Overworld).unwrap();
+            let forest = generator.generate(23, 187).unwrap();
+            assert!(
+                count(&forest, "minecraft:dark_oak_log") > 50,
+                "{name} dark_oak_log"
+            );
+            assert!(
+                count(&forest, "minecraft:dark_oak_leaves") > 50,
+                "{name} dark_oak_leaves"
+            );
+            assert!(count(&forest, "minecraft:short_grass") > 5, "{name} grass");
+            assert!(count(&forest, "minecraft:water") > 0, "{name} water");
+            if name == "26.3" {
+                assert!(
+                    count(&forest, "minecraft:leaf_litter") > 0,
+                    "{name} leaf_litter"
+                );
+                assert!(count(&forest, "minecraft:oak_log") > 0, "{name} oak_log");
+            }
+            let lava = generator.generate(25, 190).unwrap();
+            assert!(count(&lava, "minecraft:lava") > 0, "{name} lava");
+            let hall = generator.generate(23, 190).unwrap();
+            let outside = generator.generate(22, 189).unwrap();
+            let mut vindicators = 0usize;
+            let mut evokers = 0usize;
+            let mut allays = 0usize;
+            for chunk in [&hall, &outside] {
+                for entity in &chunk.entities {
+                    if entity.kind.contains("vindicator") {
+                        vindicators += 1;
+                    }
+                    if entity.kind.contains("evoker") {
+                        evokers += 1;
+                    }
+                    if entity.kind.contains("allay") {
+                        allays += 1;
+                    }
+                }
+            }
+            assert!(vindicators >= 7, "{name} vindicators {vindicators}");
+            assert!(evokers >= 1, "{name} evokers {evokers}");
+            assert!(allays >= 8, "{name} allays {allays}");
+            if name == "26.3" {
+                let near = |kind: &str, x: f32, z: f32| {
+                    hall.entities
+                        .iter()
+                        .chain(outside.entities.iter())
+                        .any(|e| {
+                            e.kind.contains(kind)
+                                && ((e.x + 23.0 * 16.0 - x).abs() < 0.01
+                                    || (e.x + 22.0 * 16.0 - x).abs() < 0.01)
+                                && ((e.z + 190.0 * 16.0 - z).abs() < 0.01
+                                    || (e.z + 189.0 * 16.0 - z).abs() < 0.01)
+                        })
+                };
+                assert!(near("vindicator", 375.5, 3049.5), "{name} hall vindicator");
+                assert!(near("evoker", 370.5, 3050.5), "{name} hall evoker");
+                assert!(near("allay", 357.5, 3035.5), "{name} outside allay");
+                let forest_entities = generator.generate(22, 187).unwrap();
+                let v1 = forest_entities.entities.iter().any(|e| {
+                    e.kind.contains("vindicator")
+                        && (e.x + 22.0 * 16.0 - 355.5).abs() < 0.01
+                        && (e.z + 187.0 * 16.0 - 3001.5).abs() < 0.01
+                });
+                let v2 = forest_entities.entities.iter().any(|e| {
+                    e.kind.contains("vindicator")
+                        && (e.x + 22.0 * 16.0 - 355.5).abs() < 0.01
+                        && (e.z + 187.0 * 16.0 - 3003.5).abs() < 0.01
+                });
+                let ev = forest_entities.entities.iter().any(|e| {
+                    e.kind.contains("evoker")
+                        && (e.x + 22.0 * 16.0 - 362.5).abs() < 0.01
+                        && (e.z + 187.0 * 16.0 - 3002.5).abs() < 0.01
+                });
+                assert!(v1 && v2 && ev, "{name} mansion entity positions");
+            }
+        }
+    }
+
+    #[test]
+    fn void_start_platform_places_platform_in_start_chunks() {
+        let cache = default_cache_dir();
+        let jar = cache.join("1.21.4").join("server-1.21.4.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V1_21_4, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::End).unwrap();
+        let mut chunks: Vec<ProtoChunk> = Vec::new();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                chunks.push(ProtoChunk::new(
+                    data.env.clone(),
+                    dx,
+                    dz,
+                    generator.min_y,
+                    generator.height,
+                ));
+            }
+        }
+        let refs: Vec<&mut ProtoChunk> = chunks.iter_mut().collect();
+        let mut region = FeatureRegion::new(&generator.features, 0, 0, refs, [true; 9]);
+        let origin = chunker_worldgen::structure::geom::BlockPos::new(8, 64, 8);
+        assert!(chunker_worldgen::feature::kinds::void_start_platform(
+            &mut region,
+            origin
+        ));
+        let blocks = &data.registries.blocks;
+        let cobblestone = blocks
+            .block_by_name(&Identifier::vanilla("cobblestone"))
+            .unwrap();
+        let stone = blocks.block_by_name(&Identifier::vanilla("stone")).unwrap();
+        assert_eq!(
+            region.block_of(chunker_worldgen::structure::geom::BlockPos::new(8, 67, 8)),
+            cobblestone
+        );
+        assert_eq!(
+            region.block_of(chunker_worldgen::structure::geom::BlockPos::new(9, 67, 8)),
+            stone
+        );
+        assert_eq!(
+            region.block_of(chunker_worldgen::structure::geom::BlockPos::new(15, 67, 15)),
+            stone
+        );
+        let edge = chunker_worldgen::structure::geom::BlockPos::new(16, 64, 0);
+        assert!(chunker_worldgen::feature::kinds::void_start_platform(
+            &mut region,
+            edge
+        ));
+        assert_eq!(
+            region.block_of(chunker_worldgen::structure::geom::BlockPos::new(24, 67, 8)),
+            stone
+        );
+        assert!(region.is_empty_block(chunker_worldgen::structure::geom::BlockPos::new(25, 67, 8)));
+    }
+
+    #[test]
+    fn official_chunk_slice_fixtures_when_data_is_present() {
+        let cache = default_cache_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let fixtures = [
+            (
+                McVersion::V1_18_2,
+                "1.18.2",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
+                McVersion::V1_19,
+                "1.19",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
+                McVersion::V1_19_3,
+                "1.19.3",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
+                McVersion::V1_19_4,
+                "1.19.4",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
+                McVersion::V1_20_1,
+                "1.20.1",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
+                McVersion::V1_20_4,
+                "1.20.4",
+                0x470217d140b33a48u64,
+                0x292ea79ab43d6eb7u64,
+            ),
+            (
+                McVersion::V1_20_6,
+                "1.20.6",
+                0x470217d140b33a48u64,
+                0x292ea79ab43d6eb7u64,
+            ),
+            (
+                McVersion::V1_21_1,
+                "1.21.1",
+                0x470217d140b33a48u64,
+                0xf3cb387d91799451u64,
+            ),
+            (
+                McVersion::V1_21_3,
+                "1.21.3",
+                0x470217d140b33a48u64,
+                0x0a25f98470037689u64,
+            ),
+            (
+                McVersion::V1_21_4,
+                "1.21.4",
+                0x470217d140b33a48u64,
+                0x0a25f98470037689u64,
+            ),
+            (
+                McVersion::V1_21_5,
+                "1.21.5",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_6,
+                "1.21.6",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_7,
+                "1.21.7",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_8,
+                "1.21.8",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_9,
+                "1.21.9",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_10,
+                "1.21.10",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V1_21_11,
+                "1.21.11",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V26_1,
+                "26.1",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V26_2,
+                "26.2",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V26_3,
+                "26.3",
+                0x470217d140b33a48,
+                0x0a25f98470037689,
+            ),
+            (
+                McVersion::V26_4,
+                "26.4",
+                0x180e27f7663d3aaf,
+                0xf7445d2df9f15445,
+            ),
+        ];
+        let slice_hash = |chunk: &ChunkData, min_y: i32, max_y: i32| -> u64 {
+            let mut hash = 0xcbf29ce484222325u64;
+            for y in min_y..=max_y {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let name = chunk.block_at(x, y, z).unwrap().name.as_str();
+                        for byte in name
+                            .as_bytes()
+                            .iter()
+                            .copied()
+                            .chain(std::iter::once(b'\n'))
+                        {
+                            hash ^= byte as u64;
+                            hash = hash.wrapping_mul(0x100000001b3);
+                        }
+                    }
+                }
+            }
+            hash
+        };
+        for (version, name, hash_origin, hash_meadow) in fixtures {
+            let jar = cache.join(name).join(format!("server-{name}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let generator = data.generator(seed, Dimension::Overworld).unwrap();
+            let origin = generator.generate(0, 0).unwrap();
+            assert_eq!(
+                slice_hash(&origin, 20, 30),
+                hash_origin,
+                "{name} chunk (0,0) slice 20..30"
+            );
+            let meadow = generator.generate(-47, 312).unwrap();
+            let (min_y, max_y) = if name == "1.21.1" {
+                (36, 45)
+            } else if [
+                "1.20.6", "1.20.4", "1.20.1", "1.19.4", "1.19.3", "1.19", "1.18.2",
+            ]
+            .contains(&name)
+            {
+                (38, 45)
+            } else {
+                (24, 45)
+            };
+            assert_eq!(
+                slice_hash(&meadow, min_y, max_y),
+                hash_meadow,
+                "{name} chunk (-47,312) slice {min_y}..{max_y}"
+            );
+        }
+    }
+
+    #[test]
+    fn broader_chunk_fixture_hashes_when_data_is_present() {
+        let cache = default_cache_dir();
+        let full_hash = |chunk: &ChunkData| -> u64 {
+            let mut hash = 0xcbf29ce484222325u64;
+            for y in chunk.min_y..chunk.min_y + chunk.height {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let name = chunk.block_at(x, y, z).unwrap().name.as_str();
+                        for byte in name
+                            .as_bytes()
+                            .iter()
+                            .copied()
+                            .chain(std::iter::once(b'\n'))
+                        {
+                            hash ^= byte as u64;
+                            hash = hash.wrapping_mul(0x100000001b3);
+                        }
+                    }
+                }
+            }
+            hash
+        };
+        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 22] = [
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                0,
+                0,
+                0xe8b9f5609b5b6ae6,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                -47,
+                312,
+                0xf154fe4836903805,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                -22,
+                -61,
+                0x30816ff7cba2276b,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                1,
+                12,
+                0x4f374c0c92b2087b,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                8,
+                83,
+                0x09626554d541f7cb,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                1,
+                16,
+                0x9e43b82b75bdb41e,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Overworld,
+                25,
+                188,
+                0xe9f9b2f9f0504301,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                0,
+                0,
+                0x64f1cb809e59dee3,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                -47,
+                312,
+                0x73ffb1d251d2a0a6,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                -22,
+                -61,
+                0x304dc862971cef0c,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                1,
+                12,
+                0x7ce8eea9140652f4,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                8,
+                83,
+                0xd66e9077a96dbf27,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "dasboot",
+                Dimension::Overworld,
+                25,
+                188,
+                0x196ba6c307b589c7,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "12345",
+                Dimension::Nether,
+                0,
+                0,
+                0x675c0cb046392c7e,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "12345",
+                Dimension::End,
+                0,
+                0,
+                0x96a25d8febd68f74,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "12345",
+                Dimension::Nether,
+                0,
+                0,
+                0xe9bfb14d08aa53ec,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "12345",
+                Dimension::End,
+                0,
+                0,
+                0xdfd9dcd0d57c2325,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "12345",
+                Dimension::Overworld,
+                0,
+                0,
+                0x8e01286a1f53820f,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "12345",
+                Dimension::Overworld,
+                -1,
+                -1,
+                0xd2c593efbb988653,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "12345",
+                Dimension::Overworld,
+                2,
+                -2,
+                0xcc12808bba4cd292,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "12345",
+                Dimension::Overworld,
+                0,
+                0,
+                0xaaa0d2afeb897be1,
+            ),
+            (
+                "1.20.4",
+                McVersion::V1_20_4,
+                "12345",
+                Dimension::Overworld,
+                -1,
+                -1,
+                0x482916706a14658f,
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for (name, version, seed_text, dimension, cx, cz, expected) in fixtures {
+            let jar = cache.join(name).join(format!("server-{name}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let seed = Seed::parse(mcseedr_core::Edition::Java, seed_text).unwrap();
+            let generator = data.generator(seed, dimension).unwrap();
+            let chunk = generator.generate(cx, cz).unwrap();
+            let hash = full_hash(&chunk);
+            eprintln!(
+                "CHUNK FIXTURE version={name} seed={seed_text} dim={} chunk=({cx},{cz}) hash={hash:#018x}",
+                dimension.id()
+            );
+            if expected != 0 && hash != expected {
+                mismatches.push((name, seed_text, dimension.id(), cx, cz, hash, expected));
+            }
+        }
+        assert!(mismatches.is_empty(), "{mismatches:?}");
+    }
+
+    #[test]
+    fn bubble_columns_form_over_magma_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("1.21.10").join("server-1.21.10.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data = Java263Data::open_version(&cache, McVersion::V1_21_10, Some(&jar), false, None)
+            .unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let chunk = generator.generate(0, 0).unwrap();
+        let bubbles: usize = chunk
+            .block_palette
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.name == "minecraft:bubble_column")
+            .map(|(i, _)| chunk.blocks.iter().filter(|&&b| b as usize == i).count())
+            .sum();
+        assert!(bubbles >= 60, "only {bubbles} bubble columns");
+        let block = chunk.block_at(7, 33, 11).unwrap();
+        assert_eq!(block.name, "minecraft:bubble_column");
+        let registry = BlockRegistry::for_version(McVersion::V1_21_10);
+        assert_eq!(
+            registry.get_property(BlockState(block.state), "drag"),
+            Some("true")
+        );
+    }
+
+    #[test]
+    fn real_26_4_ice_features_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.4").join("server-26.4.jar");
+        if !jar.is_file() {
+            eprintln!(
+                "skipping 26.4 ice feature check: {} not found",
+                jar.display()
+            );
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_4, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let count = |chunk: &ChunkData, name: &str| -> usize {
+            chunk
+                .block_palette
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.name == name)
+                .map(|(i, _)| chunk.blocks.iter().filter(|&&b| b as usize == i).count())
+                .sum()
+        };
+        let chunk = generator.generate(-14, 284).unwrap();
+        assert!(count(&chunk, "minecraft:brittle_ice") > 0);
+        assert!(count(&chunk, "minecraft:packed_ice") > 0);
+        let chunk = generator.generate(-22, 284).unwrap();
+        let blocks = BlockRegistry::for_version(McVersion::V26_4);
+        let icicle_states: Vec<String> = chunk
+            .block_palette
+            .iter()
+            .filter(|e| e.name == "minecraft:icicle")
+            .map(|e| blocks.describe(BlockState(e.state)))
+            .collect();
+        assert!(!icicle_states.is_empty());
+        assert!(
+            icicle_states
+                .iter()
+                .all(|state| state.contains("vertical_direction=down"))
+        );
+        assert!(
+            icicle_states
+                .iter()
+                .any(|state| state.contains("attached=true"))
+        );
+        assert!(
+            icicle_states
+                .iter()
+                .any(|state| state.contains("attached=false"))
         );
     }
 }

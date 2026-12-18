@@ -1,0 +1,133 @@
+use std::fmt;
+
+/// Minecraft Java Edition versions supported by chunker-worldgen.
+///
+/// Adding a version means: embedding its block table (`data/<version>/blocks.txt`), and branching
+/// worldgen code where vanilla behaviour differs (see "Adding a Minecraft version" in README/en/README.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum McVersion {
+    V1_18_2,
+    V1_19,
+    V1_19_3,
+    V1_19_4,
+    V1_20_1,
+    V1_20_4,
+    V1_20_6,
+    V1_21_1,
+    V1_21_3,
+    V1_21_4,
+    V1_21_5,
+    V1_21_6,
+    V1_21_7,
+    V1_21_8,
+    V1_21_9,
+    V1_21_10,
+    V1_21_11,
+    V26_1,
+    V26_2,
+    V26_3,
+    V26_4,
+}
+
+impl McVersion {
+    pub const LATEST: McVersion = McVersion::V26_4;
+    pub const ALL: &'static [McVersion] = &[
+        McVersion::V1_18_2,
+        McVersion::V1_19,
+        McVersion::V1_19_3,
+        McVersion::V1_19_4,
+        McVersion::V1_20_1,
+        McVersion::V1_20_4,
+        McVersion::V1_20_6,
+        McVersion::V1_21_1,
+        McVersion::V1_21_3,
+        McVersion::V1_21_4,
+        McVersion::V1_21_5,
+        McVersion::V1_21_6,
+        McVersion::V1_21_7,
+        McVersion::V1_21_8,
+        McVersion::V1_21_9,
+        McVersion::V1_21_10,
+        McVersion::V1_21_11,
+        McVersion::V26_1,
+        McVersion::V26_2,
+        McVersion::V26_3,
+        McVersion::V26_4,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            McVersion::V1_18_2 => "1.18.2",
+            McVersion::V1_19 => "1.19",
+            McVersion::V1_19_3 => "1.19.3",
+            McVersion::V1_19_4 => "1.19.4",
+            McVersion::V1_20_1 => "1.20.1",
+            McVersion::V1_20_4 => "1.20.4",
+            McVersion::V1_20_6 => "1.20.6",
+            McVersion::V1_21_1 => "1.21.1",
+            McVersion::V1_21_3 => "1.21.3",
+            McVersion::V1_21_4 => "1.21.4",
+            McVersion::V1_21_5 => "1.21.5",
+            McVersion::V1_21_6 => "1.21.6",
+            McVersion::V1_21_7 => "1.21.7",
+            McVersion::V1_21_8 => "1.21.8",
+            McVersion::V1_21_9 => "1.21.9",
+            McVersion::V1_21_10 => "1.21.10",
+            McVersion::V1_21_11 => "1.21.11",
+            McVersion::V26_1 => "26.1",
+            McVersion::V26_2 => "26.2",
+            McVersion::V26_3 => "26.3",
+            McVersion::V26_4 => "26.4",
+        }
+    }
+
+    /// `SharedConstants.WORLD_VERSION` / chunk `DataVersion`.
+    pub fn data_version(self) -> i32 {
+        match self {
+            McVersion::V1_18_2 => 2975,
+            McVersion::V1_19 => 3105,
+            McVersion::V1_19_3 => 3218,
+            McVersion::V1_19_4 => 3337,
+            McVersion::V1_20_1 => 3465,
+            McVersion::V1_20_4 => 3700,
+            McVersion::V1_20_6 => 3839,
+            McVersion::V1_21_1 => 3955,
+            McVersion::V1_21_3 => 4082,
+            McVersion::V1_21_4 => 4189,
+            McVersion::V1_21_5 => 4325,
+            McVersion::V1_21_6 => 4435,
+            McVersion::V1_21_7 => 4438,
+            McVersion::V1_21_8 => 4440,
+            McVersion::V1_21_9 => 4554,
+            McVersion::V1_21_10 => 4556,
+            McVersion::V1_21_11 => 4671,
+            McVersion::V26_1 => 4786,
+            McVersion::V26_2 => 4903,
+            McVersion::V26_3 => 5023,
+            McVersion::V26_4 => 5136,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        if s == "1.20" {
+            return Some(McVersion::V1_20_6);
+        }
+        if s == "1.18" {
+            return Some(McVersion::V1_18_2);
+        }
+        Self::ALL.iter().copied().find(|v| v.id() == s)
+    }
+
+    pub fn from_data_version(data_version: i32) -> Option<Self> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|v| v.data_version() == data_version)
+    }
+}
+
+impl fmt::Display for McVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}

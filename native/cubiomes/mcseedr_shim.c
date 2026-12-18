@@ -85,6 +85,15 @@ int mcseedr_gen_biomes(const McseedrGen *gen, int scale, int x, int y, int z, in
     return err;
 }
 
+int mcseedr_gen_approx_height(McseedrGen *gen, int x, int z, int w, int h, float *y) {
+    if (!gen || !y || w <= 0 || h <= 0) {
+        return -1;
+    }
+    SurfaceNoise sn;
+    initSurfaceNoise(&sn, gen->g.dim, gen->g.seed, gen->g.mc);
+    return mapApproxHeight(y, NULL, &gen->g, &sn, x, z, w, h);
+}
+
 int mcseedr_structure_config(int stype, int mc, int *region_size, int *chunk_range, int *dim, int *salt) {
     StructureConfig conf;
     memset(&conf, 0, sizeof(conf));

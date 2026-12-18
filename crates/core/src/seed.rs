@@ -11,8 +11,6 @@ pub enum SeedError {
     OutOfRange(String),
     #[error("seed text is empty")]
     EmptyText,
-    #[error("text seeds are not supported for Bedrock Edition yet")]
-    TextUnsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,7 +78,7 @@ impl Seed {
         Self::from_bits(value as u64)
     }
 
-    pub fn parse(edition: Edition, input: &str) -> Result<Self, SeedError> {
+    pub fn parse(_edition: Edition, input: &str) -> Result<Self, SeedError> {
         let trimmed = input.trim();
         if trimmed.is_empty() {
             return Err(SeedError::Empty);
@@ -89,10 +87,7 @@ impl Seed {
             if text.is_empty() {
                 return Err(SeedError::EmptyText);
             }
-            return match edition {
-                Edition::Java => Ok(text_seed(text)),
-                Edition::Bedrock => Err(SeedError::TextUnsupported),
-            };
+            return Ok(text_seed(text));
         }
         if is_decimal_integer(trimmed) {
             return match trimmed.parse::<i64>() {
@@ -100,10 +95,7 @@ impl Seed {
                 Err(_) => Err(out_of_range(trimmed)),
             };
         }
-        match edition {
-            Edition::Java => Ok(text_seed(trimmed)),
-            Edition::Bedrock => Err(SeedError::TextUnsupported),
-        }
+        Ok(text_seed(trimmed))
     }
 
     pub const fn bits(self) -> u64 {
@@ -188,12 +180,12 @@ mod tests {
             Err(SeedError::EmptyText)
         );
         assert_eq!(
-            Seed::parse(Edition::Bedrock, "hello"),
-            Err(SeedError::TextUnsupported)
+            Seed::parse(Edition::Bedrock, "hello").unwrap().signed(),
+            99_162_322
         );
         assert_eq!(
-            Seed::parse(Edition::Bedrock, "text:123"),
-            Err(SeedError::TextUnsupported)
+            Seed::parse(Edition::Bedrock, "text:123").unwrap().signed(),
+            48_690
         );
         assert_eq!(Seed::parse(Edition::Bedrock, "-7").unwrap().signed(), -7);
     }

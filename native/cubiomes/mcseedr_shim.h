@@ -18,6 +18,7 @@ McseedrGen *mcseedr_gen_create(int mc, uint32_t flags, int dim, uint64_t seed);
 void mcseedr_gen_destroy(McseedrGen *gen);
 int mcseedr_gen_biome_at(const McseedrGen *gen, int scale, int x, int y, int z);
 int mcseedr_gen_biomes(const McseedrGen *gen, int scale, int x, int y, int z, int sx, int sy, int sz, int *out, size_t out_len);
+int mcseedr_gen_approx_height(McseedrGen *gen, int x, int z, int w, int h, float *y);
 
 int mcseedr_structure_config(int stype, int mc, int *region_size, int *chunk_range, int *dim, int *salt);
 int mcseedr_structure_pos(int stype, int mc, uint64_t seed, int reg_x, int reg_z, int *x, int *z);

@@ -145,9 +145,17 @@ const fn unsupported_caps() -> CapabilitySet {
     CapabilitySet::all(CapabilityLevel::Unsupported)
 }
 
+const fn bedrock_biomes_caps() -> CapabilitySet {
+    CapabilitySet::all(CapabilityLevel::Unsupported)
+        .with(Aspect::Biomes, CapabilityLevel::Compatible)
+        .with(Aspect::Overworld, CapabilityLevel::Compatible)
+        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
+}
+
 const fn cubiomes_caps(nether: bool, end: bool, modern_viability: bool) -> CapabilitySet {
     let mut caps = CapabilitySet::all(CapabilityLevel::Unsupported)
         .with(Aspect::Biomes, CapabilityLevel::Compatible)
+        .with(Aspect::Terrain, CapabilityLevel::Approximate)
         .with(Aspect::Structures, CapabilityLevel::Compatible)
         .with(Aspect::Overworld, CapabilityLevel::Compatible)
         .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
@@ -172,9 +180,36 @@ const fn chunker_26_3_caps() -> CapabilitySet {
         .with(Aspect::Terrain, CapabilityLevel::Compatible)
         .with(Aspect::Heightmaps, CapabilityLevel::Compatible)
         .with(Aspect::Caves, CapabilityLevel::Compatible)
+        .with(Aspect::Structures, CapabilityLevel::Compatible)
+        .with(Aspect::StructureViability, CapabilityLevel::Compatible)
+        .with(Aspect::Features, CapabilityLevel::Compatible)
+        .with(Aspect::BlockRendering, CapabilityLevel::Compatible)
         .with(Aspect::Overworld, CapabilityLevel::Compatible)
         .with(Aspect::Nether, CapabilityLevel::Compatible)
         .with(Aspect::End, CapabilityLevel::Compatible)
+        .with(Aspect::Spawn, CapabilityLevel::Compatible)
+        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
+}
+
+const fn chunker_26_4_caps() -> CapabilitySet {
+    CapabilitySet::all(CapabilityLevel::Unsupported)
+        .with(Aspect::Biomes, CapabilityLevel::Exact)
+        .with(Aspect::Terrain, CapabilityLevel::Compatible)
+        .with(Aspect::Heightmaps, CapabilityLevel::Compatible)
+        .with(Aspect::Caves, CapabilityLevel::Compatible)
+        .with(Aspect::Structures, CapabilityLevel::Compatible)
+        .with(Aspect::StructureViability, CapabilityLevel::Compatible)
+        .with(Aspect::Features, CapabilityLevel::Compatible)
+        .with(Aspect::BlockRendering, CapabilityLevel::Compatible)
+        .with(Aspect::Overworld, CapabilityLevel::Compatible)
+        .with(Aspect::Nether, CapabilityLevel::Compatible)
+        .with(Aspect::End, CapabilityLevel::Compatible)
+        .with(Aspect::Spawn, CapabilityLevel::Compatible)
+        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
+}
+
+const fn chunker_1_21_4_caps() -> CapabilitySet {
+    chunker_26_4_caps()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +236,7 @@ impl VersionEntry {
     }
 }
 
-const CUBIOMES_NOTE: &str = "Biome, structure, slime-chunk and rough spawn data only. No terrain, caves, features or block rendering.";
+const CUBIOMES_NOTE: &str = "Biomes, version-appropriate structure search, slime chunks, rough spawn and Approximate surface-height relief maps from Cubiomes. No block terrain, caves, features or block rendering.";
 
 macro_rules! cubiomes {
     ($id:literal, $label:literal, $key:literal, $nether:literal, $end:literal, $modern:literal) => {
@@ -217,16 +252,16 @@ macro_rules! cubiomes {
     };
 }
 
-macro_rules! java_pending {
-    ($id:literal, $label:literal, $notes:literal) => {
+macro_rules! bedrock_biomes {
+    ($id:literal, $label:literal, $key:literal, $note:literal) => {
         VersionEntry {
             id: $id,
-            edition: Edition::Java,
+            edition: Edition::Bedrock,
             label: $label,
-            backend: "none",
-            backend_key: None,
-            notes: $notes,
-            capabilities: unsupported_caps(),
+            backend: "cubiomes-biomes",
+            backend_key: Some($key),
+            notes: $note,
+            capabilities: bedrock_biomes_caps(),
         }
     };
 }
@@ -239,7 +274,7 @@ macro_rules! bedrock_pending {
             label: $label,
             backend: "none",
             backend_key: None,
-            notes: "No Bedrock backend is enabled yet.",
+            notes: "Pre-1.18 Bedrock uses a different biome generator and 32-bit seeds; no Bedrock backend is enabled for this version.",
             capabilities: unsupported_caps(),
         }
     };
@@ -267,70 +302,222 @@ pub static VERSIONS: &[VersionEntry] = &[
     cubiomes!("1.16.1", "1.16.1", "1.16.1", true, true, false),
     cubiomes!("1.16", "1.16 (1.16.5)", "1.16", true, true, false),
     cubiomes!("1.17", "1.17 (1.17.1)", "1.17", true, true, false),
-    cubiomes!("1.18", "1.18 (1.18.2)", "1.18", true, true, true),
+    VersionEntry {
+        id: "1.18",
+        edition: Edition::Java,
+        label: "1.18.2",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.18.2"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.18.2 block table generated from vanilla reports/blocks.json and data/1.18.2 tables. Structure pieces and templates are read from the official 1.18.2 server jar at runtime. Worldgen JSON tables are generated from official 1.18.2 server --reports output because the 1.18.2 server jar has no worldgen data files. Legacy 1.18.2 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.19",
+        edition: Edition::Java,
+        label: "1.19",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.19"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.19 block table generated from vanilla reports/blocks.json and data/1.19 tables. Structure pieces and templates are read from the official 1.19 server jar at runtime. Worldgen JSON tables are generated from official 1.19 server --reports output because the 1.19 server jar has no worldgen data files. The 1.19 biome preset has 7,593 parameter entries and 52 biomes. Legacy 1.19 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
     cubiomes!("1.19.2", "1.19.2", "1.19.2", true, true, true),
-    cubiomes!("1.19", "1.19 (1.19.4)", "1.19", true, true, true),
-    cubiomes!("1.20", "1.20 (1.20.6)", "1.20", true, true, true),
-    cubiomes!("1.21.1", "1.21.1", "1.21.1", true, true, true),
-    cubiomes!("1.21.3", "1.21.3", "1.21.3", true, true, true),
-    cubiomes!(
-        "1.21.4",
-        "1.21.4 (Winter Drop)",
-        "1.21 WD",
-        true,
-        true,
-        true
-    ),
-    java_pending!(
-        "1.21.5",
-        "1.21.5",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
-    java_pending!(
-        "1.21.8",
-        "1.21.8",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
-    java_pending!(
-        "1.21.10",
-        "1.21.10",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
-    java_pending!(
-        "1.21.11",
-        "1.21.11",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
-    java_pending!(
-        "26.1",
-        "26.1",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
-    java_pending!(
-        "26.2",
-        "26.2",
-        "Not enabled. Upstream Cubiomes master stops at 1.21.4."
-    ),
+    VersionEntry {
+        id: "1.19.3",
+        edition: Edition::Java,
+        label: "1.19.3",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.19.3"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.19.3 block table generated from vanilla reports/blocks.json and data/1.19.3 tables. Structure pieces and templates are read from the official 1.19.3 server jar at runtime. The 1.19.3 biome preset has 7,593 parameter entries and 52 biomes. Legacy 1.19.3 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.19.4",
+        edition: Edition::Java,
+        label: "1.19.4",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.19.4"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.19.4 block table generated from vanilla reports/blocks.json and data/1.19.4 tables. Structure pieces and templates are read from the official 1.19.4 server jar at runtime. The 1.19.4 biome preset has 7,593 parameter entries and 52 biomes without cherry grove. Legacy 1.19.4 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.20.1",
+        edition: Edition::Java,
+        label: "1.20.1",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.20.1"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.20.1 block table generated from vanilla reports/blocks.json and data/1.20.1 tables. Structure pieces and templates are read from the official 1.20.1 server jar at runtime. The 1.20.1 biome preset has 7,593 parameter entries and 53 biomes. Legacy 1.20.1 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.20.4",
+        edition: Edition::Java,
+        label: "1.20.4",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.20.4"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.20.4 block table generated from vanilla reports/blocks.json and data/1.20.4 tables. Structure pieces and templates are read from the official 1.20.4 server jar at runtime. The 1.20.4 biome preset has 7,593 parameter entries and 53 biomes. Legacy 1.20.4 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.20",
+        edition: Edition::Java,
+        label: "1.20 (1.20.6)",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.20.6"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.20.6 block table generated from vanilla reports/blocks.json and data/1.20.6 tables. Structure pieces and templates are read from the official 1.20.6 server jar at runtime. The 1.20.6 biome preset has 7,593 parameter entries and 53 biomes. Legacy 1.20.6 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.1",
+        edition: Edition::Java,
+        label: "1.21.1",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.1"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.1 block table generated from vanilla reports/blocks.json and data/1.21.1 tables. Structure pieces and templates are read from the official 1.21.1 server jar at runtime. The 1.21.1 biome preset has 7,593 parameter entries and 53 biomes without pale garden. Legacy 1.21.1 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.3",
+        edition: Edition::Java,
+        label: "1.21.3",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.3"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.3 block table generated from vanilla reports/blocks.json and data/1.21.3 tables. Structure pieces and templates are read from the official 1.21.3 server jar at runtime. The 1.21.3 biome preset has 7,593 parameter entries and 53 biomes without pale garden. Legacy 1.21.3 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.4",
+        edition: Edition::Java,
+        label: "1.21.4 (Winter Drop)",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.4"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.4 block table generated from vanilla reports/blocks.json and data/1.21.4 tables. Structure pieces and templates are read from the official 1.21.4 server jar at runtime. The 1.21.4 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.4 biomes are implemented, including basalt_columns, basalt_pillar, desert_well, glowstone_blob, kelp, nether_forest_vegetation, sea_pickle, seagrass, twisting_vines, weeping_vines and void_start_platform. Legacy 1.21.4 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.5",
+        edition: Edition::Java,
+        label: "1.21.5",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.5"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.5 block table generated from vanilla reports/blocks.json and data/1.21.5 tables. Structure pieces and templates are read from the official 1.21.5 server jar at runtime. The 1.21.5 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.5 biomes are implemented. Legacy 1.21.5 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.6",
+        edition: Edition::Java,
+        label: "1.21.6",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.6"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.6 block table generated from vanilla reports/blocks.json and data/1.21.6 tables. Structure pieces and templates are read from the official 1.21.6 server jar at runtime. The 1.21.6 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.6 biomes are implemented. Legacy 1.21.6 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.7",
+        edition: Edition::Java,
+        label: "1.21.7",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.7"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.7 block table generated from vanilla reports/blocks.json and data/1.21.7 tables. Structure pieces and templates are read from the official 1.21.7 server jar at runtime. The 1.21.7 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.7 biomes are implemented. Legacy 1.21.7 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.8",
+        edition: Edition::Java,
+        label: "1.21.8",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.8"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.8 block table generated from vanilla reports/blocks.json and data/1.21.8 tables. Structure pieces and templates are read from the official 1.21.8 server jar at runtime. The 1.21.8 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.8 biomes are implemented. Legacy 1.21.8 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.9",
+        edition: Edition::Java,
+        label: "1.21.9",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.9"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.9 block table generated from vanilla reports/blocks.json and data/1.21.9 tables. Structure pieces and templates are read from the official 1.21.9 server jar at runtime. The 1.21.9 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.9 biomes are implemented. Legacy 1.21.9 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.10",
+        edition: Edition::Java,
+        label: "1.21.10",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.10"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.10 block table generated from vanilla reports/blocks.json and data/1.21.10 tables. Structure pieces and templates are read from the official 1.21.10 server jar at runtime. The 1.21.10 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.10 biomes are implemented. Legacy 1.21.10 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "1.21.11",
+        edition: Edition::Java,
+        label: "1.21.11",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.21.11"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.21.11 block table generated from vanilla reports/blocks.json and data/1.21.11 tables. Structure pieces and templates are read from the official 1.21.11 server jar at runtime. The 1.21.11 biome preset has 7,593 parameter entries and 54 biomes. All 49 feature types used in 1.21.11 biomes are implemented. Legacy 1.21.11 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "26.1",
+        edition: Edition::Java,
+        label: "26.1",
+        backend: "chunker-worldgen",
+        backend_key: Some("26.1"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 26.1 block table generated from vanilla reports/blocks.json and data/26.1 tables. Structure pieces and templates are read from the official 26.1 server jar at runtime. The 26.1 biome preset has 7,593 parameter entries and 54 biomes. All 47 feature types used in 26.1 biomes are implemented. Legacy 26.1 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
+    VersionEntry {
+        id: "26.2",
+        edition: Edition::Java,
+        label: "26.2",
+        backend: "chunker-worldgen",
+        backend_key: Some("26.2"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 26.2 block table generated from vanilla reports/blocks.json and data/26.2 tables. Structure pieces and templates are read from the official 26.2 server jar at runtime. The 26.2 biome preset has 7,594 parameter entries and 55 biomes, including sulfur_caves. All 48 feature types used in 26.2 biomes are implemented. Legacy 26.2 density, feature and placement JSON is adapted by the vendored compatibility layer.",
+        capabilities: chunker_1_21_4_caps(),
+    },
     VersionEntry {
         id: "26.3",
         edition: Edition::Java,
         label: "26.3",
         backend: "chunker-worldgen",
         backend_key: Some("26.3"),
-        notes: "Terrain-stage generation via chunker-worldgen 0.2.1. Structures, features, beardifier, lighting and world spawn are not applied yet.",
+        notes: "Terrain, features and jar-derived structures with structure starts and beardifier via chunker-worldgen 0.2.1. Structure pieces and templates are read from the official server jar at runtime. World spawn runs the 26.3 spawn search and surface rules. Lighting propagates 15-level sky and block light with smooth corners and a Display toggle. Block entity positions and simple entities are captured; chests, signs and banners use improved shapes.",
         capabilities: chunker_26_3_caps(),
     },
-    java_pending!(
-        "26.4",
-        "26.4",
-        "Not enabled. Seedcraft has a 26.4 reference generator; no Rust backend is wired yet."
-    ),
+    VersionEntry {
+        id: "26.4",
+        edition: Edition::Java,
+        label: "26.4",
+        backend: "chunker-worldgen",
+        backend_key: Some("26.4"),
+        notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 26.4 block table generated from vanilla reports/blocks.json. Structure pieces and templates are read from the official 26.4 server jar at runtime. The 26.4 ice cave feature types crevasse and large_speleothem are implemented, and icicle_cluster placement options (placement_mode, base_block_transformer and allow_water_placement) are honoured. All 26.4 feature types use the shared implementation. Lighting propagates 15-level sky and block light with a Display toggle. Block entity positions and simple entities are captured; chests, signs and banners use improved shapes.",
+        capabilities: chunker_26_4_caps(),
+    },
     bedrock_pending!("1.16", "Bedrock 1.16"),
     bedrock_pending!("1.17", "Bedrock 1.17"),
-    bedrock_pending!("1.18", "Bedrock 1.18"),
-    bedrock_pending!("1.19", "Bedrock 1.19"),
-    bedrock_pending!("1.20", "Bedrock 1.20"),
-    bedrock_pending!("1.21", "Bedrock 1.21"),
+    bedrock_biomes!(
+        "1.18",
+        "Bedrock 1.18",
+        "1.18",
+        "Overworld biome queries use the Cubiomes 1.18 profile. Bedrock 1.18.30+ uses the same 64-bit seeds, text-seed hash and Overworld biome model as Java 1.18. Overworld biome maps and the fixed seed-independent Bedrock slime-chunk pattern are supported. Block terrain, features, caves, structures, spawn and the Nether and End are Unsupported."
+    ),
+    bedrock_biomes!(
+        "1.19",
+        "Bedrock 1.19",
+        "1.19.2",
+        "Overworld biome queries use the Cubiomes 1.19.2 profile. Modern Bedrock shares the Java Overworld biome model from 1.18.30 onward. Overworld biome maps and the fixed seed-independent Bedrock slime-chunk pattern are supported. Block terrain, features, caves, structures, spawn and the Nether and End are Unsupported."
+    ),
+    bedrock_biomes!(
+        "1.20",
+        "Bedrock 1.20",
+        "1.20",
+        "Overworld biome queries use the Cubiomes 1.20 profile. Modern Bedrock shares the Java Overworld biome model from 1.18.30 onward. Overworld biome maps and the fixed seed-independent Bedrock slime-chunk pattern are supported. Block terrain, features, caves, structures, spawn and the Nether and End are Unsupported."
+    ),
+    bedrock_biomes!(
+        "1.21",
+        "Bedrock 1.21",
+        "1.21.4",
+        "Overworld biome queries use the Cubiomes 1.21.4 profile, including the pale garden added in Bedrock 1.21.50. Earlier 1.21 releases before the pale garden can differ only in pale garden regions. Overworld biome maps and the fixed seed-independent Bedrock slime-chunk pattern are supported. Block terrain, features, caves, structures, spawn and the Nether and End are Unsupported."
+    ),
 ];
 
 pub fn find(edition: Edition, id: &str) -> Option<&'static VersionEntry> {
@@ -343,6 +530,47 @@ pub fn for_edition(edition: Edition) -> impl Iterator<Item = &'static VersionEnt
     VERSIONS
         .iter()
         .filter(move |entry| entry.edition == edition)
+}
+
+pub fn manifest_id(id: &str) -> Option<String> {
+    let entry = find(Edition::Java, id)?;
+    let mapped = match entry.id {
+        "b1.7" => "b1.7.3",
+        "b1.8" => "b1.8.1",
+        "1.2" => "1.2.5",
+        "1.3" => "1.3.2",
+        "1.4" => "1.4.7",
+        "1.5" => "1.5.2",
+        "1.6" => "1.6.4",
+        "1.7" => "1.7.10",
+        "1.8" => "1.8.9",
+        "1.9" => "1.9.4",
+        "1.10" => "1.10.2",
+        "1.11" => "1.11.2",
+        "1.12" => "1.12.2",
+        "1.13" => "1.13.2",
+        "1.14" => "1.14.4",
+        "1.15" => "1.15.2",
+        "1.16" => "1.16.5",
+        "1.17" => "1.17.1",
+        "1.18" => "1.18.2",
+        "1.20" => "1.20.6",
+        other => other,
+    };
+    Some(mapped.to_string())
+}
+
+pub fn jar_version_ids(id: &str) -> Vec<String> {
+    let mut ids = vec![id.to_string()];
+    if let Some(entry) = find(Edition::Java, id) {
+        ids[0] = entry.id.to_string();
+        if let Some(mapped) = manifest_id(entry.id)
+            && mapped != entry.id
+        {
+            ids.push(mapped);
+        }
+    }
+    ids
 }
 
 pub fn default_version(edition: Edition) -> &'static VersionEntry {
@@ -387,7 +615,8 @@ pub fn matrix_markdown(edition: Edition) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Aspect, CapabilityLevel, VERSIONS, default_version, find, for_edition, matrix_markdown,
+        ALL_ASPECTS, Aspect, CapabilityLevel, VERSIONS, default_version, find, for_edition,
+        jar_version_ids, manifest_id, matrix_markdown,
     };
     use crate::Edition;
 
@@ -402,20 +631,24 @@ mod tests {
         );
         assert_eq!(
             entry.capability(Aspect::Structures),
-            CapabilityLevel::Unsupported
+            CapabilityLevel::Compatible
+        );
+        assert_eq!(
+            entry.capability(Aspect::StructureViability),
+            CapabilityLevel::Compatible
         );
         assert_eq!(
             entry.capability(Aspect::Features),
-            CapabilityLevel::Unsupported
+            CapabilityLevel::Compatible
         );
         assert_eq!(
             entry.capability(Aspect::BlockRendering),
-            CapabilityLevel::Unsupported
+            CapabilityLevel::Compatible
         );
     }
 
     #[test]
-    fn cubiomes_entries_never_claim_terrain() {
+    fn cubiomes_entries_never_claim_block_terrain() {
         let mut count = 0;
         for entry in VERSIONS.iter().filter(|entry| entry.backend == "cubiomes") {
             count += 1;
@@ -426,6 +659,10 @@ mod tests {
             );
             assert_eq!(
                 entry.capability(Aspect::Terrain),
+                CapabilityLevel::Approximate
+            );
+            assert_eq!(
+                entry.capability(Aspect::Heightmaps),
                 CapabilityLevel::Unsupported
             );
             assert_eq!(
@@ -437,7 +674,7 @@ mod tests {
                 CapabilityLevel::Compatible
             );
         }
-        assert_eq!(count, 28);
+        assert_eq!(count, 22);
     }
 
     #[test]
@@ -475,9 +712,11 @@ mod tests {
     }
 
     #[test]
-    fn bedrock_and_pending_versions_are_unsupported() {
+    fn bedrock_versions_split_biome_support_from_unsupported() {
         assert_eq!(for_edition(Edition::Bedrock).count(), 6);
-        for entry in for_edition(Edition::Bedrock) {
+        for id in ["1.16", "1.17"] {
+            let entry = find(Edition::Bedrock, id).unwrap();
+            assert_eq!(entry.backend, "none");
             assert!(
                 entry
                     .capabilities
@@ -486,24 +725,193 @@ mod tests {
                     .all(|level| *level == CapabilityLevel::Unsupported)
             );
         }
-        for id in ["1.21.5", "1.21.11", "26.2", "26.4"] {
+        for id in ["1.18", "1.19", "1.20", "1.21"] {
+            let entry = find(Edition::Bedrock, id).unwrap();
+            assert_eq!(entry.backend, "cubiomes-biomes");
+            assert!(entry.backend_key.is_some());
+            assert_eq!(
+                entry.capability(Aspect::Biomes),
+                CapabilityLevel::Compatible
+            );
+            assert_eq!(
+                entry.capability(Aspect::Overworld),
+                CapabilityLevel::Compatible
+            );
+            assert_eq!(
+                entry.capability(Aspect::SlimeChunks),
+                CapabilityLevel::Compatible
+            );
+            for aspect in ALL_ASPECTS {
+                if !matches!(
+                    aspect,
+                    Aspect::Biomes | Aspect::Overworld | Aspect::SlimeChunks
+                ) {
+                    assert_eq!(
+                        entry.capability(aspect),
+                        CapabilityLevel::Unsupported,
+                        "{id} {aspect:?}"
+                    );
+                }
+            }
+        }
+        let entry = find(Edition::Java, "1.20").unwrap();
+        assert_eq!(entry.backend, "chunker-worldgen");
+        assert_eq!(entry.capability(Aspect::Biomes), CapabilityLevel::Exact);
+        assert_eq!(
+            entry.capability(Aspect::Terrain),
+            CapabilityLevel::Compatible
+        );
+        assert_eq!(entry.capability(Aspect::Spawn), CapabilityLevel::Compatible);
+    }
+
+    #[test]
+    fn java_26_4_is_honest_about_scope() {
+        let entry = find(Edition::Java, "26.4").unwrap();
+        assert_eq!(entry.backend, "chunker-worldgen");
+        assert_eq!(entry.capability(Aspect::Biomes), CapabilityLevel::Exact);
+        assert_eq!(
+            entry.capability(Aspect::Terrain),
+            CapabilityLevel::Compatible
+        );
+        assert_eq!(
+            entry.capability(Aspect::Features),
+            CapabilityLevel::Compatible
+        );
+        assert!(entry.notes.contains("crevasse"));
+        assert!(entry.notes.contains("large_speleothem"));
+        assert!(entry.notes.contains("placement options"));
+        assert!(!entry.notes.contains("not implemented"));
+    }
+
+    #[test]
+    fn java_1_21_11_26_1_and_26_2_are_honest_about_scope() {
+        for (id, entries, biomes, features) in [
+            ("1.21.5", "7,593", "54", "49"),
+            ("1.21.6", "7,593", "54", "49"),
+            ("1.21.7", "7,593", "54", "49"),
+            ("1.21.8", "7,593", "54", "49"),
+            ("1.21.9", "7,593", "54", "49"),
+            ("1.21.10", "7,593", "54", "49"),
+            ("1.21.11", "7,593", "54", "49"),
+            ("26.1", "7,593", "54", "47"),
+            ("26.2", "7,594", "55", "48"),
+        ] {
             let entry = find(Edition::Java, id).unwrap();
-            assert!(
-                entry
-                    .capabilities
-                    .levels()
-                    .iter()
-                    .all(|level| *level == CapabilityLevel::Unsupported)
+            assert_eq!(entry.backend, "chunker-worldgen");
+            assert_eq!(entry.capability(Aspect::Biomes), CapabilityLevel::Exact);
+            assert_eq!(
+                entry.capability(Aspect::Terrain),
+                CapabilityLevel::Compatible
+            );
+            assert_eq!(
+                entry.capability(Aspect::Features),
+                CapabilityLevel::Compatible
+            );
+            assert!(entry.notes.contains(entries));
+            assert!(entry.notes.contains(biomes));
+            assert!(entry.notes.contains(&format!("{features} feature types")));
+        }
+    }
+
+    #[test]
+    fn java_1_21_4_feature_coverage_is_complete() {
+        let entry = find(Edition::Java, "1.21.4").unwrap();
+        assert_eq!(entry.backend, "chunker-worldgen");
+        assert_eq!(entry.capability(Aspect::Biomes), CapabilityLevel::Exact);
+        assert_eq!(
+            entry.capability(Aspect::Terrain),
+            CapabilityLevel::Compatible
+        );
+        assert!(entry.notes.contains("7,593"));
+        assert!(entry.notes.contains("49 feature types"));
+        for name in [
+            "basalt_columns",
+            "basalt_pillar",
+            "desert_well",
+            "glowstone_blob",
+            "kelp",
+            "nether_forest_vegetation",
+            "sea_pickle",
+            "seagrass",
+            "twisting_vines",
+            "weeping_vines",
+            "void_start_platform",
+        ] {
+            assert!(entry.notes.contains(name), "missing {name}");
+        }
+        assert!(!entry.notes.contains("not implemented"));
+    }
+
+    #[test]
+    fn chunker_versions_claim_slime_chunks() {
+        for id in [
+            "1.18", "1.19", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.1", "1.21.3",
+            "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
+            "26.1", "26.2", "26.3", "26.4",
+        ] {
+            let entry = find(Edition::Java, id).unwrap();
+            assert_eq!(
+                entry.capability(Aspect::SlimeChunks),
+                CapabilityLevel::Compatible,
+                "{id}"
             );
         }
+    }
+
+    #[test]
+    fn pre_1_18_java_entries_stay_map_only() {
+        for id in ["1.16", "1.17"] {
+            let entry = find(Edition::Java, id).unwrap();
+            assert_eq!(entry.backend, "cubiomes");
+            assert_eq!(
+                entry.capability(Aspect::Biomes),
+                CapabilityLevel::Compatible
+            );
+            assert_eq!(
+                entry.capability(Aspect::Terrain),
+                CapabilityLevel::Approximate
+            );
+            assert_eq!(
+                entry.capability(Aspect::Features),
+                CapabilityLevel::Unsupported
+            );
+        }
+    }
+
+    #[test]
+    fn manifest_ids_map_to_official_release_names() {
+        assert_eq!(manifest_id("b1.7").as_deref(), Some("b1.7.3"));
+        assert_eq!(manifest_id("1.12").as_deref(), Some("1.12.2"));
+        assert_eq!(manifest_id("1.19").as_deref(), Some("1.19"));
+        assert_eq!(manifest_id("1.19.3").as_deref(), Some("1.19.3"));
+        assert_eq!(manifest_id("1.20").as_deref(), Some("1.20.6"));
+        assert_eq!(manifest_id("1.21.4").as_deref(), Some("1.21.4"));
+        assert_eq!(manifest_id("26.4").as_deref(), Some("26.4"));
+        assert_eq!(manifest_id("1.99"), None);
+    }
+
+    #[test]
+    fn jar_version_ids_include_manifest_names() {
+        assert_eq!(jar_version_ids("1.18"), vec!["1.18", "1.18.2"]);
+        assert_eq!(jar_version_ids("1.20"), vec!["1.20", "1.20.6"]);
+        assert_eq!(jar_version_ids("1.21.4"), vec!["1.21.4"]);
+        assert_eq!(jar_version_ids("1.16"), vec!["1.16", "1.16.5"]);
+        assert_eq!(jar_version_ids("unknown"), vec!["unknown"]);
     }
 
     #[test]
     fn defaults_and_matrix_work() {
         assert_eq!(default_version(Edition::Java).id, "26.3");
         assert_eq!(default_version(Edition::Bedrock).edition, Edition::Bedrock);
+        let bedrock_matrix = matrix_markdown(Edition::Bedrock);
+        assert!(
+            bedrock_matrix
+                .contains("| Bedrock 1.21 | cubiomes-biomes | Compatible | Unsupported |")
+        );
         let matrix = matrix_markdown(Edition::Java);
         assert!(matrix.contains("| 26.3 | chunker-worldgen | Exact | Compatible |"));
-        assert!(matrix.contains("| 1.21.4 (Winter Drop) | cubiomes | Compatible | Unsupported |"));
+        assert!(
+            matrix.contains("| 1.21.4 (Winter Drop) | chunker-worldgen | Exact | Compatible |")
+        );
     }
 }
