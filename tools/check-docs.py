@@ -29,6 +29,10 @@ def check_readme_scope():
         failures.append("README.md contains technical autoplay detail owned by README_TECH.md")
     if "README.md" not in tech or "## Workspace architecture" not in tech:
         failures.append("README_TECH.md is missing its technical overview")
+    if "audit.md" not in tech:
+        failures.append("README_TECH.md does not link audit.md")
+    if not (ROOT / "audit.md").is_file():
+        failures.append("missing audit.md")
     for name in ["ARCHITECTURE.md", "ACCURACY.md", "DEVELOPMENT.md", "BEDROCK.md", "RESEARCH.md", "ENTITY_GALLERY.md", "VERSION_SUPPORT.md"]:
         if name not in tech:
             failures.append(f"README_TECH.md does not link docs/{name}")
@@ -36,12 +40,22 @@ def check_readme_scope():
             failures.append(f"missing docs/{name}")
 
 
+def ui_source():
+    src = ROOT / "crates" / "ui" / "src"
+    return "\n".join(path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.rs")))
+
+
 def check_ui_duplication():
-    source = (ROOT / "crates" / "ui" / "src" / "main.rs").read_text(encoding="utf-8")
+    source = ui_source()
     if "Terrain ready" in source:
         failures.append("UI still contains the stray Terrain ready text")
-    top_start = source.index("    fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {")
-    top_end = source.index("    fn status_bar(&mut self, ui: &mut egui::Ui) {")
+    top_match = re.search(r"    (?:pub\(super\) )?fn top_bar\(&mut self, ui: &mut egui::Ui, ctx: &egui::Context\) \{", source)
+    end_match = re.search(r"    (?:pub\(super\) )?fn status_bar\(&mut self, ui: &mut egui::Ui\) \{", source)
+    top_start = top_match.start() if top_match else -1
+    top_end = end_match.start() if end_match else -1
+    if top_start < 0 or top_end < 0 or top_end <= top_start:
+        failures.append("UI top bar or status bar anchors not found")
+        return
     top = source[top_start:top_end]
     checks = {
         'button("Share coordinates")': "Share coordinates",
@@ -63,7 +77,7 @@ def check_ui_duplication():
 
 
 def check_csv_headers():
-    source = (ROOT / "crates" / "ui" / "src" / "main.rs").read_text(encoding="utf-8")
+    source = ui_source()
     headers = re.findall(r'String::from\("((?:[a-z_]+)(?:,[a-z_]+)+)\\n"\)', source)
     if not headers:
         failures.append("no CSV header found in UI source")

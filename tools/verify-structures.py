@@ -103,8 +103,10 @@ def expected_kinds(version_id, label):
 
 
 def run(cmd, timeout=600):
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-    return proc
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"timeout after {timeout}s")
 
 
 def main():
@@ -114,12 +116,12 @@ def main():
     parser.add_argument("--versions", default="1.18,1.20.4,1.21.4,26.3")
     parser.add_argument("--list-all", action="store_true")
     parser.add_argument("--export-check", action="store_true")
-    parser.add_argument("--report", default=os.path.join("dist", "structure-verification.json"))
+    parser.add_argument("--report", default=os.path.join("target", "structure-verification.json"))
     args = parser.parse_args()
 
     exe = os.path.abspath(args.exe)
-    list_versions = CHUNKER if args.list_all else [(v, v) for v in args.versions.split(",")]
     version_labels = dict(CHUNKER)
+    list_versions = CHUNKER if args.list_all else [(v, version_labels.get(v, v)) for v in args.versions.split(",")]
     failures = []
     report = {"seed": args.seed, "versions": {}}
 
@@ -130,6 +132,7 @@ def main():
         else:
             jar = os.path.join(cache, label, f"server-{label}.jar")
         if not os.path.isfile(jar):
+            failures.append(f"{label}: no cached server jar at {jar}")
             print(f"SKIP {label}: no cached server jar at {jar}")
             continue
         proc = run([exe, "structures", "--version", vid, "--seed", args.seed, "--list", "--json"])

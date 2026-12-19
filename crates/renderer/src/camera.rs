@@ -130,6 +130,30 @@ pub fn perspective_matrix(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> [
     m
 }
 
+pub fn ortho_matrix(half_height: f32, aspect: f32, near: f32, far: f32) -> [[f32; 4]; 4] {
+    let half_width = half_height * aspect.max(1e-4);
+    let mut m = [[0.0f32; 4]; 4];
+    m[0][0] = 1.0 / half_width.max(1e-4);
+    m[1][1] = 1.0 / half_height.max(1e-4);
+    m[2][2] = -1.0 / (far - near).max(1e-4);
+    m[3][2] = -near / (far - near).max(1e-4);
+    m[3][3] = 1.0;
+    m
+}
+
+pub fn orthographic_view_projection(
+    eye_rel: [f32; 3],
+    target_rel: [f32; 3],
+    half_height: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> [[f32; 4]; 4] {
+    let view = look_at_view(eye_rel, target_rel, [0.0, 1.0, 0.0]);
+    let proj = ortho_matrix(half_height, aspect, near, far);
+    mat4_mul(proj, view)
+}
+
 pub fn look_at_view(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> [[f32; 4]; 4] {
     let eye = [eye[0] as f64, eye[1] as f64, eye[2] as f64];
     let target = [target[0] as f64, target[1] as f64, target[2] as f64];
@@ -196,7 +220,7 @@ pub fn project_ndc(mvp: &[[f32; 4]; 4], point: [f32; 3]) -> Option<[f32; 2]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, OrbitCamera};
+    use super::{Camera, OrbitCamera, ortho_matrix, orthographic_view_projection, project_ndc};
 
     #[test]
     fn orbit_camera_keeps_distance() {
@@ -218,6 +242,83 @@ mod tests {
         assert_eq!(orbit.pitch_deg, 89.0);
         orbit.zoom(1e-9);
         assert_eq!(orbit.distance, 0.5);
+    }
+
+    #[test]
+    fn ortho_projects_parallel_without_divergence() {
+        let proj = ortho_matrix(20.0, 2.0, 1.0, 101.0);
+        let near = [0.0, 0.0, -1.0, 1.0];
+        let far = [0.0, 0.0, -101.0, 1.0];
+        let transform = |p: [f32; 4]| -> [f32; 4] {
+            let mut out = [0.0f32; 4];
+            for row in 0..4 {
+                for col in 0..4 {
+                    out[row] += proj[col][row] * p[col];
+                }
+            }
+            out
+        };
+        let a = transform(near);
+        let b = transform(far);
+        assert!((a[2] - 0.0).abs() < 1e-6);
+        assert!((b[2] - 1.0).abs() < 1e-6);
+        assert!((a[3] - 1.0).abs() < 1e-6);
+        assert!((b[3] - 1.0).abs() < 1e-6);
+        let edge = transform([40.0, 20.0, -50.0, 1.0]);
+        assert!((edge[0] - 1.0).abs() < 1e-6);
+        assert!((edge[1] - 1.0).abs() < 1e-6);
+        assert!((edge[3] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ortho_screen_ray_hits_point() {
+        let eye = [10.0, 40.0, 10.0];
+        let target = [0.0, 0.0, 0.0];
+        let aspect = 1.5;
+        let half_height = 24.0;
+        let mvp = orthographic_view_projection(eye, target, half_height, aspect, 1.0, 200.0);
+        let camera = Camera::look_at(
+            [eye[0] as f64, eye[1] as f64, eye[2] as f64],
+            [target[0] as f64, target[1] as f64, target[2] as f64],
+            60.0,
+        );
+        let basis = camera.basis().unwrap();
+        let point = [
+            target[0] as f64 + basis.right[0] * 9.0 + basis.up[0] * -6.0,
+            target[1] as f64 + basis.right[1] * 9.0 + basis.up[1] * -6.0,
+            target[2] as f64 + basis.right[2] * 9.0 + basis.up[2] * -6.0,
+        ];
+        let ndc = project_ndc(
+            &mvp,
+            [
+                (point[0] - eye[0] as f64) as f32,
+                (point[1] - eye[1] as f64) as f32,
+                (point[2] - eye[2] as f64) as f32,
+            ],
+        )
+        .unwrap();
+        let origin = [
+            eye[0] as f64
+                + basis.right[0] * ndc[0] as f64 * aspect as f64 * half_height as f64
+                + basis.up[0] * ndc[1] as f64 * half_height as f64,
+            eye[1] as f64
+                + basis.right[1] * ndc[0] as f64 * aspect as f64 * half_height as f64
+                + basis.up[1] * ndc[1] as f64 * half_height as f64,
+            eye[2] as f64
+                + basis.right[2] * ndc[0] as f64 * aspect as f64 * half_height as f64
+                + basis.up[2] * ndc[1] as f64 * half_height as f64,
+        ];
+        let along = (point[0] - origin[0]) * basis.forward[0]
+            + (point[1] - origin[1]) * basis.forward[1]
+            + (point[2] - origin[2]) * basis.forward[2];
+        let hit = [
+            origin[0] + basis.forward[0] * along,
+            origin[1] + basis.forward[1] * along,
+            origin[2] + basis.forward[2] * along,
+        ];
+        for axis in 0..3 {
+            assert!((hit[axis] - point[axis]).abs() < 1e-3);
+        }
     }
 
     #[test]

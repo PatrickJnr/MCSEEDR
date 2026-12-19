@@ -1,5 +1,6 @@
 use mcseedr_core::AtlasMapping;
 
+#[derive(Clone, Copy)]
 pub(crate) struct TexturedPart {
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -17,19 +18,34 @@ impl TexturedPart {
         scale: f32,
     ) -> Self {
         let _part = b.part;
-        let g = b.delta;
+        let g = if b.delta.is_finite() { b.delta } else { 0.0 };
+        let tex_w = if tex_w.is_finite() && tex_w > 0.0 {
+            tex_w
+        } else {
+            64.0
+        };
+        let tex_h = if tex_h.is_finite() && tex_h > 0.0 {
+            tex_h
+        } else {
+            64.0
+        };
+        let scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
         let s = scale / 16.0;
         let w = if b.w <= 0.0 { 0.01 } else { b.w };
         let h = if b.h <= 0.0 { 0.01 } else { b.h };
         let d = if b.d <= 0.0 { 0.01 } else { b.d };
         let min = [
             (b.px + b.x - g) * s,
-            (b.py + b.y - g) * s,
+            (24.0 - (b.py + b.y + h + g)) * s,
             (b.pz + b.z - g) * s,
         ];
         let max = [
             (b.px + b.x + w + g) * s,
-            (b.py + b.y + h + g) * s,
+            (24.0 - (b.py + b.y - g)) * s,
             (b.pz + b.z + d + g) * s,
         ];
         let mut uv = box_uv(b.u, b.v, w, h, d, tex_w, tex_h);
@@ -53,8 +69,8 @@ impl TexturedPart {
             max,
             uv,
             translucent: false,
-            rot: [b.rx, b.ry, b.rz],
-            pivot: [b.px * s, b.py * s, b.pz * s],
+            rot: [-b.rx, b.ry, -b.rz],
+            pivot: [b.px * s, (24.0 - b.py) * s, b.pz * s],
         }
     }
 }
@@ -395,13 +411,27 @@ fn tropical_fish_b(tw: f32, th: f32) -> Vec<TexturedPart> {
     ]
 }
 
-pub(crate) fn variant_model(slot: u32, tall: bool, variant: u8) -> Option<Vec<TexturedPart>> {
+pub(crate) fn overlay_model(kind: &str, version: Option<&str>) -> Option<Vec<TexturedPart>> {
+    if let Some(version) = version
+        && let Some(parts) = crate::extracted_versions::version_model(version, kind)
+    {
+        return Some(parts);
+    }
+    crate::extracted_models::parts(kind)
+}
+
+pub(crate) fn variant_model(
+    slot: u32,
+    tall: bool,
+    variant: u8,
+    version: Option<&str>,
+) -> Option<Vec<TexturedPart>> {
     if slot == 57 && variant == 1 {
         let tw = 32.0;
         let th = 32.0;
         return Some(tropical_fish_b(tw, th));
     }
-    model(slot, tall)
+    model(slot, tall, version)
 }
 
 fn magma_cube(tw: f32, th: f32, tall: bool) -> Vec<TexturedPart> {
@@ -459,12 +489,24 @@ fn blob(tw: f32, th: f32, scale: f32) -> Vec<TexturedPart> {
     ]
 }
 
-pub(crate) fn model(slot: u32, tall: bool) -> Option<Vec<TexturedPart>> {
-    if !tall
-        && let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize)
-        && let Some(parts) = crate::extracted_models::parts(kind)
-    {
-        return Some(parts);
+pub(crate) fn model(slot: u32, tall: bool, version: Option<&str>) -> Option<Vec<TexturedPart>> {
+    if !tall && let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize) {
+        if let Some(version) = version
+            && let Some(mut parts) = crate::extracted_versions::version_model(version, kind)
+        {
+            if matches!(
+                *kind,
+                "slime" | "magma_cube" | "ghast" | "happy_ghast" | "phantom"
+            ) {
+                for part in &mut parts {
+                    part.translucent = true;
+                }
+            }
+            return Some(parts);
+        }
+        if let Some(parts) = crate::extracted_models::parts(kind) {
+            return Some(parts);
+        }
     }
     let mut th = match slot {
         22 | 24 | 34 | 40 | 46 => 128.0,
@@ -1582,8 +1624,8 @@ mod tests {
 
     #[test]
     fn mooshroom_uses_tall_texture_layout_only_when_requested() {
-        let old = model(69, false).expect("mooshroom model");
-        let tall = model(69, true).expect("mooshroom model");
+        let old = model(69, false, None).expect("mooshroom model");
+        let tall = model(69, true, None).expect("mooshroom model");
         assert_eq!(old.len(), tall.len());
         let tall_max_y = tall
             .iter()
@@ -1601,7 +1643,7 @@ mod tests {
     fn tall_models_stay_in_bounds() {
         for slot in 0..mcseedr_core::ENTITY_KINDS.len() as u32 {
             for tall in [false, true] {
-                let parts = model(slot, tall).expect("entity model");
+                let parts = model(slot, tall, None).expect("entity model");
                 for part in parts {
                     for rect in part.uv {
                         assert!(

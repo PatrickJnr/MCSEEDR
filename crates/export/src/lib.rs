@@ -914,6 +914,11 @@ fn download_jar<F: FnMut(ExportProgress)>(
     })?;
     let expected_sha1 = download["sha1"].as_str().unwrap_or("");
     let expected_size = download["size"].as_u64().unwrap_or(0);
+    if expected_sha1.is_empty() || expected_size == 0 {
+        anyhow::bail!(
+            "Mojang metadata for the {version_id} {label} has no SHA-1 or size; refusing an unverified download"
+        );
+    }
     let response = ureq::get(url).call().with_context(|| {
         format!(
             "could not download the {version_id} {label} from Mojang; check your internet connection ({url})"
@@ -979,10 +984,10 @@ fn download_jar<F: FnMut(ExportProgress)>(
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        if !expected_sha1.is_empty() && digest != expected_sha1 {
+        if digest != expected_sha1 {
             bail!("downloaded {version_id} {label} failed the SHA-1 check; try the download again");
         }
-        if expected_size > 0 && done != expected_size {
+        if done != expected_size {
             bail!(
                 "downloaded {version_id} {label} is incomplete ({done} of {expected_size} bytes); try the download again"
             );
@@ -996,7 +1001,13 @@ fn download_jar<F: FnMut(ExportProgress)>(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    fs::rename(&tmp, dest).with_context(|| format!("moving {} into place", dest.display()))?;
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    if let Err(err) = fs::rename(&tmp, dest) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("moving {} into place", dest.display()));
+    }
     Ok(())
 }
 
@@ -1035,7 +1046,12 @@ fn export_one<F: FnMut(ExportProgress)>(
     )
     .with_context(|| format!("opening Minecraft {version_id} worldgen data"))?;
     let chunksize = config.chunksize;
-    let blocks = chunksize * 16;
+    if !(1..=MAX_CHUNKSIZE).contains(&chunksize) {
+        bail!("chunksize must be between 1 and {MAX_CHUNKSIZE}");
+    }
+    let blocks = chunksize
+        .checked_mul(16)
+        .ok_or_else(|| anyhow!("image dimensions overflow"))?;
     let scale = config.scale.unwrap_or_else(|| auto_scale(chunksize));
     if scale == 0 || scale > 32 {
         bail!("scale must be between 1 and 32 pixels per block");
@@ -1093,7 +1109,10 @@ fn export_one<F: FnMut(ExportProgress)>(
         .clamp(1, 32)
         .min(total_tiles.max(1) as usize);
     let mut image = vec![0u8; width as usize * height as usize * 3];
-    let (tx, rx) = mpsc::channel::<(i64, i64, Result<Vec<u8>, String>)>();
+    let (tx, rx) = mpsc::sync_channel::<(i64, i64, Result<Vec<u8>, String>)>(
+        worker_count.saturating_mul(2).max(1),
+    );
+    let cancelled = std::sync::atomic::AtomicBool::new(false);
     let mut first_error: Option<String> = None;
     let mut done_tiles = 0u64;
     let dimension = config.dimension;
@@ -1104,26 +1123,24 @@ fn export_one<F: FnMut(ExportProgress)>(
             let tx = tx.clone();
             let data = data.clone();
             let tile_cache = tile_cache.clone();
+            let cancelled = &cancelled;
             handles.push(scope.spawn(move || {
                 let generator = match data.generator(seed, dimension) {
                     Ok(generator) => generator,
                     Err(err) => {
                         let message = format!("{err:#}");
-                        loop {
-                            let job = {
-                                let mut jobs = queue.lock().expect("export queue lock");
-                                jobs.pop_front()
-                            };
-                            let Some((base_cx, base_cz)) = job else {
-                                break;
-                            };
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                        let mut jobs = queue.lock().expect("export queue lock");
+                        while let Some((base_cx, base_cz)) = jobs.pop_front() {
                             let _ = tx.send((base_cx, base_cz, Err(message.clone())));
                         }
                         return;
                     }
                 };
                 loop {
-                    let job = {
+                    let job = if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        None
+                    } else {
                         let mut jobs = queue.lock().expect("export queue lock");
                         jobs.pop_front()
                     };
@@ -1134,7 +1151,12 @@ fn export_one<F: FnMut(ExportProgress)>(
                         .generate_surface_tile(base_cx, base_cz, tile_chunks, config.dimension)
                         .map(|tile| render_surface_tile_with_cache(&tile, &tile_cache, scale))
                         .map_err(|err| format!("{err:#}"));
-                    let _ = tx.send((base_cx, base_cz, result));
+                    if result.is_err() {
+                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if tx.send((base_cx, base_cz, result)).is_err() {
+                        break;
+                    }
                 }
             }));
         }
@@ -1256,7 +1278,12 @@ fn export_cubiomes_map<F: FnMut(ExportProgress)>(
 ) -> Result<ExportFile> {
     let started = Instant::now();
     let chunksize = config.chunksize;
-    let blocks = chunksize * 16;
+    if !(1..=MAX_CHUNKSIZE).contains(&chunksize) {
+        bail!("chunksize must be between 1 and {MAX_CHUNKSIZE}");
+    }
+    let blocks = chunksize
+        .checked_mul(16)
+        .ok_or_else(|| anyhow!("image dimensions overflow"))?;
     let scale = config.scale.unwrap_or_else(|| auto_scale(chunksize));
     if scale == 0 || scale > 32 {
         bail!("scale must be between 1 and 32 pixels per block");
@@ -1403,17 +1430,36 @@ fn composite_tile(
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()> {
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut encoder = Encoder::new(BufWriter::new(file), width, height);
-    encoder.set_color(ColorType::Rgb);
-    encoder.set_depth(BitDepth::Eight);
-    encoder.set_compression(Compression::Fast);
-    let mut writer = encoder
-        .write_header()
-        .with_context(|| format!("writing PNG header for {}", path.display()))?;
-    writer
-        .write_image_data(rgb)
-        .with_context(|| format!("writing PNG pixels to {}", path.display()))?;
+    let name = path
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| "image.png".to_string());
+    let tmp = path.with_file_name(format!("{name}.tmp"));
+    let outcome: Result<()> = (|| {
+        let file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+        let mut encoder = Encoder::new(BufWriter::new(file), width, height);
+        encoder.set_color(ColorType::Rgb);
+        encoder.set_depth(BitDepth::Eight);
+        encoder.set_compression(Compression::Fast);
+        let mut writer = encoder
+            .write_header()
+            .with_context(|| format!("writing PNG header for {}", tmp.display()))?;
+        writer
+            .write_image_data(rgb)
+            .with_context(|| format!("writing PNG pixels to {}", tmp.display()))?;
+        Ok(())
+    })();
+    if let Err(err) = outcome {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err).with_context(|| format!("moving {} into place", path.display()));
+    }
     Ok(())
 }
 
@@ -1421,6 +1467,8 @@ struct TileCache {
     atlas: Vec<u8>,
     atlas_width: usize,
     atlas_height: usize,
+    cell_size: usize,
+    pad: usize,
 }
 
 impl TileCache {
@@ -1433,10 +1481,14 @@ impl TileCache {
             .unwrap_or_default();
         let atlas_width = textures.atlas.width as usize;
         let atlas_height = textures.atlas.height as usize;
+        let cell_size = textures.atlas.cell_size.max(1) as usize;
+        let pad = textures.atlas.pad as usize;
         Self {
             atlas,
             atlas_width,
             atlas_height,
+            cell_size,
+            pad,
         }
     }
 
@@ -1447,11 +1499,11 @@ impl TileCache {
     }
 
     fn atlas_rgba(&self, tile: u16, tx: usize, ty: usize) -> ([u8; 3], u8) {
-        let cols = (self.atlas_width / 24).max(1);
+        let cols = (self.atlas_width / self.cell_size).max(1);
         let col = tile as usize % cols;
         let row = tile as usize / cols;
-        let ax = col * 24 + 4 + tx;
-        let ay = row * 24 + 4 + ty;
+        let ax = col * self.cell_size + self.pad + tx;
+        let ay = row * self.cell_size + self.pad + ty;
         if ax >= self.atlas_width || ay >= self.atlas_height {
             return ([255, 0, 255], 255);
         }
@@ -1634,6 +1686,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         };
         let plains = SurfaceTile {
             base_block_x: 0,
@@ -1724,6 +1778,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         };
         let sand = VoxelBlock {
             color: [219, 207, 163],
@@ -1740,6 +1796,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         };
         let plant = VoxelBlock {
             color: [120, 90, 60],
@@ -1756,6 +1814,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         };
         let tile = SurfaceTile {
             base_block_x: 0,
@@ -1814,6 +1874,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         };
         let tile_data = SurfaceTile {
             base_block_x: 0,

@@ -1,10 +1,12 @@
 mod disk_cache;
+mod environment;
 mod textures;
 
 pub use disk_cache::{
     CHUNK_CACHE_REVISION, ChunkCacheStats, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
     StructureCacheRequest, chunk_cache_key, jar_fingerprint, structure_cache_key,
 };
+pub use environment::EnvironmentColors;
 pub use textures::{
     BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, legacy_block_name,
     load_entity_variants,
@@ -60,6 +62,9 @@ pub struct BlockEntry {
     pub waterlogged: bool,
     pub emission: u8,
     pub fluid_tile: u16,
+    pub layer: u8,
+    pub tint_kind: u8,
+    pub fixed_tint: [u8; 3],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,6 +81,7 @@ pub struct BiomeEntry {
     pub name: String,
     pub grass_tint: [u8; 3],
     pub foliage_tint: [u8; 3],
+    pub dry_foliage_tint: [u8; 3],
     pub water_tint: [u8; 3],
     pub swamp_grass: bool,
 }
@@ -200,7 +206,49 @@ impl ChunkData {
         };
         let wx = self.position.block_x() as i32 + local_x;
         let wz = self.position.block_z() as i32 + local_z;
-        block_tint_for(path, biome, wx, wz)
+        let (kind, fixed) = tint_info(path, &[]);
+        if kind == 0 {
+            return ([255, 255, 255], [255, 255, 255]);
+        }
+        let color = block_tint_color(kind, fixed, biome, wx, wz);
+        (color, color)
+    }
+
+    fn entry_tints(
+        &self,
+        entry: &BlockEntry,
+        local_x: i32,
+        y: i32,
+        local_z: i32,
+    ) -> ([u8; 3], [u8; 3]) {
+        let white = [255u8, 255, 255];
+        if entry.tint_kind == 0 {
+            return (white, white);
+        }
+        if !matches!(entry.tint_kind, 1 | 2 | 3 | 6 | 7 | 12) {
+            return (entry.fixed_tint, entry.fixed_tint);
+        }
+        let sample_y = if entry.tint_kind == 12 { y - 1 } else { y };
+        let Some(biome) = self.biome_at(local_x, sample_y, local_z) else {
+            return (white, white);
+        };
+        let wx = self.position.block_x() as i32 + local_x;
+        let wz = self.position.block_z() as i32 + local_z;
+        let color = block_tint_color(entry.tint_kind, entry.fixed_tint, biome, wx, wz);
+        (color, color)
+    }
+
+    pub fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
+        let biome = self.biome_at(local_x, y, local_z)?;
+        let wx = self.position.block_x() as i32 + local_x;
+        let wz = self.position.block_z() as i32 + local_z;
+        Some(match kind {
+            1 => biome.grass_at(wx, wz),
+            2 => biome.foliage_tint,
+            3 => biome.dry_foliage_tint,
+            4 => biome.water_tint,
+            _ => return None,
+        })
     }
 
     pub fn non_air_count(&self) -> usize {
@@ -251,42 +299,102 @@ impl ChunkData {
     }
 }
 
+fn tint_property<'a>(properties: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
+    properties
+        .iter()
+        .find(|(key, _)| *key == name)
+        .map(|(_, value)| *value)
+}
+
+fn redstone_power_color(power: i32) -> [u8; 3] {
+    let f = power.clamp(0, 15) as f32 / 15.0;
+    let red = f * 0.6 + if f > 0.0 { 0.4 } else { 0.3 };
+    let green = (f * f * 0.7 - 0.5).clamp(0.0, 1.0);
+    let blue = (f * f * 0.6 - 0.7).clamp(0.0, 1.0);
+    [
+        (red * 255.0) as u8,
+        (green * 255.0) as u8,
+        (blue * 255.0) as u8,
+    ]
+}
+
+fn stem_color(age: i32) -> [u8; 3] {
+    let age = age.clamp(0, 7);
+    [(age * 32) as u8, (255 - age * 8) as u8, (age * 4) as u8]
+}
+
+fn tint_info(path: &str, properties: &[(&str, &str)]) -> (u8, [u8; 3]) {
+    let white = [255u8, 255, 255];
+    match path {
+        "grass_block" => (1, white),
+        "grass" | "short_grass" | "fern" | "bush" | "potted_fern" | "pink_petals"
+        | "wildflowers" | "sugar_cane" => (2, white),
+        "tall_grass" | "large_fern" => {
+            if tint_property(properties, "half") == Some("upper") {
+                (12, white)
+            } else {
+                (2, white)
+            }
+        }
+        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
+        | "mangrove_leaves" | "vine" => (3, white),
+        "spruce_leaves" => (4, [97, 153, 97]),
+        "birch_leaves" => (5, [128, 167, 85]),
+        "water" | "flowing_water" | "bubble_column" | "water_cauldron" => (6, white),
+        "leaf_litter" => (7, white),
+        "lily_pad" => (8, [113, 195, 92]),
+        "attached_melon_stem" | "attached_pumpkin_stem" => (9, [224, 199, 28]),
+        "melon_stem" | "pumpkin_stem" => {
+            let age = tint_property(properties, "age")
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or(0);
+            (10, stem_color(age))
+        }
+        "redstone_wire" => {
+            let power = tint_property(properties, "power")
+                .and_then(|value| value.parse::<i32>().ok())
+                .unwrap_or(0);
+            (11, redstone_power_color(power))
+        }
+        _ => (0, white),
+    }
+}
+
+#[cfg(test)]
+fn block_tint_kind(path: &str) -> u8 {
+    tint_info(path, &[]).0
+}
+
+fn block_tint_color(
+    kind: u8,
+    fixed: [u8; 3],
+    biome: &BiomeEntry,
+    world_x: i32,
+    world_z: i32,
+) -> [u8; 3] {
+    match kind {
+        1 | 2 | 12 => biome.grass_at(world_x, world_z),
+        3 => biome.foliage_tint,
+        6 => biome.water_tint,
+        7 => biome.dry_foliage_tint,
+        0 => [255, 255, 255],
+        _ => fixed,
+    }
+}
+
+#[cfg(test)]
 fn block_tint_for(
     path: &str,
     biome: &BiomeEntry,
     world_x: i32,
     world_z: i32,
 ) -> ([u8; 3], [u8; 3]) {
-    let white = [255u8, 255, 255];
-    let grass = biome.grass_at(world_x, world_z);
-    let foliage = biome.foliage_tint;
-    match path {
-        "grass_block" => (white, grass),
-        "grass" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern"
-        | "sugar_cane" => (grass, grass),
-        "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
-        | "mangrove_leaves" | "pale_oak_leaves" | "vine" => (foliage, foliage),
-        "spruce_leaves" => ([97, 153, 97], [97, 153, 97]),
-        "birch_leaves" => ([128, 167, 85], [128, 167, 85]),
-        "water" | "flowing_water" | "bubble_column" => (biome.water_tint, biome.water_tint),
-        _ => (white, white),
+    let (kind, fixed) = tint_info(path, &[]);
+    if kind == 0 {
+        return ([255, 255, 255], [255, 255, 255]);
     }
-}
-
-impl SurfaceBlock {
-    fn tint_kind(path: &str) -> u8 {
-        match path {
-            "grass_block" => 1,
-            "grass" | "short_grass" | "tall_grass" | "fern" | "large_fern" | "potted_fern"
-            | "sugar_cane" => 2,
-            "oak_leaves" | "jungle_leaves" | "acacia_leaves" | "dark_oak_leaves"
-            | "mangrove_leaves" | "pale_oak_leaves" | "vine" => 3,
-            "spruce_leaves" => 4,
-            "birch_leaves" => 5,
-            "water" | "flowing_water" | "bubble_column" => 6,
-            _ => 0,
-        }
-    }
+    let color = block_tint_color(kind, fixed, biome, world_x, world_z);
+    (color, color)
 }
 
 pub fn top_visible_y(chunk: &ChunkData, cut: Option<i32>) -> i32 {
@@ -455,6 +563,15 @@ fn describe_block(
             })
         })
         .unwrap_or(0);
+    let layer = match path {
+        "end_portal" => 1,
+        "end_gateway" => 2,
+        "beacon" => 3,
+        "conduit" => 4,
+        "campfire" | "soul_campfire" => 5,
+        _ => 0,
+    };
+    let (tint_kind, fixed_tint) = tint_info(path, &properties);
     BlockEntry {
         state: state.id(),
         name: info.name.to_string(),
@@ -470,6 +587,9 @@ fn describe_block(
         waterlogged,
         emission: if air { 0 } else { flags.light_emission() },
         fluid_tile,
+        layer,
+        tint_kind,
+        fixed_tint,
     }
 }
 
@@ -493,7 +613,7 @@ impl VoxelSource for ChunkData {
             FluidKind::Water => VoxelFluid::Water,
             FluidKind::Lava => VoxelFluid::Lava,
         };
-        let (tint, top_tint) = self.block_tints(local_x, y, local_z, &entry.name);
+        let (tint, top_tint) = self.entry_tints(entry, local_x, y, local_z);
         Some(VoxelBlock {
             color: entry.color,
             air: entry.air,
@@ -509,7 +629,13 @@ impl VoxelSource for ChunkData {
             waterlogged: entry.waterlogged,
             emission: entry.emission,
             fluid_tile: entry.fluid_tile,
+            layer: entry.layer,
+            tint_kind: entry.tint_kind,
         })
+    }
+
+    fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
+        ChunkData::biome_tint(self, local_x, y, local_z, kind)
     }
 
     fn model(&self, id: u16) -> Option<&BlockModel> {
@@ -1328,12 +1454,13 @@ struct SurfaceBlock {
     emission: u8,
     fluid_tile: u16,
     waterlogged: bool,
+    layer: u8,
     tint_kind: u8,
+    fixed_tint: [u8; 3],
 }
 
 impl SurfaceBlock {
     fn from_entry(entry: &BlockEntry) -> Self {
-        let path = entry.name.strip_prefix("minecraft:").unwrap_or(&entry.name);
         Self {
             color: entry.color,
             air: entry.air,
@@ -1345,21 +1472,20 @@ impl SurfaceBlock {
             emission: entry.emission,
             fluid_tile: entry.fluid_tile,
             waterlogged: entry.waterlogged,
-            tint_kind: Self::tint_kind(path),
+            layer: entry.layer,
+            tint_kind: entry.tint_kind,
+            fixed_tint: entry.fixed_tint,
         }
     }
 
-    fn tinted(self, biome: &BiomeEntry, world_x: i32, world_z: i32) -> VoxelBlock {
+    fn tinted(self, color: [u8; 3]) -> VoxelBlock {
         let white = [255u8, 255, 255];
-        let grass = biome.grass_at(world_x, world_z);
-        let (tint, top_tint) = match self.tint_kind {
-            1 => (white, grass),
-            2 => (grass, grass),
-            3 => (biome.foliage_tint, biome.foliage_tint),
-            4 => ([97, 153, 97], [97, 153, 97]),
-            5 => ([128, 167, 85], [128, 167, 85]),
-            6 => (biome.water_tint, biome.water_tint),
-            _ => (white, white),
+        let (tint, top_tint) = if self.tint_kind == 0 {
+            (white, white)
+        } else if matches!(self.tint_kind, 1 | 2 | 3 | 6 | 7 | 12) {
+            (color, color)
+        } else {
+            (self.fixed_tint, self.fixed_tint)
         };
         VoxelBlock {
             color: self.color,
@@ -1380,6 +1506,8 @@ impl SurfaceBlock {
             waterlogged: self.waterlogged,
             emission: self.emission,
             fluid_tile: self.fluid_tile,
+            layer: self.layer,
+            tint_kind: self.tint_kind,
         }
     }
 }
@@ -1409,11 +1537,17 @@ impl Java263Generator {
         let default_foliage = textures
             .map(|textures| textures.foliage_color(climate.temperature, climate.downfall))
             .unwrap_or([119, 171, 47]);
+        let default_dry_foliage = textures
+            .map(|textures| textures.dry_foliage_color(climate.temperature, climate.downfall))
+            .unwrap_or([92, 105, 66]);
         let grass_override = effects
             .and_then(|effects| effects.get("grass_color"))
             .and_then(parse_hex_color);
         let foliage_override = effects
             .and_then(|effects| effects.get("foliage_color"))
+            .and_then(parse_hex_color);
+        let dry_foliage_override = effects
+            .and_then(|effects| effects.get("dry_foliage_color"))
             .and_then(parse_hex_color);
         let water_override = effects
             .and_then(|effects| effects.get("water_color"))
@@ -1431,6 +1565,7 @@ impl Java263Generator {
             name,
             grass_tint,
             foliage_tint: foliage_override.unwrap_or(default_foliage),
+            dry_foliage_tint: dry_foliage_override.unwrap_or(default_dry_foliage),
             water_tint: water_override.unwrap_or([63, 118, 228]),
             swamp_grass: modifier == "swamp",
         }
@@ -1556,6 +1691,28 @@ impl Java263Generator {
         if let Some(note) = kind.non_structure_note() {
             bail!(note);
         }
+        if !center_x.is_finite()
+            || !center_z.is_finite()
+            || !radius.is_finite()
+            || !min_distance.is_finite()
+        {
+            bail!("structure search inputs must be finite numbers");
+        }
+        if limit == 0 || radius < 0.0 {
+            return Ok(Vec::new());
+        }
+        let center_cx_f = (center_x / 16.0).floor();
+        let center_cz_f = (center_z / 16.0).floor();
+        let radius_chunks_f = (radius / 16.0).ceil().max(0.0);
+        if !(-100_000_000.0..=100_000_000.0).contains(&center_cx_f)
+            || !(-100_000_000.0..=100_000_000.0).contains(&center_cz_f)
+            || radius_chunks_f > 2_000_000.0
+        {
+            bail!("structure search area is outside the supported range");
+        }
+        let center_cx = center_cx_f as i32;
+        let center_cz = center_cz_f as i32;
+        let radius_chunks = radius_chunks_f as i32;
         if kind.is_world_spawn() {
             let spawn = self.world_spawn()?;
             let x = i64::from(spawn.x);
@@ -1596,9 +1753,6 @@ impl Java263Generator {
                 kind.label()
             );
         }
-        let center_cx = (center_x / 16.0).floor() as i32;
-        let center_cz = (center_z / 16.0).floor() as i32;
-        let radius_chunks = (radius / 16.0).ceil().max(0.0) as i32;
         let mut candidates: HashSet<(i32, i32)> = HashSet::new();
         let mut grid_cells = 0usize;
         for (set_index, set) in registry.sets.iter().enumerate() {
@@ -1616,8 +1770,11 @@ impl Java263Generator {
                     let max_gx = (center_cx + radius_chunks).div_euclid(spacing);
                     let min_gz = (center_cz - radius_chunks).div_euclid(spacing);
                     let max_gz = (center_cz + radius_chunks).div_euclid(spacing);
-                    let cells = ((max_gx - min_gx + 1) as i64) * ((max_gz - min_gz + 1) as i64);
-                    grid_cells += cells.max(0) as usize;
+                    let cells = i64::from(max_gx - min_gx + 1)
+                        .checked_mul(i64::from(max_gz - min_gz + 1))
+                        .unwrap_or(i64::MAX);
+                    let cells = usize::try_from(cells).unwrap_or(usize::MAX);
+                    grid_cells = grid_cells.saturating_add(cells);
                     if grid_cells > 2_500_000 {
                         bail!("search area is too large; reduce the radius");
                     }
@@ -1839,6 +1996,67 @@ impl Java263Generator {
         Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn blended_surface_tint(
+        &self,
+        slots: &[Option<ProtoChunk>],
+        terrain_side: i32,
+        cx0: i32,
+        cz0: i32,
+        tile_chunks: i32,
+        world_x: i32,
+        world_y: i32,
+        world_z: i32,
+        kind: u8,
+        fixed_tint: [u8; 3],
+        biome_cache: &mut HashMap<u16, BiomeEntry>,
+    ) -> [u8; 3] {
+        let white = [255u8, 255, 255];
+        if kind == 0 {
+            return white;
+        }
+        if !matches!(kind, 1 | 2 | 3 | 6 | 7 | 12) {
+            return fixed_tint;
+        }
+        let sample_y = if kind == 12 { world_y - 1 } else { world_y };
+        let color_kind = if kind == 12 { 1 } else { kind };
+        let mut sum = [0u32; 3];
+        let mut total = 0u32;
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                let bx = world_x + dx;
+                let bz = world_z + dz;
+                let chunk_dx = bx.div_euclid(16) - cx0;
+                let chunk_dz = bz.div_euclid(16) - cz0;
+                if chunk_dx < -2
+                    || chunk_dx > tile_chunks + 1
+                    || chunk_dz < -2
+                    || chunk_dz > tile_chunks + 1
+                {
+                    continue;
+                }
+                let index = ((chunk_dz + 2) * terrain_side + (chunk_dx + 2)) as usize;
+                let Some(chunk) = slots.get(index).and_then(|slot| slot.as_ref()) else {
+                    continue;
+                };
+                let biome = self.biome_at_world(chunk, bx, sample_y, bz, biome_cache);
+                let color = block_tint_color(color_kind, fixed_tint, &biome, bx, bz);
+                sum[0] += color[0] as u32;
+                sum[1] += color[1] as u32;
+                sum[2] += color[2] as u32;
+                total += 1;
+            }
+        }
+        match (
+            sum[0].checked_div(total),
+            sum[1].checked_div(total),
+            sum[2].checked_div(total),
+        ) {
+            (Some(r), Some(g), Some(b)) => [r as u8, g as u8, b as u8],
+            _ => white,
+        }
+    }
+
     pub fn generate_surface_tile(
         &self,
         base_chunk_x: i64,
@@ -1931,7 +2149,7 @@ impl Java263Generator {
         for oz in 0..t {
             for ox in 0..t {
                 let slot_index = ((oz + 2) * terrain_side + (ox + 2)) as usize;
-                let chunk = slots[slot_index].as_mut().expect("center chunk missing");
+                let chunk = slots[slot_index].as_ref().expect("center chunk missing");
                 for z in 0..16 {
                     for x in 0..16 {
                         let world_x = (cx0 + ox) * 16 + x;
@@ -1941,10 +2159,10 @@ impl Java263Generator {
                         if dimension == Dimension::Nether {
                             start_y = start_y.min(100);
                         }
-                        let mut plant: Option<SurfaceBlock> = None;
+                        let mut plant: Option<(SurfaceBlock, i32)> = None;
                         let mut water: Option<(SurfaceBlock, i32)> = None;
                         let mut ground: Option<(SurfaceBlock, i32)> = None;
-                        let mut floor: Option<SurfaceBlock> = None;
+                        let mut floor: Option<(SurfaceBlock, i32)> = None;
                         for y in (self.min_y..=start_y).rev() {
                             let state = chunk.get_block(x, y, z);
                             let state_id = state.id();
@@ -1967,7 +2185,7 @@ impl Java263Generator {
                             }
                             if block.plant_tile != 0 {
                                 if plant.is_none() {
-                                    plant = Some(block);
+                                    plant = Some((block, y));
                                 }
                                 continue;
                             }
@@ -1978,26 +2196,45 @@ impl Java263Generator {
                                 continue;
                             }
                             if water.is_some() {
-                                floor = Some(block);
+                                floor = Some((block, y));
                             } else {
                                 ground = Some((block, y));
                             }
                             break;
                         }
-                        let selection_y = ground
-                            .map(|(_, y)| y)
-                            .or_else(|| water.map(|(_, y)| y))
-                            .unwrap_or(self.min_y);
-                        let biome = self.biome_at_world(
-                            chunk,
-                            world_x,
-                            selection_y,
-                            world_z,
-                            &mut biome_cache,
-                        );
                         let (ground_block, height) = match (ground, water) {
-                            (Some((block, y)), _) => (block.tinted(&biome, world_x, world_z), y),
-                            (None, Some((block, y))) => (block.tinted(&biome, world_x, world_z), y),
+                            (Some((block, y)), _) => {
+                                let color = self.blended_surface_tint(
+                                    &slots,
+                                    terrain_side,
+                                    cx0,
+                                    cz0,
+                                    t,
+                                    world_x,
+                                    y,
+                                    world_z,
+                                    block.tint_kind,
+                                    block.fixed_tint,
+                                    &mut biome_cache,
+                                );
+                                (block.tinted(color), y)
+                            }
+                            (None, Some((block, y))) => {
+                                let color = self.blended_surface_tint(
+                                    &slots,
+                                    terrain_side,
+                                    cx0,
+                                    cz0,
+                                    t,
+                                    world_x,
+                                    y,
+                                    world_z,
+                                    block.tint_kind,
+                                    block.fixed_tint,
+                                    &mut biome_cache,
+                                );
+                                (block.tinted(color), y)
+                            }
                             (None, None) => (
                                 VoxelBlock::untextured(
                                     [10, 14, 22],
@@ -2008,12 +2245,44 @@ impl Java263Generator {
                                 self.min_y,
                             ),
                         };
+                        let plant_block = plant.map(|(block, y)| {
+                            let color = self.blended_surface_tint(
+                                &slots,
+                                terrain_side,
+                                cx0,
+                                cz0,
+                                t,
+                                world_x,
+                                y,
+                                world_z,
+                                block.tint_kind,
+                                block.fixed_tint,
+                                &mut biome_cache,
+                            );
+                            block.tinted(color)
+                        });
+                        let floor_block = floor.map(|(block, y)| {
+                            let color = self.blended_surface_tint(
+                                &slots,
+                                terrain_side,
+                                cx0,
+                                cz0,
+                                t,
+                                world_x,
+                                y,
+                                world_z,
+                                block.tint_kind,
+                                block.fixed_tint,
+                                &mut biome_cache,
+                            );
+                            block.tinted(color)
+                        });
                         let column_index = ((oz as usize * 16 + z as usize) * side)
                             + (ox as usize * 16 + x as usize);
                         columns[column_index] = SurfaceColumn {
                             ground: ground_block,
-                            plant: plant.map(|block| block.tinted(&biome, world_x, world_z)),
-                            floor: floor.map(|block| block.tinted(&biome, world_x, world_z)),
+                            plant: plant_block,
+                            floor: floor_block,
                             height,
                         };
                     }
@@ -2375,6 +2644,7 @@ impl Java263Generator {
             });
         }
         let mut entities = Vec::new();
+        let mut biome_cache: HashMap<u16, BiomeEntry> = HashMap::new();
         for tag in &chunk.entities {
             let kind = tag
                 .get_str("id")
@@ -2384,7 +2654,8 @@ impl Java263Generator {
             if kind.is_empty() {
                 continue;
             }
-            let mut kind = kind.to_string();
+            let base_kind = kind.to_string();
+            let mut kind = base_kind.clone();
             if kind == "villager" {
                 let profession = tag
                     .get_compound("VillagerData")
@@ -2431,12 +2702,30 @@ impl Java263Generator {
                 .and_then(|list| list.get(0))
                 .and_then(Tag::as_f64)
                 .unwrap_or(0.0) as f32;
+            let mut biome = 255u8;
+            if base_kind == "villager" {
+                let entry = self.biome_at_world(
+                    chunk,
+                    px.floor() as i32,
+                    py.floor() as i32,
+                    pz.floor() as i32,
+                    &mut biome_cache,
+                );
+                biome = villager_biome_type(&entry.name);
+            }
+            let collar = if base_kind == "cat" || base_kind == "wolf" {
+                parse_collar(tag)
+            } else {
+                255
+            };
             entities.push(SimpleEntity {
                 kind,
                 x: (px - (chunk_x * 16) as f64) as f32,
                 y: py as f32,
                 z: (pz - (chunk_z * 16) as f64) as f32,
                 yaw,
+                biome,
+                collar,
             });
         }
         Ok(ChunkData {
@@ -2497,6 +2786,69 @@ fn place_bubble_columns(chunk: &mut ProtoChunk, registry: &chunker_data::blocks:
     }
 }
 
+fn villager_biome_type(name: &str) -> u8 {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    if name == "desert" {
+        0
+    } else if name == "jungle" || name == "sparse_jungle" || name == "bamboo_jungle" {
+        1
+    } else if name == "savanna" || name == "savanna_plateau" || name == "windswept_savanna" {
+        3
+    } else if name == "swamp" || name == "mangrove_swamp" {
+        5
+    } else if name == "taiga"
+        || name == "old_growth_pine_taiga"
+        || name == "old_growth_spruce_taiga"
+    {
+        6
+    } else if name.contains("snow") || name.contains("frozen") || name == "ice_spikes" {
+        4
+    } else if name == "plains" || name == "sunflower_plains" || name == "meadow" {
+        2
+    } else {
+        255
+    }
+}
+
+fn dye_color_index(name: &str) -> Option<u8> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    Some(match name {
+        "white" => 0,
+        "orange" => 1,
+        "magenta" => 2,
+        "light_blue" => 3,
+        "yellow" => 4,
+        "lime" => 5,
+        "pink" => 6,
+        "gray" => 7,
+        "light_gray" => 8,
+        "cyan" => 9,
+        "purple" => 10,
+        "blue" => 11,
+        "brown" => 12,
+        "green" => 13,
+        "red" => 14,
+        "black" => 15,
+        _ => return None,
+    })
+}
+
+fn parse_collar(tag: &chunker_nbt::Compound) -> u8 {
+    for key in ["CollarColor", "collar"] {
+        if let Some(value) = tag.get_i32(key)
+            && (0..16).contains(&value)
+        {
+            return value as u8;
+        }
+        if let Some(name) = tag.get_str(key)
+            && let Some(index) = dye_color_index(name)
+        {
+            return index;
+        }
+    }
+    255
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2519,12 +2871,13 @@ mod tests {
             name: "minecraft:plains".to_string(),
             grass_tint: [145, 189, 89],
             foliage_tint: [119, 171, 47],
+            dry_foliage_tint: [92, 105, 66],
             water_tint: [63, 118, 228],
             swamp_grass: false,
         };
         assert_eq!(
             block_tint_for("grass_block", &plains, 0, 0),
-            (white, [145, 189, 89])
+            ([145, 189, 89], [145, 189, 89])
         );
         assert_eq!(
             block_tint_for("short_grass", &plains, 0, 0),
@@ -2550,17 +2903,65 @@ mod tests {
             block_tint_for("water", &plains, 0, 0),
             ([63, 118, 228], [63, 118, 228])
         );
+        assert_eq!(
+            block_tint_for("water_cauldron", &plains, 0, 0),
+            ([63, 118, 228], [63, 118, 228])
+        );
+        assert_eq!(
+            block_tint_for("leaf_litter", &plains, 0, 0),
+            ([92, 105, 66], [92, 105, 66])
+        );
+        for path in ["bush", "pink_petals", "wildflowers"] {
+            assert_eq!(
+                block_tint_for(path, &plains, 0, 0),
+                ([145, 189, 89], [145, 189, 89])
+            );
+        }
+        for path in [
+            "pale_oak_leaves",
+            "azalea_leaves",
+            "flowering_azalea_leaves",
+        ] {
+            assert_eq!(block_tint_for(path, &plains, 0, 0), (white, white));
+        }
         let swamp = BiomeEntry {
             registry_id: 1,
             name: "minecraft:swamp".to_string(),
             grass_tint: [145, 189, 89],
             foliage_tint: [106, 112, 57],
+            dry_foliage_tint: [123, 83, 52],
             water_tint: [97, 123, 100],
             swamp_grass: true,
         };
-        let (_, top) = block_tint_for("grass_block", &swamp, 0, 0);
+        let (tint, top) = block_tint_for("grass_block", &swamp, 0, 0);
+        assert_eq!(tint, top);
         assert!(top == [76, 118, 60] || top == [106, 112, 57]);
         assert_eq!(swamp.grass_at(0, 0), top);
+        assert_eq!(block_tint_kind("grass_block"), 1);
+        assert_eq!(block_tint_kind("pink_petals"), 2);
+        assert_eq!(block_tint_kind("oak_leaves"), 3);
+        assert_eq!(block_tint_kind("spruce_leaves"), 4);
+        assert_eq!(block_tint_kind("birch_leaves"), 5);
+        assert_eq!(block_tint_kind("water_cauldron"), 6);
+        assert_eq!(block_tint_kind("leaf_litter"), 7);
+        assert_eq!(block_tint_kind("pale_oak_leaves"), 0);
+        assert_eq!(
+            block_tint_for("lily_pad", &plains, 0, 0),
+            ([113, 195, 92], [113, 195, 92])
+        );
+        assert_eq!(
+            block_tint_for("attached_melon_stem", &plains, 0, 0),
+            ([224, 199, 28], [224, 199, 28])
+        );
+        assert_eq!(tint_info("tall_grass", &[("half", "upper")]).0, 12);
+        assert_eq!(
+            tint_info("melon_stem", &[("age", "7")]),
+            (10, [224, 199, 28])
+        );
+        assert_eq!(
+            tint_info("redstone_wire", &[("power", "0")]),
+            (11, [76, 0, 0])
+        );
     }
 
     #[test]
@@ -2663,6 +3064,42 @@ mod tests {
     }
 
     #[test]
+    fn dasboot_desert_village_surface_matches_official_chunks() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let samples: &[(i64, i64, i32, i32, i32, &str)] = &[
+            (2, 10, 0, 65, 0, "sand"),
+            (2, 10, 2, 66, 0, "cut_sandstone"),
+            (2, 10, 10, 63, 4, "sandstone"),
+            (2, 10, 5, 64, 5, "smooth_sandstone"),
+            (2, 9, 0, 66, 0, "sand"),
+            (2, 9, 15, 67, 15, "sand"),
+            (1, 10, 0, 66, 0, "smooth_sandstone"),
+            (1, 10, 15, 63, 15, "smooth_sandstone"),
+            (3, 10, 0, 67, 0, "sand"),
+            (3, 10, 8, 66, 0, "sand"),
+            (3, 10, 15, 65, 15, "sand"),
+        ];
+        for &(cx, cz, x, y, z, name) in samples {
+            let chunk = generator.generate(cx, cz).unwrap();
+            let expected = format!("minecraft:{name}");
+            let found = chunk.block_at(x, y, z).map(|entry| entry.name.as_str());
+            assert_eq!(
+                found,
+                Some(expected.as_str()),
+                "chunk ({cx},{cz}) cell ({x},{y},{z})"
+            );
+        }
+    }
+
+    #[test]
     fn disk_chunk_cache_round_trips_and_validates() {
         let cache_dir =
             std::env::temp_dir().join(format!("mcseedr-chunk-cache-test-{}", std::process::id()));
@@ -2690,6 +3127,9 @@ mod tests {
                     waterlogged: false,
                     emission: 0,
                     fluid_tile: 0,
+                    layer: 0,
+                    tint_kind: 0,
+                    fixed_tint: [255, 255, 255],
                 },
                 BlockEntry {
                     state: 1,
@@ -2706,6 +3146,9 @@ mod tests {
                     waterlogged: false,
                     emission: 0,
                     fluid_tile: 0,
+                    layer: 0,
+                    tint_kind: 1,
+                    fixed_tint: [255, 255, 255],
                 },
             ],
             biome_quarts: vec![0],
@@ -2714,6 +3157,7 @@ mod tests {
                 name: "minecraft:plains".to_string(),
                 grass_tint: [145, 189, 89],
                 foliage_tint: [119, 171, 47],
+                dry_foliage_tint: [92, 105, 66],
                 water_tint: [63, 118, 228],
                 swamp_grass: false,
             }],
@@ -2726,6 +3170,8 @@ mod tests {
                 y: 2.0,
                 z: 3.0,
                 yaw: 90.0,
+                biome: 255,
+                collar: 255,
             }],
         };
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
@@ -3833,5 +4279,220 @@ mod tests {
                 .iter()
                 .any(|state| state.contains("attached=false"))
         );
+    }
+
+    fn collect_biome_json_names<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+    ) -> Vec<String> {
+        archive
+            .file_names()
+            .filter(|name| {
+                name.starts_with("data/minecraft/worldgen/biome/") && name.ends_with(".json")
+            })
+            .filter_map(|name| {
+                name.rsplit('/')
+                    .next()
+                    .and_then(|file| file.strip_suffix(".json"))
+                    .map(|stem| format!("minecraft:{stem}"))
+            })
+            .collect()
+    }
+
+    fn biome_json_names_in_jar(path: &std::path::Path) -> Vec<String> {
+        use std::io::Read as _;
+        let Ok(file) = std::fs::File::open(path) else {
+            return Vec::new();
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            return Vec::new();
+        };
+        let names = collect_biome_json_names(&mut archive);
+        if !names.is_empty() {
+            return names;
+        }
+        let inner = archive
+            .file_names()
+            .find(|name| name.starts_with("META-INF/versions/") && name.ends_with(".jar"))
+            .map(str::to_string);
+        let Some(inner) = inner else {
+            return Vec::new();
+        };
+        let mut bytes = Vec::new();
+        if archive
+            .by_name(&inner)
+            .ok()
+            .and_then(|mut entry| entry.read_to_end(&mut bytes).ok())
+            .is_none()
+        {
+            return Vec::new();
+        }
+        let Ok(mut inner_archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            return Vec::new();
+        };
+        collect_biome_json_names(&mut inner_archive)
+    }
+
+    fn generated_biome_json_names(version: McVersion) -> Vec<String> {
+        let Some(bytes) = chunker_data::vanilla::generated_worldgen_bytes(version) else {
+            return Vec::new();
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+            return Vec::new();
+        };
+        collect_biome_json_names(&mut archive)
+    }
+
+    fn cached_server_jar(
+        cache: &std::path::Path,
+        jars: &std::path::Path,
+        version_id: &str,
+    ) -> Option<(std::path::PathBuf, McVersion)> {
+        for id in mcseedr_core::jar_version_ids(version_id) {
+            let Some(version) = McVersion::parse(&id) else {
+                continue;
+            };
+            for path in [
+                cache.join(&id).join(format!("server-{id}.jar")),
+                jars.join(&id).join(format!("server-{id}.jar")),
+            ] {
+                if path.is_file() {
+                    return Some((path, version));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn every_cached_terrain_version_loads_its_jar_biome_set() {
+        let cache = default_cache_dir();
+        let jars = mcseedr_core::cache::default_jars_dir();
+        let mut checked = 0usize;
+        for entry in mcseedr_core::for_edition(mcseedr_core::Edition::Java)
+            .filter(|entry| entry.backend == "chunker-worldgen")
+        {
+            let Some((jar, version)) = cached_server_jar(&cache, &jars, entry.id) else {
+                continue;
+            };
+            let mut expected = biome_json_names_in_jar(&jar);
+            if expected.is_empty() {
+                expected = generated_biome_json_names(version);
+            }
+            if expected.is_empty() {
+                continue;
+            }
+            expected.sort();
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let mut actual: Vec<String> = (0..data.biomes.len())
+                .map(|index| {
+                    data.biomes
+                        .name(chunker_worldgen::biome::BiomeId(index as u16))
+                        .to_string()
+                })
+                .collect();
+            actual.sort();
+            assert_eq!(
+                actual,
+                expected,
+                "biome set mismatch for {} from {}",
+                entry.id,
+                jar.display()
+            );
+            checked += 1;
+        }
+        assert!(checked > 0, "no cached terrain server jars to audit");
+    }
+
+    fn audit_biome_entries_against_jar(version_id: &str) {
+        let cache = default_cache_dir();
+        let jars = mcseedr_core::cache::default_jars_dir();
+        let Some((server, version)) = cached_server_jar(&cache, &jars, version_id) else {
+            return;
+        };
+        let client = jars
+            .join(version.id())
+            .join(format!("client-{}.jar", version.id()));
+        if !client.is_file() {
+            return;
+        }
+        let Some(textures) = BlockTextures::load_from_client_jar(&client) else {
+            return;
+        };
+        let data = Java263Data::open_version(
+            &cache,
+            version,
+            Some(&server),
+            false,
+            Some(textures.clone()),
+        )
+        .unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let mut found_plains = false;
+        let mut found_swamp = false;
+        let mut found_badlands = false;
+        for index in 0..data.biomes.len() {
+            let id = chunker_worldgen::biome::BiomeId(index as u16);
+            let entry = generator.biome_entry(id);
+            let parsed = data.biomes.data(id);
+            assert_eq!(entry.name, data.biomes.name(id).to_string());
+            let effects = parsed.json.get("effects");
+            let override_color = |key: &str| {
+                effects
+                    .and_then(|effects| effects.get(key))
+                    .and_then(parse_hex_color)
+            };
+            let climate = &parsed.climate;
+            let default_grass = textures.grass_color(climate.temperature, climate.downfall);
+            let default_foliage = textures.foliage_color(climate.temperature, climate.downfall);
+            let default_dry = textures.dry_foliage_color(climate.temperature, climate.downfall);
+            let modifier = effects
+                .and_then(|effects| effects.get("grass_color_modifier"))
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            let mut expected_grass = override_color("grass_color").unwrap_or(default_grass);
+            if modifier == "dark_forest" {
+                expected_grass = dark_forest_grass(expected_grass);
+            }
+            assert_eq!(entry.grass_tint, expected_grass, "grass {}", entry.name);
+            assert_eq!(
+                entry.foliage_tint,
+                override_color("foliage_color").unwrap_or(default_foliage),
+                "foliage {}",
+                entry.name
+            );
+            assert_eq!(
+                entry.dry_foliage_tint,
+                override_color("dry_foliage_color").unwrap_or(default_dry),
+                "dry foliage {}",
+                entry.name
+            );
+            assert_eq!(
+                entry.water_tint,
+                override_color("water_color").unwrap_or([63, 118, 228]),
+                "water {}",
+                entry.name
+            );
+            assert_eq!(entry.swamp_grass, modifier == "swamp");
+            if entry.name == "minecraft:plains" {
+                found_plains = true;
+                assert_eq!(entry.grass_tint, [145, 189, 89]);
+            }
+            if entry.name == "minecraft:swamp" {
+                found_swamp = true;
+                assert_eq!(entry.foliage_tint, [106, 112, 57]);
+            }
+            if entry.name == "minecraft:badlands" {
+                found_badlands = true;
+                assert_eq!(entry.grass_tint, [144, 129, 77]);
+            }
+        }
+        assert!(found_plains && found_swamp && found_badlands);
+    }
+
+    #[test]
+    fn biome_entries_match_jar_effects_and_colormaps() {
+        audit_biome_entries_against_jar("26.3");
+        audit_biome_entries_against_jar("1.20.1");
     }
 }

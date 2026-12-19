@@ -30,8 +30,20 @@ foreach ($file in $files) {
 $dist = Join-Path $root 'dist'
 New-Item -ItemType Directory -Path $dist -Force | Out-Null
 $zip = Join-Path $dist "MCSEEDR-$version-windows-x64.zip"
+Get-ChildItem -Path $dist -Force | Where-Object { $_.FullName -ne $zip } | Remove-Item -Recurse -Force
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+$expectedNames = @('mcseedr-ui.exe', 'mcseedr.exe', 'README.txt', 'ASSETS.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md') | Sort-Object
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+try {
+    $actualNames = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+    if (Compare-Object $expectedNames $actualNames) { throw "archive contents mismatch: $($actualNames -join ', ')" }
+} finally {
+    $archive.Dispose()
+}
+$leftover = @(Get-ChildItem -Path $dist -Force | Where-Object { $_.Name -ne (Split-Path -Leaf $zip) })
+if ($leftover.Count -gt 0) { throw "dist contains extra files: $($leftover.Name -join ', ')" }
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
 $size = (Get-Item $zip).Length
 Write-Output "package: $zip"

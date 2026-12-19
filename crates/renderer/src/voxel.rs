@@ -117,6 +117,7 @@ pub struct GpuMeshOptions {
     pub mapping: Option<AtlasMapping>,
     pub lighting: LightingMode,
     pub entity_variant: u8,
+    pub model_version: Option<&'static str>,
 }
 
 struct Face {
@@ -198,16 +199,8 @@ struct Sampler<'a> {
     limit_y: Option<i32>,
 }
 
-impl Sampler<'_> {
-    fn block(&self, x: i32, y: i32, z: i32) -> Option<VoxelBlock> {
-        if y < self.min_y || y >= self.max_y_exclusive {
-            return None;
-        }
-        if let Some(limit) = self.limit_y
-            && y > limit
-        {
-            return None;
-        }
+impl<'a> Sampler<'a> {
+    fn source_local(&self, x: i32, z: i32) -> Option<(&'a dyn VoxelSource, i32, i32)> {
         let (dx, lx) = if (0..16).contains(&x) {
             (0, x)
         } else {
@@ -222,7 +215,50 @@ impl Sampler<'_> {
             return None;
         }
         let source = self.sources[((dz + 1) * 3 + (dx + 1)) as usize]?;
+        Some((source, lx, lz))
+    }
+
+    fn block(&self, x: i32, y: i32, z: i32) -> Option<VoxelBlock> {
+        if y < self.min_y || y >= self.max_y_exclusive {
+            return None;
+        }
+        if let Some(limit) = self.limit_y
+            && y > limit
+        {
+            return None;
+        }
+        let (source, lx, lz) = self.source_local(x, z)?;
         source.voxel(lx, y, lz)
+    }
+
+    fn biome_tint(&self, x: i32, y: i32, z: i32, kind: u8) -> Option<[u8; 3]> {
+        if y < self.min_y || y >= self.max_y_exclusive {
+            return None;
+        }
+        let (source, lx, lz) = self.source_local(x, z)?;
+        source.biome_tint(lx, y, lz, kind)
+    }
+
+    fn blended_biome_tint(&self, x: i32, y: i32, z: i32, kind: u8) -> Option<[u8; 3]> {
+        let mut sum = [0u32; 3];
+        let mut total = 0u32;
+        for dz in -2..=2i32 {
+            for dx in -2..=2i32 {
+                if let Some(color) = self.biome_tint(x + dx, y, z + dz, kind) {
+                    sum[0] += color[0] as u32;
+                    sum[1] += color[1] as u32;
+                    sum[2] += color[2] as u32;
+                    total += 1;
+                }
+            }
+        }
+        (total > 0).then(|| {
+            [
+                (sum[0] / total) as u8,
+                (sum[1] / total) as u8,
+                (sum[2] / total) as u8,
+            ]
+        })
     }
 
     fn occludes(&self, x: i32, y: i32, z: i32) -> bool {
@@ -590,6 +626,88 @@ fn entity_part_anim(part: &EntityPart) -> f32 {
     entity_part_anim_box(part.min, part.max)
 }
 
+const DYE_COLORS: [[u8; 3]; 16] = [
+    [249, 255, 254],
+    [249, 128, 29],
+    [199, 78, 189],
+    [58, 179, 218],
+    [254, 216, 61],
+    [112, 185, 25],
+    [243, 139, 170],
+    [71, 79, 82],
+    [157, 157, 151],
+    [22, 156, 156],
+    [137, 50, 184],
+    [60, 68, 170],
+    [131, 84, 50],
+    [94, 124, 22],
+    [176, 46, 38],
+    [29, 29, 33],
+];
+
+#[allow(clippy::too_many_arguments)]
+fn push_entity_parts(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    kind: &str,
+    slot: u32,
+    map: &AtlasMapping,
+    parts: &[entity_model::TexturedPart],
+    tint: [u8; 3],
+    cos: f32,
+    sin: f32,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    for part in parts {
+        let part_anim = entity_part_anim_for(kind, part);
+        for (face_index, face) in FACES.iter().enumerate() {
+            let mut corners = [[0.0f32; 3]; 4];
+            for index in 0..4 {
+                let corner = face.corners[index];
+                let lx = if corner[0] > 0.5 {
+                    part.max[0]
+                } else {
+                    part.min[0]
+                };
+                let ly = if corner[1] > 0.5 {
+                    part.max[1]
+                } else {
+                    part.min[1]
+                };
+                let lz = if corner[2] > 0.5 {
+                    part.max[2]
+                } else {
+                    part.min[2]
+                };
+                let local = rotate_part_point([lx, ly, lz], part.pivot, part.rot);
+                corners[index] = [
+                    entity.x + local[0] * cos - local[2] * sin,
+                    entity.y + local[1],
+                    entity.z + local[0] * sin + local[2] * cos,
+                ];
+                let y = corners[index][1];
+                if y < mesh.bounds_min[1] {
+                    mesh.bounds_min[1] = y;
+                }
+                if y > mesh.bounds_max[1] {
+                    mesh.bounds_max[1] = y;
+                }
+            }
+            let color = shaded(tint, face.shade, 255);
+            let uvs = entity_model::face_uvs(map, slot, part.uv[face_index], face_index);
+            let target = if part.translucent {
+                &mut mesh.translucent
+            } else {
+                &mut mesh.opaque
+            };
+            push_quad_lit(
+                target, corners, [color; 4], uvs, false, part_anim, light, glow,
+            );
+        }
+    }
+}
+
 fn entity_part_anim_for(kind: &str, part: &entity_model::TexturedPart) -> f32 {
     match kind {
         "slime" if part.translucent => 8.0,
@@ -843,6 +961,21 @@ fn push_plant(
     }
 }
 
+fn apply_blended_tint(sampler: &Sampler<'_>, x: i32, y: i32, z: i32, block: &mut VoxelBlock) {
+    let (kind, sample_y) = match block.tint_kind {
+        1 | 2 => (1, y),
+        12 => (1, y - 1),
+        3 => (2, y),
+        7 => (3, y),
+        6 => (4, y),
+        _ => return,
+    };
+    if let Some(tint) = sampler.blended_biome_tint(x, sample_y, z, kind) {
+        block.tint = tint;
+        block.top_tint = tint;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_model(
     mesh: &mut GpuChunkMesh,
@@ -852,12 +985,33 @@ fn push_model(
     block: &VoxelBlock,
     model: &BlockModel,
     mapping: Option<AtlasMapping>,
+    sampler: &Sampler<'_>,
+    center: &dyn VoxelSource,
     light: f32,
     glow: f32,
 ) {
     let fx = x as f32;
     let fy = y as f32;
     let fz = z as f32;
+    let mut model_min = [f32::INFINITY; 3];
+    let mut model_max = [f32::NEG_INFINITY; 3];
+    if model.quads.len() == 6 && block.model_id != 0 {
+        for quad in &model.quads {
+            for corner in &quad.corners {
+                for axis in 0..3 {
+                    model_min[axis] = model_min[axis].min(corner[axis]);
+                    model_max[axis] = model_max[axis].max(corner[axis]);
+                }
+            }
+        }
+    }
+    let full_box = model_min[0] <= 0.01
+        && model_min[1] <= 0.01
+        && model_min[2] <= 0.01
+        && model_max[0] >= 15.99
+        && model_max[1] >= 15.99
+        && model_max[2] >= 15.99;
+    let cube_model = model.quads.len() == 6 && block.model_id != 0 && full_box;
     for quad in &model.quads {
         let mut corners = [[0.0f32; 3]; 4];
         for index in 0..4 {
@@ -868,6 +1022,44 @@ fn push_model(
             }
             if corners[index][1] > mesh.bounds_max[1] {
                 mesh.bounds_max[1] = corners[index][1];
+            }
+        }
+        if cube_model {
+            let a = [
+                quad.corners[1][0] - quad.corners[0][0],
+                quad.corners[1][1] - quad.corners[0][1],
+                quad.corners[1][2] - quad.corners[0][2],
+            ];
+            let b = [
+                quad.corners[3][0] - quad.corners[0][0],
+                quad.corners[3][1] - quad.corners[0][1],
+                quad.corners[3][2] - quad.corners[0][2],
+            ];
+            let n = [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ];
+            let step = |value: f32| -> i32 {
+                if value > 0.5 {
+                    1
+                } else if value < -0.5 {
+                    -1
+                } else {
+                    0
+                }
+            };
+            let next = [x + step(n[0]), y + step(n[1]), z + step(n[2])];
+            if next != [x, y, z] {
+                if sampler.occludes(next[0], next[1], next[2]) {
+                    continue;
+                }
+                if let Some(neighbor) = center.voxel(next[0], next[1], next[2])
+                    && !neighbor.air
+                    && neighbor.model_id == block.model_id
+                {
+                    continue;
+                }
             }
         }
         let textured = mapping.is_some() && (quad.tile != 0 || quad.entity_slot >= 0);
@@ -927,7 +1119,11 @@ fn push_waterlogged(
         Some(mapping) if tile != 0 => mapping.tile_uv(tile),
         _ => WHITE_QUAD,
     };
-    let base = if textured { block.tint } else { [52, 104, 220] };
+    let base = if textured {
+        sampler.blended_biome_tint(x, y, z, 4).unwrap_or(block.tint)
+    } else {
+        [52, 104, 220]
+    };
     let color = shaded(base, 1.0, 176);
     let fx = x as f32;
     let fy = y as f32;
@@ -943,7 +1139,7 @@ fn push_waterlogged(
             let top = corner[1] > 0.5;
             corners[index] = [
                 fx + corner[0],
-                fy + if top { 0.875 } else { corner[1] },
+                fy + if top { 8.0 / 9.0 } else { corner[1] },
                 fz + corner[2],
             ];
         }
@@ -960,89 +1156,211 @@ fn push_waterlogged(
     }
 }
 
+type LayerFace = ([[f32; 3]; 4], [[f32; 2]; 4]);
+
+fn layer_quad(mesh: &mut GpuChunkMesh, corners: [[f32; 3]; 4], uvs: [[f32; 2]; 4], anim: f32) {
+    for corner in &corners {
+        if corner[1] < mesh.bounds_min[1] {
+            mesh.bounds_min[1] = corner[1];
+        }
+        if corner[1] > mesh.bounds_max[1] {
+            mesh.bounds_max[1] = corner[1];
+        }
+    }
+    let color = [255u8, 255, 255, 255];
+    push_quad_lit(
+        &mut mesh.translucent,
+        corners,
+        [color; 4],
+        uvs,
+        false,
+        anim,
+        [1.0; 4],
+        [0.0; 4],
+    );
+    push_quad_lit(
+        &mut mesh.translucent,
+        [corners[0], corners[3], corners[2], corners[1]],
+        [color; 4],
+        [uvs[0], uvs[3], uvs[2], uvs[1]],
+        false,
+        anim,
+        [1.0; 4],
+        [0.0; 4],
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
-fn push_cactus(
+fn layer_prism(
     mesh: &mut GpuChunkMesh,
-    x: i32,
-    y: i32,
-    z: i32,
-    block: &VoxelBlock,
-    center: &dyn VoxelSource,
-    sampler: &Sampler<'_>,
-    mapping: Option<AtlasMapping>,
-    max_y: Option<i32>,
-    light: f32,
-    glow: f32,
+    cx: f32,
+    cz: f32,
+    y0: f32,
+    y1: f32,
+    radius: f32,
+    v_repeat: f32,
+    anim: f32,
 ) {
-    const INSET: f32 = 1.0 / 16.0;
-    const CACTUS_AO: [f32; 4] = [0.78, 0.88, 0.95, 1.0];
-    let above_hidden = max_y.is_some_and(|limit| y + 1 > limit);
-    let above_cactus = !above_hidden
-        && center
-            .voxel(x, y + 1, z)
-            .is_some_and(|other| other.cactus && !other.air);
-    let below_cactus = center
-        .voxel(x, y - 1, z)
-        .is_some_and(|other| other.cactus && !other.air);
+    let x0 = cx - radius;
+    let x1 = cx + radius;
+    let z0 = cz - radius;
+    let z1 = cz + radius;
+    let sides: [LayerFace; 4] = [
+        (
+            [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, v_repeat], [0.0, v_repeat]],
+        ),
+        (
+            [[x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, v_repeat], [0.0, v_repeat]],
+        ),
+        (
+            [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, v_repeat], [0.0, v_repeat]],
+        ),
+        (
+            [[x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]],
+            [[0.0, 0.0], [1.0, 0.0], [1.0, v_repeat], [0.0, v_repeat]],
+        ),
+    ];
+    for (corners, uvs) in sides {
+        layer_quad(mesh, corners, uvs, anim);
+    }
+}
+
+fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
     let fx = x as f32;
     let fy = y as f32;
     let fz = z as f32;
-    let mut emit_face = |face_index: usize, shade: f32| {
-        let face = &FACES[face_index];
-        let (textured, uvs) = tile_uvs(block, face_index, mapping);
-        let base = if textured { block.tint } else { block.color };
-        let mut corners = [[0.0f32; 3]; 4];
-        let mut colors = [[0u8; 4]; 4];
-        let mut levels = [3u8; 4];
-        for index in 0..4 {
-            let corner = face.corners[index];
-            let mut position = [fx + corner[0], fy + corner[1], fz + corner[2]];
-            if face.normal[0] > 0 {
-                position[0] = fx + 1.0 - INSET;
-            } else if face.normal[0] < 0 {
-                position[0] = fx + INSET;
-            }
-            if face.normal[2] > 0 {
-                position[2] = fz + 1.0 - INSET;
-            } else if face.normal[2] < 0 {
-                position[2] = fz + INSET;
-            }
-            corners[index] = position;
-            let level = if face.normal[1] != 0 {
-                3
-            } else {
-                corner_ao(sampler, x, y, z, face, &corner)
-            };
-            levels[index] = level;
-            colors[index] = shaded(base, shade * CACTUS_AO[level as usize], 255);
-            if position[1] < mesh.bounds_min[1] {
-                mesh.bounds_min[1] = position[1];
-            }
-            if position[1] > mesh.bounds_max[1] {
-                mesh.bounds_max[1] = position[1];
+    match layer {
+        1 => {
+            let top = fy + 0.75;
+            layer_quad(
+                mesh,
+                [
+                    [fx, top, fz],
+                    [fx + 1.0, top, fz],
+                    [fx + 1.0, top, fz + 1.0],
+                    [fx, top, fz + 1.0],
+                ],
+                [
+                    [fx * 0.25, fz * 0.25],
+                    [fx * 0.25 + 0.25, fz * 0.25],
+                    [fx * 0.25 + 0.25, fz * 0.25 + 0.25],
+                    [fx * 0.25, fz * 0.25 + 0.25],
+                ],
+                30.0,
+            );
+        }
+        2 => {
+            layer_prism(
+                mesh,
+                fx + 0.5,
+                fz + 0.5,
+                fy + 1.0,
+                fy + 16.0,
+                0.35,
+                4.0,
+                31.0,
+            );
+        }
+        3 => {
+            layer_prism(mesh, fx + 0.5, fz + 0.5, fy + 1.0, 2048.0, 0.22, 16.0, 32.0);
+        }
+        4 => {
+            let lo = [fx + 0.2, fy + 0.2, fz + 0.2];
+            let hi = [fx + 0.8, fy + 0.8, fz + 0.8];
+            let faces: [LayerFace; 6] = [
+                (
+                    [
+                        [lo[0], hi[1], lo[2]],
+                        [hi[0], hi[1], lo[2]],
+                        [hi[0], hi[1], hi[2]],
+                        [lo[0], hi[1], hi[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+                (
+                    [
+                        [lo[0], lo[1], hi[2]],
+                        [hi[0], lo[1], hi[2]],
+                        [hi[0], lo[1], lo[2]],
+                        [lo[0], lo[1], lo[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+                (
+                    [
+                        [lo[0], lo[1], lo[2]],
+                        [hi[0], lo[1], lo[2]],
+                        [hi[0], hi[1], lo[2]],
+                        [lo[0], hi[1], lo[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+                (
+                    [
+                        [hi[0], lo[1], hi[2]],
+                        [lo[0], lo[1], hi[2]],
+                        [lo[0], hi[1], hi[2]],
+                        [hi[0], hi[1], hi[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+                (
+                    [
+                        [lo[0], lo[1], hi[2]],
+                        [lo[0], lo[1], lo[2]],
+                        [lo[0], hi[1], lo[2]],
+                        [lo[0], hi[1], hi[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+                (
+                    [
+                        [hi[0], lo[1], lo[2]],
+                        [hi[0], lo[1], hi[2]],
+                        [hi[0], hi[1], hi[2]],
+                        [hi[0], hi[1], lo[2]],
+                    ],
+                    [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                ),
+            ];
+            for (corners, uvs) in faces {
+                layer_quad(mesh, corners, uvs, 34.0);
             }
         }
-        let flip = (levels[0] as u16 + levels[2] as u16) < (levels[1] as u16 + levels[3] as u16);
-        push_quad(
-            &mut mesh.opaque,
-            corners,
-            colors,
-            uvs,
-            flip,
-            0.0,
-            light,
-            glow,
-        );
-    };
-    emit_face(0, 0.96);
-    emit_face(1, 0.86);
-    emit_face(4, 0.93);
-    emit_face(5, 0.80);
-    if !above_cactus {
-        emit_face(2, 1.0);
-    }
-    if !below_cactus {
-        emit_face(3, 0.66);
+        5 => {
+            let cx = fx + 0.5;
+            let cz = fz + 0.5;
+            let y0 = fy + 1.05;
+            let y1 = fy + 2.65;
+            let r = 0.32;
+            let uv = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+            layer_quad(
+                mesh,
+                [
+                    [cx - r, y0, cz],
+                    [cx + r, y0, cz],
+                    [cx + r, y1, cz],
+                    [cx - r, y1, cz],
+                ],
+                uv,
+                33.0,
+            );
+            layer_quad(
+                mesh,
+                [
+                    [cx, y0, cz - r],
+                    [cx, y0, cz + r],
+                    [cx, y1, cz + r],
+                    [cx, y1, cz - r],
+                ],
+                uv,
+                33.0,
+            );
+        }
+        _ => {}
     }
 }
 
@@ -1055,7 +1373,8 @@ pub fn mesh_gpu_chunk(
     };
     let (origin_x, origin_z) = center.chunk_origin();
     let min_y = center.min_y();
-    let max_y = min_y + center.height();
+    let height = center.height().max(0);
+    let max_y = min_y.saturating_add(height);
     let mapping = options.mapping;
     let sampler = Sampler {
         sources,
@@ -1086,7 +1405,7 @@ pub fn mesh_gpu_chunk(
         ((y - min_y) as usize) * 256 + (z as usize) * 16 + x as usize
     };
     let mut block_light = if light_volume.is_none() {
-        vec![0u8; center.height() as usize * 256]
+        vec![0u8; height as usize * 256]
     } else {
         Vec::new()
     };
@@ -1162,12 +1481,13 @@ pub fn mesh_gpu_chunk(
         }
         for z in 0..16 {
             for x in 0..16 {
-                let Some(block) = center.voxel(x, y, z) else {
+                let Some(mut block) = center.voxel(x, y, z) else {
                     continue;
                 };
                 if block.air {
                     continue;
                 }
+                apply_blended_tint(&sampler, x, y, z, &mut block);
                 let (sky, glow) = if let Some(volume) = &light_volume {
                     let (sky_level, block_level) = volume.levels(x, y, z);
                     (sky_level as f32 / 15.0, block_level as f32 / 15.0)
@@ -1182,22 +1502,6 @@ pub fn mesh_gpu_chunk(
                         .max(block.emission as f32 / 15.0);
                     (sky, glow)
                 };
-                if block.cactus {
-                    push_cactus(
-                        &mut mesh,
-                        x,
-                        y,
-                        z,
-                        &block,
-                        center,
-                        &sampler,
-                        mapping,
-                        options.max_y,
-                        sky,
-                        glow,
-                    );
-                    continue;
-                }
                 if block.fluid == VoxelFluid::None {
                     if block.plant_tile != 0 && !block.full_cube {
                         push_plant(&mut mesh, x, y, z, &block, mapping, sky, glow);
@@ -1207,7 +1511,9 @@ pub fn mesh_gpu_chunk(
                     if let Some(model) = center.model(block.model_id)
                         && !model.is_empty()
                     {
-                        push_model(&mut mesh, x, y, z, &block, model, mapping, sky, glow);
+                        push_model(
+                            &mut mesh, x, y, z, &block, model, mapping, &sampler, center, sky, glow,
+                        );
                         handled_model = true;
                     }
                     if !handled_model && block.full_cube {
@@ -1293,20 +1599,27 @@ pub fn mesh_gpu_chunk(
                         let mut corners = [[0.0f32; 3]; 4];
                         let mut lights = [sky; 4];
                         let mut glows = [glow; 4];
+                        if block.fluid == VoxelFluid::Water
+                            && let Some(volume) = &light_volume
+                        {
+                            let (light, glow_here) = volume.levels(x, y + 1, z);
+                            let own_glow = volume.levels(x, y, z).1 as f32 / 15.0;
+                            let shared_light = light as f32 / 15.0;
+                            let shared_glow = (glow_here as f32 / 15.0).max(own_glow);
+                            lights = [shared_light; 4];
+                            glows = [shared_glow; 4];
+                        }
                         for index in 0..4 {
                             let corner = face.corners[index];
                             let top = corner[1] > 0.5;
                             corners[index] = [
                                 x as f32 + corner[0],
-                                y as f32
-                                    + if block.fluid == VoxelFluid::Water && top {
-                                        0.875
-                                    } else {
-                                        corner[1]
-                                    },
+                                y as f32 + if top { 8.0 / 9.0 } else { corner[1] },
                                 z as f32 + corner[2],
                             ];
-                            if let Some(volume) = &light_volume {
+                            if block.fluid != VoxelFluid::Water
+                                && let Some(volume) = &light_volume
+                            {
                                 let (light, glow) = corner_light(volume, face, x, y, z, &corner);
                                 let own_glow = volume.levels(x, y, z).1 as f32 / 15.0;
                                 lights[index] = light;
@@ -1344,6 +1657,9 @@ pub fn mesh_gpu_chunk(
                         }
                     }
                 }
+                if block.layer != 0 {
+                    push_layer(&mut mesh, x, y, z, block.layer);
+                }
             }
         }
     }
@@ -1362,49 +1678,105 @@ pub fn mesh_gpu_chunk(
         let textured = entity_slot(&entity.kind)
             .zip(mapping)
             .filter(|(slot, map)| map.has_entity(*slot));
-        if let Some((slot, map)) = textured
-            && let Some(parts) =
-                entity_model::variant_model(slot, map.has_tall_entity(slot), options.entity_variant)
-        {
-            for part in parts {
-                let part_anim = entity_part_anim_for(&entity.kind, &part);
-                for (face_index, face) in FACES.iter().enumerate() {
-                    let mut corners = [[0.0f32; 3]; 4];
-                    for index in 0..4 {
-                        let corner = face.corners[index];
-                        let lx = if corner[0] > 0.5 {
-                            part.max[0]
-                        } else {
-                            part.min[0]
-                        };
-                        let ly = if corner[1] > 0.5 {
-                            part.max[1]
-                        } else {
-                            part.min[1]
-                        };
-                        let lz = if corner[2] > 0.5 {
-                            part.max[2]
-                        } else {
-                            part.min[2]
-                        };
-                        let local = rotate_part_point([lx, ly, lz], part.pivot, part.rot);
-                        corners[index] = [
-                            entity.x + local[0] * cos - local[2] * sin,
-                            entity.y + local[1],
-                            entity.z + local[0] * sin + local[2] * cos,
-                        ];
-                        track(corners[index][1], &mut mesh);
-                    }
-                    let color = shaded([255, 255, 255], face.shade, 255);
-                    let uvs = entity_model::face_uvs(&map, slot, part.uv[face_index], face_index);
-                    let target = if part.translucent {
-                        &mut mesh.translucent
+        if let Some((slot, map)) = textured {
+            let tall = map.has_tall_entity(slot);
+            let profession = (75..=88).contains(&slot);
+            let model_slot = if profession { 7 } else { slot };
+            if let Some(parts) = entity_model::variant_model(
+                model_slot,
+                tall,
+                options.entity_variant,
+                options.model_version,
+            ) {
+                if profession {
+                    let type_slot = if entity.biome <= 6 {
+                        119 + entity.biome as u32
                     } else {
-                        &mut mesh.opaque
+                        7
                     };
-                    push_quad_lit(
-                        target, corners, [color; 4], uvs, false, part_anim, [light; 4], [glow; 4],
+                    let base_slot = if map.has_entity(type_slot) {
+                        type_slot
+                    } else {
+                        7
+                    };
+                    push_entity_parts(
+                        &mut mesh,
+                        entity,
+                        "villager",
+                        base_slot,
+                        &map,
+                        &parts,
+                        [255, 255, 255],
+                        cos,
+                        sin,
+                        [light; 4],
+                        [glow; 4],
                     );
+                    push_entity_parts(
+                        &mut mesh,
+                        entity,
+                        "villager",
+                        slot,
+                        &map,
+                        &parts,
+                        [255, 255, 255],
+                        cos,
+                        sin,
+                        [light; 4],
+                        [glow; 4],
+                    );
+                } else {
+                    push_entity_parts(
+                        &mut mesh,
+                        entity,
+                        &entity.kind,
+                        slot,
+                        &map,
+                        &parts,
+                        [255, 255, 255],
+                        cos,
+                        sin,
+                        [light; 4],
+                        [glow; 4],
+                    );
+                    if slot == 2
+                        && map.has_entity(118)
+                        && let Some(wool) =
+                            entity_model::overlay_model("sheep_wool", options.model_version)
+                    {
+                        push_entity_parts(
+                            &mut mesh,
+                            entity,
+                            "sheep",
+                            118,
+                            &map,
+                            &wool,
+                            [255, 255, 255],
+                            cos,
+                            sin,
+                            [light; 4],
+                            [glow; 4],
+                        );
+                    }
+                    if (slot == 11 || slot == 12) && entity.collar < 16 {
+                        let collar_slot = if slot == 11 { 127 } else { 126 };
+                        if map.has_entity(collar_slot) {
+                            let tint = DYE_COLORS[entity.collar as usize];
+                            push_entity_parts(
+                                &mut mesh,
+                                entity,
+                                &entity.kind,
+                                collar_slot,
+                                &map,
+                                &parts,
+                                tint,
+                                cos,
+                                sin,
+                                [light; 4],
+                                [glow; 4],
+                            );
+                        }
+                    }
                 }
             }
         } else {
@@ -1474,10 +1846,10 @@ pub fn mesh_gpu_lod_with(
     };
     let (origin_x, origin_z) = center.chunk_origin();
     let min_y = center.min_y();
-    let height = center.height();
-    let max_exclusive = min_y + height;
+    let height = center.height().max(0);
+    let max_exclusive = min_y.saturating_add(height);
     let top_limit = match max_y {
-        Some(limit) => (limit + 1).clamp(min_y, max_exclusive),
+        Some(limit) => limit.saturating_add(1).clamp(min_y, max_exclusive),
         None => max_exclusive,
     };
     const CELLS: usize = 16;
@@ -1485,6 +1857,7 @@ pub fn mesh_gpu_lod_with(
     const TILE: f32 = 16.0;
     let mut heights = [[f32::NAN; CELLS]; CELLS];
     let mut blocks = [[VoxelBlock::air(); CELLS]; CELLS];
+    let mut block_ys = [[min_y; CELLS]; CELLS];
     for (iz, height_row) in heights.iter_mut().enumerate() {
         for (ix, height_cell) in height_row.iter_mut().enumerate() {
             let sx = ix as i32;
@@ -1504,8 +1877,24 @@ pub fn mesh_gpu_lod_with(
                             1.0
                         };
                     blocks[iz][ix] = block;
+                    block_ys[iz][ix] = y;
                     break;
                 }
+            }
+        }
+    }
+    let sampler = Sampler {
+        sources,
+        min_y,
+        max_y_exclusive: max_exclusive,
+        limit_y: None,
+    };
+    for iz in 0..CELLS {
+        for ix in 0..CELLS {
+            let mut block = blocks[iz][ix];
+            if !block.air {
+                apply_blended_tint(&sampler, ix as i32, block_ys[iz][ix], iz as i32, &mut block);
+                blocks[iz][ix] = block;
             }
         }
     }
@@ -1736,6 +2125,7 @@ pub fn mesh_gpu_lod_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcseedr_core::ModelQuad;
 
     struct Single {
         origin: (i64, i64),
@@ -1787,6 +2177,8 @@ mod tests {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         }
     }
 
@@ -1886,6 +2278,7 @@ mod tests {
                 mapping: None,
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
+                model_version: None,
             },
         );
         assert!(cut.opaque.triangle_count() > 0);
@@ -1914,6 +2307,132 @@ mod tests {
         assert!(!mesh.opaque.is_empty());
         assert_eq!(mesh.translucent.triangle_count(), 10);
         assert!(mesh.translucent.vertices.iter().all(|v| v.color[3] == 176));
+    }
+
+    #[test]
+    fn water_surface_matches_across_chunk_borders() {
+        let west = Single {
+            origin: (0, 0),
+            blocks: (0..16)
+                .flat_map(|z| [(15, 2, z, water()), (14, 2, z, water())])
+                .collect(),
+        };
+        let east = Single {
+            origin: (16, 0),
+            blocks: (0..16)
+                .flat_map(|z| [(0, 2, z, water()), (1, 2, z, water())])
+                .collect(),
+        };
+        let west_sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&west),
+            Some(&east),
+            None,
+            None,
+            None,
+        ];
+        let east_sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            Some(&west),
+            Some(&east),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let west_mesh = mesh_gpu_chunk(&west_sources, &GpuMeshOptions::default());
+        let east_mesh = mesh_gpu_chunk(&east_sources, &GpuMeshOptions::default());
+        let top = 2.0 + 8.0 / 9.0;
+        let mut matched = 0usize;
+        for west_vertex in &west_mesh.translucent.vertices {
+            if (west_vertex.position[1] - top).abs() > 1e-4 || west_vertex.color[0] != 52 {
+                continue;
+            }
+            let world_x = west_vertex.position[0] + west_mesh.origin[0] as f32;
+            let world_z = west_vertex.position[2] + west_mesh.origin[2] as f32;
+            if (world_x - 16.0).abs() > 1e-4 {
+                continue;
+            }
+            let east_vertex = east_mesh.translucent.vertices.iter().find(|vertex| {
+                (vertex.position[1] - top).abs() < 1e-4
+                    && vertex.color[0] == 52
+                    && (vertex.position[0] + east_mesh.origin[0] as f32 - world_x).abs() < 1e-4
+                    && (vertex.position[2] + east_mesh.origin[2] as f32 - world_z).abs() < 1e-4
+            });
+            let east_vertex = east_vertex.expect("border water vertex");
+            assert_eq!(west_vertex.color, east_vertex.color);
+            assert_eq!(west_vertex.uv, east_vertex.uv);
+            assert!((west_vertex.light - east_vertex.light).abs() < 1e-4);
+            assert!((west_vertex.glow - east_vertex.glow).abs() < 1e-4);
+            matched += 1;
+        }
+        assert!(matched >= 4);
+        for mesh in [&west_mesh, &east_mesh] {
+            for vertex in &mesh.translucent.vertices {
+                assert!((vertex.light - 1.0).abs() < 1e-4);
+                assert!(vertex.glow.abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn portal_room_lava_surface_is_flat_and_below_floor() {
+        let mut blocks = Vec::new();
+        let lava = VoxelBlock::untextured([255, 120, 40], false, false, VoxelFluid::Lava);
+        for x in 4..7 {
+            for z in 4..7 {
+                blocks.push((x, 1, z, lava));
+            }
+        }
+        let center = Single {
+            origin: (0, 0),
+            blocks,
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&center),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
+        assert!(mesh.translucent.is_empty());
+        let expected_top = 1.0 + 8.0 / 9.0;
+        let mut top_vertices = 0usize;
+        for vertex in &mesh.opaque.vertices {
+            let y = vertex.position[1];
+            assert!((y - 1.0).abs() < 1e-4 || (y - expected_top).abs() < 1e-4);
+            if (y - expected_top).abs() < 1e-4 {
+                top_vertices += 1;
+                assert!(vertex.position[0] >= 4.0 && vertex.position[0] <= 7.0);
+                assert!(vertex.position[2] >= 4.0 && vertex.position[2] <= 7.0);
+                assert!(vertex.uv[0].is_finite() && vertex.uv[1].is_finite());
+            }
+        }
+        assert!(top_vertices > 0);
+        assert!(mesh.bounds_max[1] <= expected_top + 1e-4);
+        let top_face_vertices: Vec<_> = mesh
+            .opaque
+            .vertices
+            .iter()
+            .filter(|vertex| {
+                (vertex.position[1] - expected_top).abs() < 1e-4
+                    && vertex.position[0] > 4.0
+                    && vertex.position[0] < 7.0
+                    && vertex.position[2] > 4.0
+                    && vertex.position[2] < 7.0
+            })
+            .collect();
+        assert!(!top_face_vertices.is_empty());
     }
 
     #[test]
@@ -1951,18 +2470,167 @@ mod tests {
             tint: [255, 255, 255],
             top_tint: [255, 255, 255],
             cactus: true,
-            model_id: 0,
+            model_id: 1,
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
+        }
+    }
+
+    struct TintSource {
+        origin: (i64, i64),
+        color: [u8; 3],
+    }
+
+    impl VoxelSource for TintSource {
+        fn chunk_origin(&self) -> (i64, i64) {
+            self.origin
+        }
+
+        fn min_y(&self) -> i32 {
+            0
+        }
+
+        fn height(&self) -> i32 {
+            64
+        }
+
+        fn voxel(&self, local_x: i32, y: i32, local_z: i32) -> Option<VoxelBlock> {
+            let _ = (local_x, y, local_z);
+            None
+        }
+
+        fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
+            let _ = (local_x, y, local_z);
+            (kind == 1).then_some(self.color)
         }
     }
 
     #[test]
-    fn cactus_column_emits_inset_sides_and_joined_tops() {
-        let center = Single {
+    fn biome_grass_tint_blends_five_by_five_around_border() {
+        let west = TintSource {
+            origin: (-16, 0),
+            color: [10, 20, 30],
+        };
+        let center = TintSource {
             origin: (0, 0),
-            blocks: vec![(5, 1, 5, cactus()), (5, 2, 5, cactus())],
+            color: [200, 100, 50],
+        };
+        let east = TintSource {
+            origin: (16, 0),
+            color: [50, 200, 100],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            Some(&west),
+            Some(&center),
+            Some(&east),
+            None,
+            None,
+            None,
+        ];
+        let sampler = Sampler {
+            sources: &sources,
+            min_y: 0,
+            max_y_exclusive: 64,
+            limit_y: None,
+        };
+        assert_eq!(sampler.blended_biome_tint(8, 2, 8, 1), Some([200, 100, 50]));
+        assert_eq!(
+            sampler.blended_biome_tint(15, 2, 8, 1),
+            Some([140, 140, 70])
+        );
+        assert_eq!(sampler.blended_biome_tint(0, 2, 8, 1), Some([124, 68, 42]));
+        assert_eq!(sampler.blended_biome_tint(8, 2, 8, 2), None);
+    }
+
+    struct ModelSource {
+        block: VoxelBlock,
+        model: BlockModel,
+    }
+
+    impl VoxelSource for ModelSource {
+        fn chunk_origin(&self) -> (i64, i64) {
+            (0, 0)
+        }
+
+        fn min_y(&self) -> i32 {
+            0
+        }
+
+        fn height(&self) -> i32 {
+            8
+        }
+
+        fn voxel(&self, x: i32, y: i32, z: i32) -> Option<VoxelBlock> {
+            if x == 5 && y == 1 && z == 5 {
+                Some(self.block)
+            } else {
+                None
+            }
+        }
+
+        fn model(&self, id: u16) -> Option<&BlockModel> {
+            if id == 1 { Some(&self.model) } else { None }
+        }
+    }
+
+    fn quad(corners: [[f32; 3]; 4], tile: u16) -> ModelQuad {
+        ModelQuad {
+            corners,
+            tile,
+            uv: [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            shade: 1.0,
+            anim: 0,
+            tint_index: -1,
+            translucent: false,
+            entity_slot: -1,
+        }
+    }
+
+    #[test]
+    fn cactus_model_keeps_all_six_faces_without_cube_culling() {
+        let [lo, hi] = [1.0, 15.0];
+        let model = BlockModel {
+            quads: vec![
+                quad(
+                    [[lo, 0.0, lo], [lo, 0.0, hi], [hi, 0.0, hi], [hi, 0.0, lo]],
+                    3,
+                ),
+                quad(
+                    [
+                        [lo, 16.0, lo],
+                        [hi, 16.0, lo],
+                        [hi, 16.0, hi],
+                        [lo, 16.0, hi],
+                    ],
+                    1,
+                ),
+                quad(
+                    [[lo, 0.0, lo], [hi, 0.0, lo], [hi, 16.0, lo], [lo, 16.0, lo]],
+                    2,
+                ),
+                quad(
+                    [[hi, 0.0, hi], [lo, 0.0, hi], [lo, 16.0, hi], [hi, 16.0, hi]],
+                    2,
+                ),
+                quad(
+                    [[hi, 0.0, lo], [hi, 0.0, hi], [hi, 16.0, hi], [hi, 16.0, lo]],
+                    2,
+                ),
+                quad(
+                    [[lo, 0.0, hi], [lo, 0.0, lo], [lo, 16.0, lo], [lo, 16.0, hi]],
+                    2,
+                ),
+            ],
+        };
+        let center = ModelSource {
+            block: cactus(),
+            model,
         };
         let sources: [Option<&dyn VoxelSource>; 9] = [
             None,
@@ -1976,41 +2644,13 @@ mod tests {
             None,
         ];
         let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
-        assert_eq!(mesh.opaque.triangle_count(), 20);
+        assert_eq!(mesh.opaque.triangle_count(), 12);
         assert!(mesh.translucent.is_empty());
-        let inset = 1.0 / 16.0;
-        let at_y = |target: f32| {
-            mesh.opaque
-                .vertices
-                .iter()
-                .filter(|vertex| (vertex.position[1] - target).abs() < 1e-4)
-                .count()
-        };
-        assert_eq!(at_y(1.0), 12);
-        assert_eq!(at_y(2.0), 16);
-        assert_eq!(at_y(3.0), 12);
         assert!(mesh.opaque.vertices.iter().all(|vertex| {
             let x = vertex.position[0];
             let z = vertex.position[2];
-            (5.0..=6.0).contains(&x)
-                && (5.0..=6.0).contains(&z)
-                && (x <= 5.0 + inset + 1e-4
-                    || x >= 6.0 - inset - 1e-4
-                    || z <= 5.0 + inset + 1e-4
-                    || z >= 6.0 - inset - 1e-4)
+            (5.0 + lo..=5.0 + hi).contains(&x) && (5.0 + lo..=5.0 + hi).contains(&z)
         }));
-        assert!(
-            mesh.opaque
-                .vertices
-                .iter()
-                .any(|vertex| { (vertex.position[0] - (5.0 + inset)).abs() < 1e-4 })
-        );
-        assert!(
-            mesh.opaque
-                .vertices
-                .iter()
-                .any(|vertex| { (vertex.position[0] - (6.0 - inset)).abs() < 1e-4 })
-        );
         assert!(mesh.opaque.vertices.iter().all(|vertex| {
             vertex.color[1] > vertex.color[0] && vertex.color[1] > vertex.color[2]
         }));
@@ -2038,6 +2678,9 @@ mod tests {
         let mapping = AtlasMapping {
             width: 1024,
             height: 1024,
+            tile_size: 16,
+            cell_size: 24,
+            pad: 4,
             white_uv: [12.0 / 1024.0, 12.0 / 1024.0],
             entity_mask: 0,
             entity_tall_mask: 0,
@@ -2050,6 +2693,7 @@ mod tests {
                 mapping: Some(mapping),
                 lighting: LightingMode::Full15,
                 entity_variant: 0,
+                model_version: None,
             },
         );
         let expected = mapping.tile_uv(3);
@@ -2205,6 +2849,8 @@ mod tests {
                     y: 1.0,
                     z: 8.5,
                     yaw: 45.0,
+                    biome: 255,
+                    collar: 255,
                 },
                 mcseedr_core::SimpleEntity {
                     kind: "painting".to_string(),
@@ -2212,6 +2858,8 @@ mod tests {
                     y: 1.0,
                     z: 4.0,
                     yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
                 },
             ],
         };
@@ -2271,6 +2919,15 @@ mod tests {
                 assert!(part.min[2] <= part.max[2]);
             }
         }
+        let mut parsed_kinds = 0usize;
+        for (version, count) in crate::extracted_versions::model_counts() {
+            assert!(count >= 17, "{version} models {count}");
+            if let Some(parts) = crate::extracted_versions::version_model(version, "cow") {
+                assert!(!parts.is_empty(), "{version} cow");
+                parsed_kinds += 1;
+            }
+        }
+        assert!(parsed_kinds > 0);
         let villager = crate::extracted_models::parts("villager").unwrap();
         assert!(villager.iter().any(|part| part.rot != [0.0; 3]));
         let rotated = rotate_part_point([1.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 1.5707964]);
@@ -2281,7 +2938,7 @@ mod tests {
     fn textured_entities_use_entity_atlas_slots() {
         for slot in 0..mcseedr_core::ENTITY_KINDS.len() as u32 {
             for tall in [false, true] {
-                let parts = crate::entity_model::model(slot, tall).expect("entity model");
+                let parts = crate::entity_model::model(slot, tall, None).expect("entity model");
                 assert!(!parts.is_empty());
                 for part in parts {
                     for rect in part.uv {
@@ -2325,6 +2982,8 @@ mod tests {
                 y: 1.0,
                 z: 8.5,
                 yaw: 30.0,
+                biome: 255,
+                collar: 255,
             }],
         };
         let sources: [Option<&dyn VoxelSource>; 9] = [
@@ -2341,6 +3000,9 @@ mod tests {
         let mapping = AtlasMapping {
             width: 2048,
             height: 2048,
+            tile_size: 16,
+            cell_size: 24,
+            pad: 4,
             white_uv: [0.01, 0.01],
             entity_mask: 1,
             entity_tall_mask: 0,
@@ -2353,6 +3015,7 @@ mod tests {
                 mapping: Some(mapping),
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
+                model_version: None,
             },
         );
         let entity_verts: Vec<_> = mesh

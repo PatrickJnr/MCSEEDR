@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 3;
+pub const CHUNK_CACHE_REVISION: u32 = 8;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const FORMAT: u32 = 3;
+const FORMAT: u32 = 5;
 const MAX_STRING: usize = 1 << 20;
 const MAX_BLOCKS: usize = 4_000_000;
 const MAX_PALETTE: usize = 65_536;
@@ -104,11 +104,17 @@ impl ChunkDiskCache {
     }
 
     pub fn load(&self, key: &str) -> Option<ChunkData> {
+        if !valid_cache_key(key) {
+            return None;
+        }
         let bytes = fs::read(self.path_for(key)).ok()?;
         decode_chunk_file(&bytes)
     }
 
     pub fn store(&self, key: &str, chunk: &ChunkData) {
+        if !valid_cache_key(key) {
+            return;
+        }
         let bytes = encode_chunk_file(chunk);
         let path = self.path_for(key);
         let Some(parent) = path.parent() else {
@@ -140,12 +146,15 @@ impl ChunkDiskCache {
     }
 
     pub fn load_structures(&self, key: &str) -> Option<Vec<StructureLocation>> {
+        if !valid_cache_key(key) {
+            return None;
+        }
         let bytes = fs::read(self.structure_path(key)).ok()?;
         let mut reader = Reader::new(&bytes);
         if reader.take(4)? != MAGIC {
             return None;
         }
-        if reader.u32()? != FORMAT {
+        if reader.u32()? != FORMAT || reader.u32()? != CHUNK_CACHE_REVISION {
             return None;
         }
         let len = reader.u64()? as usize;
@@ -162,7 +171,7 @@ impl ChunkDiskCache {
         }
         let mut input = Reader::new(payload);
         let count = input.len(MAX_ENTRIES)?;
-        let mut locations = Vec::with_capacity(count);
+        let mut locations = Vec::with_capacity(count.min(input.remaining() / 16));
         for _ in 0..count {
             let kind = StructureKind::parse(&input.string()?)?;
             let id = input.string()?;
@@ -189,6 +198,9 @@ impl ChunkDiskCache {
     }
 
     pub fn store_structures(&self, key: &str, locations: &[StructureLocation]) {
+        if !valid_cache_key(key) {
+            return;
+        }
         let mut payload = Writer::new();
         payload.u32(locations.len().min(u32::MAX as usize) as u32);
         for location in locations.iter().take(u32::MAX as usize) {
@@ -200,9 +212,10 @@ impl ChunkDiskCache {
             payload.u64(location.distance.to_bits());
         }
         let checksum = fnv_bytes(0xcbf29ce484222325u64, &payload.bytes);
-        let mut bytes = Vec::with_capacity(payload.bytes.len() + 24);
+        let mut bytes = Vec::with_capacity(payload.bytes.len() + 28);
         bytes.extend_from_slice(MAGIC);
         bytes.extend_from_slice(&FORMAT.to_le_bytes());
+        bytes.extend_from_slice(&CHUNK_CACHE_REVISION.to_le_bytes());
         bytes.extend_from_slice(&(payload.bytes.len() as u64).to_le_bytes());
         bytes.extend_from_slice(&checksum.to_le_bytes());
         bytes.extend_from_slice(&payload.bytes);
@@ -268,7 +281,46 @@ impl ChunkDiskCache {
         self.max_bytes
     }
 
+    pub fn prune_stale(&self) -> ChunkCacheStats {
+        let mut removed = ChunkCacheStats::default();
+        let Ok(shards) = fs::read_dir(&self.root) else {
+            return removed;
+        };
+        for shard in shards.flatten() {
+            let Ok(files) = fs::read_dir(shard.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                let extension = path.extension().and_then(|value| value.to_str());
+                let stale = match extension {
+                    Some("tmp") => true,
+                    Some("mcc") | Some("msc") => {
+                        let Ok(bytes) = fs::read(&path) else {
+                            continue;
+                        };
+                        let mut reader = Reader::new(&bytes);
+                        reader.take(4) != Some(MAGIC.as_slice())
+                            || reader.u32() != Some(FORMAT)
+                            || reader.u32() != Some(CHUNK_CACHE_REVISION)
+                    }
+                    _ => false,
+                };
+                if !stale {
+                    continue;
+                }
+                let size = file.metadata().map(|value| value.len()).unwrap_or(0);
+                if fs::remove_file(&path).is_ok() {
+                    removed.files += 1;
+                    removed.bytes = removed.bytes.saturating_add(size);
+                }
+            }
+        }
+        removed
+    }
+
     pub fn trim(&self) -> ChunkCacheStats {
+        let _ = self.prune_stale();
         let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
         let mut total = 0u64;
         let Ok(shards) = fs::read_dir(&self.root) else {
@@ -344,6 +396,10 @@ pub fn structure_cache_key(request: &StructureCacheRequest) -> String {
     format!("{hash:016x}")
 }
 
+fn valid_cache_key(key: &str) -> bool {
+    key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 struct Writer {
     bytes: Vec<u8>,
 }
@@ -415,6 +471,10 @@ struct Reader<'a> {
 impl<'a> Reader<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         Self { bytes, offset: 0 }
+    }
+
+    fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.offset)
     }
 
     fn take(&mut self, len: usize) -> Option<&'a [u8]> {
@@ -526,6 +586,9 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.bool(block.waterlogged);
         writer.u8(block.emission);
         writer.u16(block.fluid_tile);
+        writer.u8(block.layer);
+        writer.u8(block.tint_kind);
+        writer.rgb(block.fixed_tint);
     }
     writer.u32(chunk.biome_quarts.len() as u32);
     for value in &chunk.biome_quarts {
@@ -537,6 +600,7 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.string(&biome.name);
         writer.rgb(biome.grass_tint);
         writer.rgb(biome.foliage_tint);
+        writer.rgb(biome.dry_foliage_tint);
         writer.rgb(biome.water_tint);
         writer.bool(biome.swamp_grass);
     }
@@ -579,6 +643,8 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.f32(entity.y);
         writer.f32(entity.z);
         writer.f32(entity.yaw);
+        writer.u8(entity.biome);
+        writer.u8(entity.collar);
     }
     writer.bytes
 }
@@ -599,7 +665,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         return None;
     }
     let blocks_len = reader.len(MAX_BLOCKS)?;
-    let mut blocks = Vec::with_capacity(blocks_len);
+    let mut blocks = Vec::with_capacity(blocks_len.min(reader.remaining() / 2));
     for _ in 0..blocks_len {
         blocks.push(reader.u16()?);
     }
@@ -607,7 +673,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
     if palette_len == 0 && blocks_len > 0 {
         return None;
     }
-    let mut block_palette = Vec::with_capacity(palette_len);
+    let mut block_palette = Vec::with_capacity(palette_len.min(reader.remaining() / 8));
     for _ in 0..palette_len {
         let state = reader.u16()?;
         let name = reader.string()?;
@@ -626,6 +692,9 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let waterlogged = reader.bool()?;
         let emission = reader.u8()?;
         let fluid_tile = reader.u16()?;
+        let layer = reader.u8()?;
+        let tint_kind = reader.u8()?;
+        let fixed_tint = reader.rgb()?;
         block_palette.push(BlockEntry {
             state,
             name,
@@ -641,6 +710,9 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             waterlogged,
             emission,
             fluid_tile,
+            layer,
+            tint_kind,
+            fixed_tint,
         });
     }
     if blocks
@@ -650,7 +722,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         return None;
     }
     let quarts_len = reader.len(MAX_BLOCKS)?;
-    let mut biome_quarts = Vec::with_capacity(quarts_len);
+    let mut biome_quarts = Vec::with_capacity(quarts_len.min(reader.remaining() / 2));
     for _ in 0..quarts_len {
         biome_quarts.push(reader.u16()?);
     }
@@ -658,12 +730,13 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
     if biomes_len == 0 && quarts_len > 0 {
         return None;
     }
-    let mut biome_palette = Vec::with_capacity(biomes_len);
+    let mut biome_palette = Vec::with_capacity(biomes_len.min(reader.remaining() / 16));
     for _ in 0..biomes_len {
         let registry_id = reader.i32()?;
         let name = reader.string()?;
         let grass_tint = reader.rgb()?;
         let foliage_tint = reader.rgb()?;
+        let dry_foliage_tint = reader.rgb()?;
         let water_tint = reader.rgb()?;
         let swamp_grass = reader.bool()?;
         biome_palette.push(BiomeEntry {
@@ -671,6 +744,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             name,
             grass_tint,
             foliage_tint,
+            dry_foliage_tint,
             water_tint,
             swamp_grass,
         });
@@ -682,15 +756,15 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         return None;
     }
     let heights_len = reader.len(4096)?;
-    let mut surface_heights = Vec::with_capacity(heights_len);
+    let mut surface_heights = Vec::with_capacity(heights_len.min(reader.remaining() / 4));
     for _ in 0..heights_len {
         surface_heights.push(reader.i32()?);
     }
     let models_len = reader.len(MAX_MODELS)?;
-    let mut models = Vec::with_capacity(models_len);
+    let mut models = Vec::with_capacity(models_len.min(reader.remaining() / 4));
     for _ in 0..models_len {
         let quad_count = reader.len(MAX_QUADS)?;
-        let mut quads = Vec::with_capacity(quad_count);
+        let mut quads = Vec::with_capacity(quad_count.min(reader.remaining() / 64));
         for _ in 0..quad_count {
             let mut corners = [[0.0f32; 3]; 4];
             for corner in &mut corners {
@@ -732,7 +806,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         models.push(Arc::new(BlockModel { quads }));
     }
     let block_entities_len = reader.len(MAX_ENTRIES)?;
-    let mut block_entities = Vec::with_capacity(block_entities_len);
+    let mut block_entities = Vec::with_capacity(block_entities_len.min(reader.remaining() / 12));
     for _ in 0..block_entities_len {
         let bx = reader.i32()?;
         let by = reader.i32()?;
@@ -746,13 +820,15 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         });
     }
     let entities_len = reader.len(MAX_ENTRIES)?;
-    let mut entities = Vec::with_capacity(entities_len);
+    let mut entities = Vec::with_capacity(entities_len.min(reader.remaining() / 20));
     for _ in 0..entities_len {
         let kind = reader.string()?;
         let ex = reader.f32()?;
         let ey = reader.f32()?;
         let ez = reader.f32()?;
         let yaw = reader.f32()?;
+        let biome = reader.u8()?;
+        let collar = reader.u8()?;
         if !ex.is_finite() || !ey.is_finite() || !ez.is_finite() || !yaw.is_finite() {
             return None;
         }
@@ -762,6 +838,8 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             y: ey,
             z: ez,
             yaw,
+            biome,
+            collar,
         });
     }
     if reader.offset != bytes.len() {
@@ -786,9 +864,10 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
 fn encode_chunk_file(chunk: &ChunkData) -> Vec<u8> {
     let payload = encode_chunk(chunk);
     let checksum = fnv_bytes(0xcbf29ce484222325u64, &payload);
-    let mut bytes = Vec::with_capacity(payload.len() + 24);
+    let mut bytes = Vec::with_capacity(payload.len() + 28);
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&FORMAT.to_le_bytes());
+    bytes.extend_from_slice(&CHUNK_CACHE_REVISION.to_le_bytes());
     bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     bytes.extend_from_slice(&checksum.to_le_bytes());
     bytes.extend_from_slice(&payload);
@@ -800,7 +879,7 @@ fn decode_chunk_file(bytes: &[u8]) -> Option<ChunkData> {
     if reader.take(4)? != MAGIC {
         return None;
     }
-    if reader.u32()? != FORMAT {
+    if reader.u32()? != FORMAT || reader.u32()? != CHUNK_CACHE_REVISION {
         return None;
     }
     let len = reader.u64()? as usize;
@@ -816,4 +895,103 @@ fn decode_chunk_file(bytes: &[u8]) -> Option<ChunkData> {
         return None;
     }
     decode_chunk(payload)
+}
+#[cfg(test)]
+mod round34_cache_tests {
+    use super::*;
+    use mcseedr_core::{Dimension, Edition, Seed, StructureKind};
+
+    fn temp_root(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "mcseedr-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn old_revision_entries_prune_and_tmp_files_go() {
+        let root = temp_root("cache-prune");
+        let cache = ChunkDiskCache::new(&root, 1_000_000);
+        let shard = cache.root().join("ff");
+        fs::create_dir_all(&shard).unwrap();
+        let stale = shard.join("ffold.mcc");
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MAGIC);
+        bytes.extend_from_slice(&FORMAT.to_le_bytes());
+        bytes.extend_from_slice(&(CHUNK_CACHE_REVISION - 1).to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        fs::write(&stale, &bytes).unwrap();
+        fs::write(shard.join("fftmp.tmp"), [7u8; 32]).unwrap();
+        let removed = cache.prune_stale();
+        assert_eq!(removed.files, 2);
+        assert_eq!(removed.bytes, bytes.len() as u64 + 32);
+        assert!(!stale.exists());
+        assert!(!shard.join("fftmp.tmp").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn total_cap_holds_oldest_first_and_clear_works() {
+        let root = temp_root("cache-cap");
+        let cache = ChunkDiskCache::new(&root, 700);
+        let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
+        let locations = vec![StructureLocation {
+            kind: StructureKind::Village,
+            id: "village_plains".to_string(),
+            x: 128,
+            y: 64,
+            z: -64,
+            distance: 143.108,
+        }];
+        for index in 0..8 {
+            let request = StructureCacheRequest {
+                version_id: "26.3",
+                seed,
+                dimension: Dimension::Overworld,
+                kind: "village",
+                center: [index as f64 * 100.0, 0.0],
+                radius: 1500.0,
+                min_distance: 0.0,
+                limit: 10,
+                revision: CHUNK_CACHE_REVISION,
+                jar_fingerprint: 7,
+            };
+            let key = structure_cache_key(&request);
+            cache.store_structures(&key, &locations);
+            thread_sleep();
+        }
+        assert!(cache.stats().bytes > 700);
+        let trimmed = cache.trim();
+        assert!(trimmed.bytes <= 700);
+        assert!(trimmed.files >= 1);
+        cache.clear().unwrap();
+        assert_eq!(cache.stats().files, 0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    fn thread_sleep() {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+
+    #[test]
+    fn invalid_cache_keys_are_rejected() {
+        assert!(valid_cache_key("0123456789abcdef"));
+        assert!(valid_cache_key("ABCDEF0123456789"));
+        assert!(!valid_cache_key("../0123456789abcd"));
+        assert!(!valid_cache_key("0123456789abcde"));
+        assert!(!valid_cache_key("0123456789abcdef0"));
+        assert!(!valid_cache_key("0123456789abcdeg"));
+        let root = temp_root("cache-keys");
+        let cache = ChunkDiskCache::new(&root, 1_000_000);
+        assert!(cache.load("../../outside").is_none());
+        assert!(cache.load_structures("../../outside").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
 }

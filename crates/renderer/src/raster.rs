@@ -749,6 +749,8 @@ mod tests {
                 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 0, 255,
             ]],
             tile_size: 1,
+            cell_size: 1,
+            pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
             source: "test".to_string(),
@@ -756,6 +758,10 @@ mod tests {
             entity_mask: 0,
             animations: Vec::new(),
             entity_tall_mask: 0,
+            end_sky: None,
+            fx: None,
+            clouds: None,
+            celestial: None,
         };
         let camera = Camera::look_at([0.5, 0.5, 3.0], [0.5, 0.5, 1.0], 55.0);
         let options = RenderOptions {

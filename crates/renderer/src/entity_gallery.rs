@@ -171,6 +171,8 @@ fn entity_mesh(mapping: AtlasMapping, kind: &str, x: f32, z: f32, variant: u8) -
             y: 0.0,
             z,
             yaw: 0.0,
+            biome: 255,
+            collar: 255,
         }],
     };
     let sources: [Option<&dyn VoxelSource>; 9] = [
@@ -192,6 +194,7 @@ fn entity_mesh(mapping: AtlasMapping, kind: &str, x: f32, z: f32, variant: u8) -
             mapping: Some(mapping),
             lighting: LightingMode::Simple,
             entity_variant: variant,
+            model_version: None,
         },
     )
 }
@@ -467,7 +470,7 @@ pub fn render_entity_gallery(
         let column = index % columns;
         let background = cell_background(row, column);
         let mut flags = Vec::new();
-        let parts = entity_model::model(slot, mapping.has_tall_entity(slot));
+        let parts = entity_model::model(slot, mapping.has_tall_entity(slot), None);
         let (bounds_min, bounds_max) = match &parts {
             Some(parts) if !parts.is_empty() => model_bounds(parts),
             _ => {
@@ -696,7 +699,7 @@ pub fn render_entity_gallery(
         let mut distinct_colors = 0;
         let mut differs_from_base = false;
         let mut rendered_differs_from_base = false;
-        if variant.pixels.is_empty() {
+        if variant.pixels.len() != ENTITY_ATLAS_SIZE as usize * ENTITY_ATLAS_SIZE as usize * 4 {
             flags.push("missing variant texture");
         } else if let Some(slot) = slot {
             let base_pixels = atlas_cell_pixels(atlas, slot);
@@ -726,7 +729,7 @@ pub fn render_entity_gallery(
                 } else {
                     0
                 };
-                let parts = entity_model::variant_model(slot, variant.tall, variant_code);
+                let parts = entity_model::variant_model(slot, variant.tall, variant_code, None);
                 if let Some(parts) = parts.filter(|parts| !parts.is_empty()) {
                     let (bounds_min, bounds_max) = model_bounds(&parts);
                     let mesh = entity_mesh(variant_mapping, &variant.kind, 8.5, 8.5, variant_code);
@@ -860,6 +863,8 @@ mod tests {
             width,
             height,
             tile_size: 16,
+            cell_size: 24,
+            pad: 4,
             tile_count: 0,
             white_uv: [0.01, 0.01],
             source: "test".to_string(),
@@ -868,6 +873,10 @@ mod tests {
             entity_mask: (1u128 << ENTITY_KINDS.len()) - 1,
             animations: Vec::new(),
             entity_tall_mask: (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
+            end_sky: None,
+            fx: None,
+            clouds: None,
+            celestial: None,
         }
     }
 

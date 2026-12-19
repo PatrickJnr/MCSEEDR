@@ -4,6 +4,7 @@ use mcseedr_core::{
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uchar, c_uint};
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use thiserror::Error;
 
 #[repr(C)]
@@ -182,11 +183,25 @@ pub fn biome_name(version: &VersionEntry, biome: BiomeId) -> String {
 }
 
 pub fn biome_color(biome: BiomeId) -> [u8; 3] {
-    let mut r = 128u8;
-    let mut g = 128u8;
-    let mut b = 128u8;
-    let ok = unsafe { mcseedr_biome_color(biome.raw(), &mut r, &mut g, &mut b) };
-    if ok != 0 { [r, g, b] } else { [128, 128, 128] }
+    let id = biome.raw();
+    if !(0..=255).contains(&id) {
+        return [128, 128, 128];
+    }
+    static COLORS: OnceLock<[[u8; 3]; 256]> = OnceLock::new();
+    let colors = COLORS.get_or_init(|| {
+        let mut table = [[128u8; 3]; 256];
+        for (index, slot) in table.iter_mut().enumerate() {
+            let mut r = 128u8;
+            let mut g = 128u8;
+            let mut b = 128u8;
+            let ok = unsafe { mcseedr_biome_color(index as c_int, &mut r, &mut g, &mut b) };
+            if ok != 0 {
+                *slot = [r, g, b];
+            }
+        }
+        table
+    });
+    colors[id as usize]
 }
 
 pub fn biome_info(version: &VersionEntry, biome: BiomeId) -> BiomeInfo {
@@ -205,6 +220,12 @@ pub struct CubiomesGenerator {
     raw: NonNull<RawGen>,
     mc: i32,
     dimension: Dimension,
+    seed: Seed,
+    flags: u32,
+}
+
+struct StrongholdGenerator {
+    mc: i32,
     seed: Seed,
     flags: u32,
 }
@@ -410,8 +431,11 @@ impl CubiomesGenerator {
         let raw = NonNull::new(ptr).ok_or(CubiomesError::Allocation)?;
         Ok(Strongholds {
             raw,
-            mc: self.mc,
-            seed: self.seed,
+            generator: StrongholdGenerator {
+                mc: self.mc,
+                seed: self.seed,
+                flags: self.flags,
+            },
             first_estimate: WorldPos::new(x as i64, 0, z as i64),
         })
     }
@@ -425,8 +449,7 @@ impl Drop for CubiomesGenerator {
 
 pub struct Strongholds {
     raw: NonNull<RawStrongholds>,
-    mc: i32,
-    seed: Seed,
+    generator: StrongholdGenerator,
     first_estimate: WorldPos,
 }
 
@@ -441,8 +464,9 @@ impl Strongholds {
         &mut self,
         generator: &CubiomesGenerator,
     ) -> Result<Option<WorldPos>, CubiomesError> {
-        if generator.mc != self.mc
-            || generator.seed != self.seed
+        if generator.mc != self.generator.mc
+            || generator.seed != self.generator.seed
+            || generator.flags != self.generator.flags
             || generator.dimension != Dimension::Overworld
         {
             return Err(CubiomesError::StrongholdContext);
@@ -521,17 +545,7 @@ pub fn structure_pos(
 }
 
 pub fn is_structure_supported(version: &VersionEntry, kind: StructureKind) -> bool {
-    if matches!(
-        kind,
-        StructureKind::DesertWell
-            | StructureKind::Geode
-            | StructureKind::EndGateway
-            | StructureKind::EndIsland
-            | StructureKind::WorldSpawn
-            | StructureKind::Dungeon
-            | StructureKind::Ravine
-            | StructureKind::BlueIceIceberg
-    ) {
+    if kind.is_non_structure() || kind.is_world_spawn() {
         return false;
     }
     if kind == StructureKind::Stronghold {
@@ -550,7 +564,10 @@ pub fn shaded_relief_color(
     x: usize,
     z: usize,
 ) -> [u8; 3] {
-    if width == 0 || height == 0 || heights.len() < width * height {
+    let Some(cells) = width.checked_mul(height) else {
+        return base;
+    };
+    if width == 0 || height == 0 || heights.len() < cells {
         return base;
     }
     let sample = |sx: isize, sz: isize| -> f32 {

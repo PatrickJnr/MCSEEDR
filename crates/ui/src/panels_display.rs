@@ -1,0 +1,1151 @@
+use super::*;
+
+impl McseedrApp {
+    pub(super) fn pins_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            egui::RichText::new("Save labelled waypoints and jump back to them.")
+                .color(c_muted())
+                .size(12.0),
+        );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.pin_name)
+                    .desired_width(140.0)
+                    .hint_text("Waypoint label"),
+            );
+            if primary_button(ui, "Add waypoint", true).clicked() {
+                let name = if self.pin_name.trim().is_empty() {
+                    format!("Waypoint {}", self.pins.len() + 1)
+                } else {
+                    self.pin_name.trim().to_string()
+                };
+                let position = if let Some(hover) = &self.hover {
+                    [hover.x, hover.y, hover.z]
+                } else {
+                    let focus = self.focus_block();
+                    [
+                        focus[0].floor() as i64,
+                        focus[1].floor() as i64,
+                        focus[2].floor() as i64,
+                    ]
+                };
+                self.pins.push(Pin {
+                    name,
+                    dimension: self.dimension,
+                    x: position[0],
+                    y: position[1],
+                    z: position[2],
+                });
+                self.pin_name.clear();
+            }
+        });
+        ui.label(
+            egui::RichText::new(
+                "Adds the hovered block, or the camera focus when nothing is hovered.",
+            )
+            .color(c_muted())
+            .size(11.5),
+        );
+        ui.add_space(6.0);
+        if self.pins.is_empty() {
+            card(ui, |ui| {
+                ui.label(egui::RichText::new("No waypoints yet.").color(c_muted()));
+            });
+            return;
+        }
+        let mut remove: Option<usize> = None;
+        let mut go: Option<Pin> = None;
+        for (index, pin) in self.pins.iter().enumerate() {
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(&pin.name).strong().size(13.0));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Delete").clicked() {
+                            remove = Some(index);
+                        }
+                        if ui
+                            .small_button("Jump")
+                            .on_hover_text("Move the camera to this waypoint.")
+                            .clicked()
+                        {
+                            go = Some(pin.clone());
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · {}, {} / {} / {}",
+                        pin.dimension.label(),
+                        pin.name,
+                        pin.x,
+                        pin.y,
+                        pin.z
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+            });
+        }
+        if let Some(index) = remove {
+            self.pins.remove(index);
+        }
+        if let Some(pin) = go {
+            record_goto(
+                &mut self.goto_history,
+                GotoHistoryEntry {
+                    dimension: pin.dimension,
+                    x: pin.x as f64 + 0.5,
+                    y: pin.y as f64,
+                    z: pin.z as f64 + 0.5,
+                },
+            );
+            let dimension_changed = self.dimension != pin.dimension;
+            self.dimension = pin.dimension;
+            if dimension_changed && self.is_terrain_version() {
+                self.apply_world_change(ctx, false);
+            }
+            self.camera_mode = CameraMode::Orbit;
+            self.orbit_goal_target = [pin.x as f64 + 0.5, pin.y as f64 + 2.0, pin.z as f64 + 0.5];
+            self.orbit_goal_distance = 42.0;
+            self.sync_fly_from_orbit();
+            self.sync_walk_from_fly();
+            ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn cache_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        if self.cache_report.is_none() {
+            self.cache_report = Some(cache_data::report());
+        }
+        let report = self.cache_report.clone().unwrap_or_default();
+        card(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "Total {:.1} MiB in {} files",
+                    report.total_bytes as f64 / 1_048_576.0,
+                    report.total_files
+                ))
+                .strong(),
+            );
+            hint(
+                ui,
+                &format!(
+                    "Safe to clear: {:.1} MiB. Protected jars, mappings, saved seeds and exports stay.",
+                    report.safe_bytes as f64 / 1_048_576.0
+                ),
+            );
+        });
+        section_label(ui, "Data folders");
+        for item in &report.categories {
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(item.label).strong());
+                    if item.protected {
+                        ui.label(egui::RichText::new("Protected").color(c_exact()).size(11.0));
+                    } else if item.clearable {
+                        ui.label(
+                            egui::RichText::new("Explicit clear only")
+                                .color(c_warn())
+                                .size(11.0),
+                        );
+                    }
+                });
+                ui.label(format!(
+                    "{:.1} MiB in {} file(s)",
+                    item.bytes as f64 / 1_048_576.0,
+                    item.files
+                ));
+                ui.label(
+                    egui::RichText::new(item.path.display().to_string())
+                        .color(c_muted())
+                        .size(11.0),
+                );
+                ui.label(egui::RichText::new(item.note).color(c_muted()).size(11.5));
+            });
+        }
+        ui.add_space(6.0);
+        if self.cache_confirm {
+            ui.label(
+                egui::RichText::new("Clear chunk cache and autoplay temp data? Saved seeds, settings, exports, cached jars and mappings stay.")
+                    .color(c_warn())
+                    .size(12.0),
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("Confirm clear").strong().color(c_accent_text()))
+                            .fill(c_error())
+                            .min_size(egui::vec2(0.0, 28.0)),
+                    )
+                    .clicked()
+                {
+                    match cache_data::clear_safe() {
+                        Ok(cleaned) => {
+                            self.cache_message = format!(
+                                "Cleared {} file(s), {:.1} MiB. Saved data, jars and mappings kept.",
+                                cleaned.files,
+                                cleaned.bytes as f64 / 1_048_576.0
+                            );
+                            let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
+                            self.chunk_cache_stats = cache.stats();
+                            self.chunk_cache_checked = Some(Instant::now());
+                            self.cache_report = Some(cache_data::report());
+                        }
+                        Err(err) => self.cache_message = err,
+                    }
+                    self.cache_confirm = false;
+                }
+                if secondary_button(ui, "Cancel").clicked() {
+                    self.cache_confirm = false;
+                }
+            });
+        } else {
+            ui.horizontal(|ui| {
+                if ui.button("Clear cache").clicked() {
+                    self.cache_confirm = true;
+                }
+                if secondary_button(ui, "Refresh sizes").clicked() {
+                    self.cache_report = Some(cache_data::report());
+                }
+            });
+        }
+        if !self.cache_message.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.cache_message)
+                    .color(c_accent())
+                    .size(12.0),
+            );
+        }
+        ui.label(
+            egui::RichText::new("Old-revision chunk cache files prune on start. The chunk cache has a 512 MiB cap with oldest-first eviction. Autoplay temp data is removed when a run ends. CLI: mcseedr cache --action stats|trim|clear [--category safe|chunk-cache|autoplay-temp|version-cache|jars|mappings|all].")
+                .color(c_muted())
+                .size(11.5),
+        );
+    }
+
+    pub(super) fn display_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut changed = false;
+        let mut picked_theme: Option<Theme> = None;
+        section_label(ui, "Theme");
+        card(ui, |ui| {
+            let col_w = ((ui.available_width() - 8.0) / 2.0).max(108.0);
+            for pair in Theme::ALL.chunks(2) {
+                ui.horizontal(|ui| {
+                    for theme in pair {
+                        if theme_card(ui, *theme, self.theme == *theme, col_w).clicked() {
+                            picked_theme = Some(*theme);
+                        }
+                    }
+                });
+            }
+            hint(
+                ui,
+                "Theme changes every panel, dialog and control. The 3D world keeps its real game textures and sky.",
+            );
+        });
+        if let Some(theme) = picked_theme {
+            self.select_theme(theme, ctx);
+        }
+        section_label(ui, "Terrain");
+        card(ui, |ui| {
+            changed |= ui
+                .add(egui::Slider::new(&mut self.view_distance, 2..=7).text("view distance"))
+                .on_hover_text(
+                    "Near detail radius. Chunks stream in and out while the camera moves.",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.lod_enabled, "Far LOD ring")
+                .on_hover_text("Adds a lower-detail ring of real generator samples beyond the near radius, built from surface heights and block colours. It never invents terrain and turns off while slicing underground.")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.fog_enabled, "Atmospheric fog")
+                .on_hover_text("Fades far terrain into the sky colour like Minecraft distance fog.")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.animations, "Animated plants, fluids and entities")
+                .on_hover_text("Sways cross plants, ripples water and lava, and adds idle bob, head bob and leg swing to shaped entities in the shader. PNG export stays static.")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.chunk_animation, "Chunk load-in animation")
+                .on_hover_text("New chunks settle into place with a smooth rise and a soft highlight. Near chunks rise and glint more, far chunks fade in gently, and chunks that stream out fade softly. Turn off for instant chunk placement. PNG export and autoplay reference checks stay static.")
+                .changed();
+        });
+        section_label(ui, "Sky and weather");
+        card(ui, |ui| {
+            changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.time_of_day, 0.0..=1.0)
+                        .text("time of day"),
+                )
+                .on_hover_text("Moves the jar sun and moon, stars, sky gradient and sunrise glow from the jar day.json timeline and dimension attributes.")
+                .changed();
+            hint(ui, "0 sunrise · 0.25 noon · 0.5 sunset · 0.75 midnight");
+            ui.horizontal(|ui| {
+                for (label, value) in [
+                    ("Dawn", 0.0),
+                    ("Noon", 0.25),
+                    ("Sunset", 0.5),
+                    ("Night", 0.75),
+                ] {
+                    if secondary_button(ui, label).clicked() {
+                        self.time_of_day = value;
+                        changed = true;
+                    }
+                }
+            });
+            changed |= ui
+                .checkbox(&mut self.time_cycle, "Run day/night cycle")
+                .on_hover_text("Advances the jar timeline at 24000 ticks per 1200 seconds, the vanilla day length.")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.weather, "Rain or snow particles")
+                .on_hover_text("Draws the jar rain or snow texture over the sky, picks snow from jar biome temperature and precipitation, and darkens the sky. No weather simulation is invented.")
+                .changed();
+            hint(ui, &format!("Sky data: {}", self.environment_source));
+        });
+        section_label(ui, "Lighting and motion");
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .selectable_value(&mut self.lighting_mode, LightingMode::Full15, "Full 15-level")
+                    .on_hover_text("Propagates 15-level sky light and block light across the 3x3 chunk neighbourhood. Sunlight enters through openings and caves fall dark; torches, lava, glowstone and lanterns glow. Smooth per-corner lighting is baked into vertices.")
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut self.lighting_mode, LightingMode::Simple, "Simple baked")
+                    .on_hover_text("Cheaper preview: column sky exposure plus per-chunk emissive glow. Same blocks and textures, less accurate in caves and overhangs.")
+                    .changed();
+            });
+            changed |= ui
+                .checkbox(&mut self.continuous, "Continuous rendering")
+                .on_hover_text("Renders every frame for a steady frame rate. Turn off to save power while idle.")
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.show_fps, "Frame rate overlay")
+                .on_hover_text(
+                    "Shows FPS, frame time, loaded chunks and triangles in the viewport.",
+                )
+                .changed();
+            changed |= ui
+                .checkbox(&mut self.show_player_marker, "Player position marker")
+                .on_hover_text(
+                    "Draws a marker at the current camera or player position in the viewport.",
+                )
+                .changed();
+        });
+        section_label(ui, "Camera");
+        card(ui, |ui| {
+            changed |= ui
+                .add(egui::Slider::new(&mut self.fov, 30.0..=100.0).text("field of view"))
+                .changed();
+            let previous_iso = self.iso_enabled;
+            let iso_focus = self.focus_block();
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Projection").color(c_muted()));
+                changed |= ui
+                    .selectable_value(&mut self.iso_enabled, false, "Perspective")
+                    .on_hover_text("Default perspective projection for Orbit, Fly and Walk.")
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut self.iso_enabled, true, "Isometric")
+                    .on_hover_text("Orthographic isometric camera with adjustable angle and scale. Perspective camera state is kept while isometric is on.")
+                    .changed();
+            });
+            if self.iso_enabled != previous_iso && self.iso_enabled {
+                self.iso_target = iso_focus;
+                self.iso_goal_target = iso_focus;
+            }
+            if self.iso_enabled {
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.iso_goal_yaw, 0.0..=360.0)
+                            .text("isometric yaw"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.iso_goal_pitch, -89.0..=89.0)
+                            .text("isometric pitch"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::Slider::new(&mut self.iso_goal_scale, 8.0..=160.0)
+                            .text("ortho scale (half-height blocks)"),
+                    )
+                    .changed();
+                hint(
+                    ui,
+                    "Isometric: drag rotate · right-drag pan · wheel zoom · O toggles",
+                );
+            }
+            let previous_mode = self.camera_mode;
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Mode").color(c_muted()));
+                ui.selectable_value(&mut self.camera_mode, CameraMode::Orbit, "Orbit")
+                    .on_hover_text("Drag to orbit around the focus point. Right-drag or Shift-drag to pan. Scroll to zoom.");
+                ui.selectable_value(&mut self.camera_mode, CameraMode::Fly, "Fly")
+                    .on_hover_text("Free camera with terrain collision, or turn on Fly no-clip to pass through blocks.");
+                ui.selectable_value(&mut self.camera_mode, CameraMode::Walk, "Walk")
+                    .on_hover_text("First-person walk with gravity, terrain collision and step-up.");
+            });
+            if self.camera_mode != previous_mode {
+                match (previous_mode, self.camera_mode) {
+                    (CameraMode::Orbit, CameraMode::Fly) => self.sync_fly_from_orbit(),
+                    (CameraMode::Orbit, CameraMode::Walk) => self.sync_walk_from_orbit(),
+                    (CameraMode::Fly, CameraMode::Walk) => self.sync_walk_from_fly(),
+                    (CameraMode::Fly, CameraMode::Orbit) => self.sync_orbit_from_fly(),
+                    (CameraMode::Walk, CameraMode::Fly) => self.sync_fly_from_walk(),
+                    (CameraMode::Walk, CameraMode::Orbit) => self.sync_orbit_from_walk(),
+                    _ => {}
+                }
+            }
+            if self.camera_mode == CameraMode::Fly {
+                changed |= ui
+                    .checkbox(&mut self.fly_no_clip, "Fly no-clip")
+                    .on_hover_text(
+                        "Off: the fly camera stops at terrain blocks. On: pass through everything.",
+                    )
+                    .changed();
+                ui.add(egui::Slider::new(&mut self.fly_speed, 4.0..=160.0).text("fly speed"));
+            }
+            hint(
+                ui,
+                "Orbit: drag orbit · right-drag pan · wheel zoom · F fly · G walk",
+            );
+            hint(
+                ui,
+                "Fly: drag look · W A S D move · Space up · Ctrl down · Shift boost",
+            );
+            hint(
+                ui,
+                "Walk: drag look · W A S D walk · Space jump · Shift sprint · step-up",
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if secondary_button(ui, "Reset camera").clicked() {
+                    self.reset_camera_home();
+                }
+            });
+            hint(ui, "Save a view from Export or with F2.");
+        });
+        if changed {
+            self.save_ui_settings();
+        }
+        if !self.settings_message.is_empty() {
+            hint(ui, &self.settings_message);
+        }
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new("Rendering details")
+            .default_open(false)
+            .show(ui, |ui| {
+                hint(ui, "Real wgpu voxel pipeline: indexed chunk meshes, nearest-neighbour textured atlas, depth buffer, back-face culling, 4x MSAA, ambient occlusion, directional face shading, fog and an origin-relative shader. Shader time animates cross plants, water, lava and shaped entity parts when animation is enabled.");
+                hint(ui, "Block textures and block models load at runtime from your Minecraft install or the official client jar and are never bundled. Without assets, blocks fall back to registry map colours. Cross plants, cactus, dead bush, grass, flowers, trees, jar-derived structures and non-cube models use official data. Full 15-level sky and block light propagation uses a 3x3 chunk neighbourhood with smooth per-corner lighting and falls back to simple baked glow when selected. Block entity positions and entities are captured from worldgen; common mobs render with vanilla box models and entity textures from the client jar with idle, head-bob and leg-swing animation, other entities use coloured stand-ins, and chests, signs and banners use improved block shapes.");
+                hint(ui, "Settings are saved to ui-settings.json in your user data folder and restored on launch.");
+            });
+    }
+
+    pub(super) fn about_dialog(&mut self, ctx: &egui::Context) {
+        let mut open = self.about_open;
+        egui::Window::new("About MCSEEDR")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::new()
+                    .fill(c_card())
+                    .stroke(egui::Stroke::new(1.0, c_border()))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    egui::RichText::new("MCSEEDR")
+                        .size(22.0)
+                        .strong()
+                        .color(c_accent()),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "World Explorer · version {}",
+                        env!("CARGO_PKG_VERSION")
+                    ))
+                    .color(c_muted()),
+                );
+                ui.hyperlink_to(
+                    "github.com/PatrickJnr/MCSEEDR",
+                    "https://github.com/PatrickJnr/MCSEEDR",
+                );
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Created by Patrick Jr.").strong());
+                ui.label(
+                    egui::RichText::new(format!("Third-party credits: Cubiomes (biome, structure and slime-chunk model), chunker-worldgen (Java {} data-driven worldgen and structures), Rust, egui and eframe, wgpu, bytemuck, serde_json, ureq, zip, sha1 and png.", terrain_versions_text()))
+                        .color(c_muted())
+                        .size(12.0),
+                );
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(format!("Version list - {}", all_versions_text()))
+                        .color(c_muted())
+                        .size(12.0),
+                );
+                ui.label(
+                    egui::RichText::new("License: MIT. MCSEEDR does not bundle Minecraft assets or jars. Official jars are downloaded from Mojang at runtime and stay on your computer.")
+                        .color(c_muted())
+                        .size(12.0),
+                );
+                ui.add_space(8.0);
+                ui.separator();
+                section_label(ui, "Updates");
+                let launch = ui.checkbox(
+                    &mut self.update_on_launch,
+                    "Check for updates on launch",
+                );
+                if launch.changed()
+                    && self.update_on_launch
+                    && self.update_result.is_none()
+                    && !self.update_checking
+                {
+                    self.start_update_check(false, ctx);
+                }
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.update_checking,
+                            egui::Button::new("Check for updates"),
+                        )
+                        .clicked()
+                    {
+                        self.start_update_check(false, ctx);
+                    }
+                    if self.update_checking {
+                        ui.spinner();
+                    }
+                });
+                if let Some(result) = &self.update_result {
+                    ui.label(
+                        egui::RichText::new(result)
+                            .color(if self.update_available { c_accent() } else { c_muted() })
+                            .size(12.0),
+                    );
+                }
+                if self.update_available && !self.update_checking {
+                    ui.hyperlink_to("Open update page", &self.update_url);
+                }
+                ui.add_space(8.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, "Close").clicked() {
+                        self.about_open = false;
+                    }
+                });
+            });
+        self.about_open = open;
+    }
+
+    pub(super) fn shortcuts_dialog(&mut self, ctx: &egui::Context) {
+        let mut open = self.shortcuts_open;
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::new()
+                    .fill(c_card())
+                    .stroke(egui::Stroke::new(1.0, c_border()))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                let rows = [
+                    ("F", "Toggle Orbit and Fly camera"),
+                    ("G", "Toggle Fly and Walk camera"),
+                    ("O", "Toggle isometric orthographic camera"),
+                    ("F2", "Save the current view as a PNG screenshot"),
+                    ("F3", "Toggle the frame rate overlay"),
+                    ("W A S D", "Move in Fly mode or walk in Walk mode"),
+                    ("Space", "Fly up, or jump in Walk mode"),
+                    ("Ctrl", "Fly down"),
+                    (
+                        "Shift",
+                        "Boost in Fly mode, sprint in Walk mode, pan in Orbit",
+                    ),
+                    ("Wheel", "Zoom toward the cursor or change fly speed"),
+                    ("B", "Save the current camera position as a bookmark"),
+                    ("V", "Jump to the next camera bookmark"),
+                    ("Page keys", "Move the camera or focus up or down"),
+                    ("F1", "Open or close this shortcut help"),
+                    ("Esc", "Close dialogs"),
+                ];
+                egui::Grid::new("shortcut-grid")
+                    .num_columns(2)
+                    .spacing([14.0, 7.0])
+                    .show(ui, |ui| {
+                        for (key, action) in rows {
+                            ui.add(
+                                egui::Button::new(
+                                    egui::RichText::new(key)
+                                        .strong()
+                                        .color(c_accent())
+                                        .size(11.5),
+                                )
+                                .fill(c_tab())
+                                .min_size(egui::vec2(92.0, 24.0)),
+                            );
+                            ui.label(egui::RichText::new(action).size(12.0));
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.shortcuts_open = open;
+    }
+
+    pub(super) fn goto_dialog(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        egui::Window::new("Go to coordinates")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .frame(
+                egui::Frame::new()
+                    .fill(c_card())
+                    .stroke(egui::Stroke::new(1.0, c_border()))
+                    .corner_radius(egui::CornerRadius::same(4))
+                    .inner_margin(egui::Margin::same(16)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                self.goto_panel(ui, ctx);
+            });
+        if !open {
+            self.panel_open = false;
+        }
+    }
+
+    pub(super) fn goto_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            egui::RichText::new("Jump the camera to a block or chunk.")
+                .color(c_muted())
+                .size(12.0),
+        );
+        ui.add_space(6.0);
+        section_label(ui, "Block position");
+        ui.horizontal(|ui| {
+            ui.label("X");
+            ui.add(
+                egui::DragValue::new(&mut self.goto_x)
+                    .speed(1.0)
+                    .range(-30_000_000.0..=30_000_000.0),
+            );
+            ui.label("Y");
+            ui.add(
+                egui::DragValue::new(&mut self.goto_y)
+                    .speed(1.0)
+                    .range(-64.0..=320.0),
+            );
+            ui.label("Z");
+            ui.add(
+                egui::DragValue::new(&mut self.goto_z)
+                    .speed(1.0)
+                    .range(-30_000_000.0..=30_000_000.0),
+            );
+        });
+        if primary_button(ui, "Go to position", true).clicked() {
+            self.jump_to_history(
+                GotoHistoryEntry {
+                    dimension: self.dimension,
+                    x: self.goto_x,
+                    y: self.goto_y,
+                    z: self.goto_z,
+                },
+                ctx,
+            );
+        }
+        ui.add_space(8.0);
+        section_label(ui, "Chunk position");
+        ui.horizontal(|ui| {
+            ui.label("Chunk X");
+            ui.add(egui::DragValue::new(&mut self.goto_cx).range(-100_000_000..=100_000_000));
+            ui.label("Chunk Z");
+            ui.add(egui::DragValue::new(&mut self.goto_cz).range(-100_000_000..=100_000_000));
+        });
+        if secondary_button(ui, "Go to chunk").clicked() {
+            self.goto_x = self.goto_cx as f64 * 16.0 + 8.5;
+            self.goto_z = self.goto_cz as f64 * 16.0 + 8.5;
+            self.jump_to_history(
+                GotoHistoryEntry {
+                    dimension: self.dimension,
+                    x: self.goto_x,
+                    y: self.goto_y,
+                    z: self.goto_z,
+                },
+                ctx,
+            );
+        }
+        ui.add_space(8.0);
+        let focus = self.focus_block();
+        ui.label(
+            egui::RichText::new(format!(
+                "Camera focus: X {:.1} · Y {:.1} · Z {:.1}",
+                focus[0], focus[1], focus[2]
+            ))
+            .color(c_muted())
+            .size(12.0),
+        );
+        ui.separator();
+        if !self.goto_history.is_empty() {
+            section_label(ui, "Recent jumps");
+            let history = self.goto_history.clone();
+            let mut jump = None;
+            let mut clear = false;
+            for entry in history {
+                ui.horizontal(|ui| {
+                    if ui
+                        .small_button("Jump")
+                        .on_hover_text("Jump back to this position.")
+                        .clicked()
+                    {
+                        jump = Some(entry.clone());
+                    }
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} · X {:.0} · Y {:.0} · Z {:.0}",
+                            entry.dimension.label(),
+                            entry.x,
+                            entry.y,
+                            entry.z
+                        ))
+                        .size(11.5),
+                    );
+                });
+            }
+            if secondary_button(ui, "Clear history").clicked() {
+                clear = true;
+            }
+            if let Some(entry) = jump {
+                self.jump_to_history(entry, ctx);
+            }
+            if clear {
+                self.goto_history.clear();
+            }
+            ui.separator();
+        }
+        if secondary_button(ui, "Go to origin (0, 0)").clicked() {
+            self.jump_to_history(
+                GotoHistoryEntry {
+                    dimension: self.dimension,
+                    x: 0.5,
+                    y: self.orbit_goal_target[1] - 2.0,
+                    z: 0.5,
+                },
+                ctx,
+            );
+        }
+        let spawn_supported = self
+            .current_entry()
+            .map(|entry| entry.capability(Aspect::Spawn).is_supported())
+            .unwrap_or(false)
+            && self.edition == Edition::Java;
+        let real_spawn = self.is_terrain_version() && self.jar_path().is_file();
+        let computing = self.spawn_rx.is_some();
+        let spawn_button = primary_button(
+            ui,
+            if real_spawn {
+                "Go to world spawn"
+            } else {
+                "Go to world spawn estimate"
+            },
+            spawn_supported && !computing,
+        );
+        let hover = if real_spawn {
+            "Runs the jar spawn search and surface rules in the background. Compatible with vanilla world spawn."
+        } else {
+            "Uses the Cubiomes spawn estimate for map-capable Java versions. Approximate, not block-confirmed."
+        };
+        if spawn_button.on_hover_text(hover).clicked() {
+            if real_spawn {
+                if let Ok(seed) = Seed::parse(Edition::Java, self.seed_text.trim()) {
+                    let cache = default_cache_dir();
+                    let jar = self.jar_path();
+                    let version_id = self.version_key.clone();
+                    let (tx, rx) = mpsc::channel();
+                    self.spawn_rx = Some(rx);
+                    self.spawn_error = None;
+                    thread::spawn(move || {
+                        let result = McVersion::parse(&version_id)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("unsupported chunker version {version_id}")
+                            })
+                            .and_then(|version| {
+                                Java263Data::open_version(&cache, version, Some(&jar), false, None)
+                            })
+                            .and_then(|data| data.generator(seed, Dimension::Overworld))
+                            .and_then(|generator| generator.world_spawn())
+                            .map(|spawn| (spawn.x, spawn.y, spawn.z))
+                            .map_err(|err| format!("{err:#}"));
+                        let _ = tx.send(result);
+                    });
+                    ctx.request_repaint();
+                }
+            } else if let Ok(seed) = Seed::parse(Edition::Java, self.seed_text.trim())
+                && let Some(entry) = self.current_entry()
+                && let Ok(mut generator) =
+                    CubiomesGenerator::new(entry, Dimension::Overworld, seed, GenFlags::NONE)
+                && let Ok(spawn) = generator.spawn()
+            {
+                self.dimension = Dimension::Overworld;
+                self.camera_mode = CameraMode::Orbit;
+                self.orbit_goal_target = [
+                    spawn.x as f64 + 0.5,
+                    self.orbit_goal_target[1],
+                    spawn.z as f64 + 0.5,
+                ];
+                self.orbit_goal_distance = 90.0;
+                record_goto(
+                    &mut self.goto_history,
+                    GotoHistoryEntry {
+                        dimension: Dimension::Overworld,
+                        x: spawn.x as f64 + 0.5,
+                        y: self.orbit_goal_target[1] - 2.0,
+                        z: spawn.z as f64 + 0.5,
+                    },
+                );
+                self.panel_open = false;
+                self.refresh_map_key(ctx);
+                ctx.request_repaint();
+            }
+        }
+        if computing {
+            ui.label(
+                egui::RichText::new("Finding the real world spawn in the background...")
+                    .color(c_muted())
+                    .size(12.0),
+            );
+        }
+        if let Some(error) = &self.spawn_error {
+            ui.colored_label(c_error(), error);
+        }
+        if !spawn_supported {
+            ui.label(
+                egui::RichText::new("World spawn is Unsupported for this selection.")
+                    .color(c_muted())
+                    .size(12.0),
+            );
+        }
+    }
+
+    pub(super) fn export_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.label(
+            egui::RichText::new(
+                "Top-down textured world map of the Overworld, Nether or End using the same runtime Minecraft textures, tints, water translucency and cross plants as the viewer. Nether tiles sample below the bedrock roof. Position is in block coordinates; N×N chunks are centred on the chunk that contains the position.",
+            )
+            .color(c_muted())
+            .size(12.0),
+        );
+        section_label(ui, "Current view");
+        card(ui, |ui| {
+            if ui
+                .add_enabled(
+                    self.world_active && !self.screenshot_busy,
+                    egui::Button::new(if self.screenshot_busy {
+                        "Saving screenshot..."
+                    } else {
+                        "Save current view PNG"
+                    })
+                    .fill(c_tab())
+                    .min_size(egui::vec2(0.0, 28.0)),
+                )
+                .on_hover_text("Saves the whole window as a PNG in the screenshots folder (F2).")
+                .clicked()
+            {
+                self.request_view_screenshot(ctx);
+            }
+            if let Some(message) = &self.screenshot_message {
+                ui.label(egui::RichText::new(message).color(c_muted()).size(11.5));
+            }
+        });
+        ui.add_space(6.0);
+        section_label(ui, "Seed");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.export_seed)
+                .desired_width(190.0)
+                .hint_text("Seed number or text"),
+        );
+        ui.add_space(4.0);
+        section_label(ui, "Version");
+        let export_label_for = |id: &str| -> String {
+            if id.eq_ignore_ascii_case("all") {
+                return "All versions".to_string();
+            }
+            let version = find(Edition::Java, id);
+            match version.map(|entry| entry.backend) {
+                Some("chunker-worldgen") => format!("{id} (textured terrain)"),
+                Some("cubiomes") => {
+                    format!("{id} (Cubiomes biome + approximate relief map)")
+                }
+                _ => format!("{id} (Unsupported)"),
+            }
+        };
+        egui::ComboBox::from_id_salt("export-version")
+            .selected_text(export_label_for(&self.export_version))
+            .width(340.0)
+            .show_ui(ui, |ui| {
+                for entry in for_edition(Edition::Java) {
+                    if entry.backend == "chunker-worldgen" {
+                        ui.selectable_value(
+                            &mut self.export_version,
+                            entry.id.to_string(),
+                            format!("{} (textured terrain)", entry.id),
+                        );
+                    }
+                }
+                for entry in for_edition(Edition::Java) {
+                    if entry.backend == "cubiomes"
+                        && entry.capability(Aspect::Biomes).is_supported()
+                    {
+                        ui.selectable_value(
+                            &mut self.export_version,
+                            entry.id.to_string(),
+                            format!("{} (Cubiomes biome + approximate relief map)", entry.id),
+                        );
+                    }
+                }
+                ui.selectable_value(&mut self.export_version, "all".to_string(), "All versions");
+            });
+        ui.label(
+            egui::RichText::new(
+                format!("All versions exports {} textured Overworld terrain from the official server jars, plus a Cubiomes biome + approximate relief PNG for every other Java version, and skips Bedrock and unsupported selections in the summary. Approximate relief is a Cubiomes height estimate, not block terrain.", terrain_versions_text()),
+            )
+            .color(c_muted())
+            .size(11.5),
+        );
+        ui.add_space(4.0);
+        section_label(ui, "Dimension");
+        ui.horizontal(|ui| {
+            for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
+                ui.selectable_value(&mut self.export_dimension, dimension, dimension.label());
+            }
+        });
+        ui.add_space(4.0);
+        section_label(ui, "Chunk size (N×N chunks)");
+        ui.add(
+            egui::DragValue::new(&mut self.export_chunksize)
+                .range(1..=512)
+                .speed(1.0)
+                .suffix(" chunks"),
+        );
+        ui.add_space(4.0);
+        section_label(ui, "Position x,z (block coordinates)");
+        ui.add(
+            egui::TextEdit::singleline(&mut self.export_pos)
+                .desired_width(165.0)
+                .hint_text("0,0"),
+        );
+        ui.add_space(4.0);
+        section_label(ui, "Output folder");
+        ui.add(egui::TextEdit::singleline(&mut self.export_out).desired_width(195.0));
+        ui.add_space(4.0);
+        let chunksize = self.export_chunksize.max(1);
+        let blocks = chunksize * 16;
+        let scale = auto_scale(chunksize);
+        let width = blocks * scale;
+        card(ui, |ui| {
+            ui.label(format!(
+                "Image: {width}x{width} px · {scale} px/block · {chunksize}x{chunksize} chunks · {blocks}x{blocks} blocks"
+            ));
+            ui.label(
+                egui::RichText::new(format!(
+                    "Default file name: mcseedr-<seed>-<version>{}.png",
+                    if self.export_dimension == Dimension::Overworld {
+                        String::new()
+                    } else {
+                        format!("-{}", self.export_dimension.id())
+                    }
+                ))
+                .color(c_muted())
+                .size(11.5),
+            );
+        });
+        ui.add_space(6.0);
+        let mut start_clicked = false;
+        let button = egui::Button::new(
+            egui::RichText::new(if self.export_running {
+                "Exporting..."
+            } else {
+                "Export PNG"
+            })
+            .strong()
+            .color(c_accent_text()),
+        )
+        .fill(c_accent())
+        .stroke(egui::Stroke::NONE);
+        if ui.add_enabled(!self.export_running, button).clicked() {
+            start_clicked = true;
+        }
+        if start_clicked {
+            self.start_export(ctx);
+        }
+        if self.export_running {
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new(if self.export_stage.is_empty() {
+                        "Exporting"
+                    } else {
+                        self.export_stage.as_str()
+                    })
+                    .color(c_accent())
+                    .strong(),
+                );
+            });
+            ui.add(egui::ProgressBar::new(self.export_progress).show_percentage());
+            if !self.export_message.is_empty() {
+                ui.label(
+                    egui::RichText::new(&self.export_message)
+                        .color(c_muted())
+                        .size(12.0),
+                );
+            }
+            if let Some(started) = self.export_started {
+                ui.label(
+                    egui::RichText::new(format!("Elapsed {:.1}s", started.elapsed().as_secs_f32()))
+                        .color(c_muted())
+                        .size(11.5),
+                );
+            }
+            ui.label(
+                egui::RichText::new(
+                    "Export runs on a worker thread; the viewport stays interactive.",
+                )
+                .color(c_muted())
+                .size(11.5),
+            );
+        }
+        let mut open_path: Option<PathBuf> = None;
+        if let Some(result) = &self.export_result {
+            ui.add_space(6.0);
+            match result {
+                Ok(summary) => {
+                    card(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Export complete: {} exported, {} skipped, {} failed in {:.1}s",
+                                summary.exported.len(),
+                                summary.skipped.len(),
+                                summary.failed.len(),
+                                summary.elapsed_ms as f64 / 1000.0
+                            ))
+                            .strong()
+                            .color(c_exact()),
+                        );
+                        for file in &summary.exported {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "{} · {} · {}x{} · {} px/block · {:.1}s · {:.1} MB",
+                                    file.version,
+                                    file.kind,
+                                    file.width,
+                                    file.height,
+                                    file.scale,
+                                    file.elapsed_ms as f64 / 1000.0,
+                                    file.bytes as f64 / 1_000_000.0
+                                ))
+                                .size(12.0),
+                            );
+                            ui.label(
+                                egui::RichText::new(file.path.display().to_string())
+                                    .color(c_muted())
+                                    .size(11.5),
+                            );
+                            if ui.small_button("Open folder").clicked() {
+                                open_path = Some(file.path.clone());
+                            }
+                        }
+                        if !summary.skipped.is_empty() {
+                            let ids: Vec<&str> = summary
+                                .skipped
+                                .iter()
+                                .map(|skip| skip.version.as_str())
+                                .collect();
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Skipped {} unsupported versions: {}",
+                                    summary.skipped.len(),
+                                    ids.join(", ")
+                                ))
+                                .color(c_muted())
+                                .size(11.5),
+                            );
+                        }
+                        for failure in &summary.failed {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Failed {}: {}",
+                                    failure.version, failure.error
+                                ))
+                                .color(c_error())
+                                .size(11.5),
+                            );
+                        }
+                    });
+                }
+                Err(error) => {
+                    ui.colored_label(c_error(), format!("Export failed: {error}"));
+                }
+            }
+        }
+        if let Some(path) = open_path {
+            open_folder(&path);
+        }
+    }
+
+    pub(super) fn help_panel(&mut self, ui: &mut egui::Ui) {
+        section_label(ui, "Camera controls");
+        card(ui, |ui| {
+            ui.label("Orbit: drag to orbit, right-drag or Shift-drag to pan, scroll to zoom, double-click to reset.");
+            ui.label("Isometric (O, or Perspective / Isometric in Display): orthographic camera with adjustable yaw, pitch and ortho scale. Drag rotates, right-drag or Shift-drag pans, and the wheel zooms toward the cursor.");
+            ui.label("Fly (F): look with the mouse and move with W A S D, Space, Ctrl and Shift; Fly stops at terrain unless Fly no-clip is on.");
+            ui.label("Walk (G): first-person movement with gravity, collision, jump, sprint and half-block step-up.");
+            ui.label("B saves a camera bookmark, V cycles bookmarks, and PageUp or PageDown moves the camera or focus vertically. Display has a player position marker option.");
+            ui.label("Hover terrain for block coordinates, biome and block name. F2 saves a screenshot, F3 toggles frame stats, and F1 or Menu > Keys opens the full shortcut list.");
+        });
+        ui.add_space(8.0);
+        section_label(ui, "Capability labels");
+        for level in [
+            CapabilityLevel::Exact,
+            CapabilityLevel::Compatible,
+            CapabilityLevel::Approximate,
+            CapabilityLevel::Unsupported,
+        ] {
+            ui.horizontal(|ui| {
+                capability_chip(ui, level.label(), level);
+            });
+            ui.label(
+                egui::RichText::new(level_explanation(level))
+                    .size(12.0)
+                    .color(c_muted()),
+            );
+            ui.add_space(2.0);
+        }
+        ui.add_space(8.0);
+        section_label(ui, "Data and accuracy");
+        card(ui, |ui| {
+            ui.label(egui::RichText::new(format!("Java {} runs real terrain, features and jar-derived structures from the official server jar in the local cache. Classic Java versions use Cubiomes for biome maps, structure finder entries and Approximate relief shading; they never draw block terrain. Menu > About lists the full version set, credits, links and update check.", terrain_versions_text())).size(12.0).color(c_muted()));
+            ui.label(egui::RichText::new("Chunks generate and mesh on worker threads, cache to disk per version and seed, and upload to the GPU with a per-frame cap so the camera stays smooth.").size(12.0).color(c_muted()));
+        });
+        ui.add_space(8.0);
+        section_label(ui, "First load");
+        card(ui, |ui| {
+            ui.label(format!("1. Pick Java and {}. 2. Type a seed and press Enter or Load. 3. The first load downloads the official server jar for that version into the local cache if it is missing; use Download official jars in the World panel to cache server and client jars for every supported version. 4. Use the dimension tabs and the Y level slider to explore.", terrain_versions_text()));
+        });
+    }
+}

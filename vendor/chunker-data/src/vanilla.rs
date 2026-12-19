@@ -17,6 +17,14 @@ use crate::{McVersion, PackSource};
 
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
+pub fn generated_worldgen_bytes(version: McVersion) -> Option<&'static [u8]> {
+    match version {
+        McVersion::V1_18_2 => Some(include_bytes!("../data/1.18.2/worldgen.zip").as_slice()),
+        McVersion::V1_19 => Some(include_bytes!("../data/1.19/worldgen.zip").as_slice()),
+        _ => None,
+    }
+}
+
 /// The inner server jar (the one with `data/` and classes) loaded in memory.
 pub struct ServerJar {
     pub version: McVersion,
@@ -35,18 +43,19 @@ impl ServerJar {
     }
 
     pub fn generated_worldgen_pack(&self) -> Result<Option<PackSource>> {
-        let (bytes, label): (Arc<[u8]>, &str) = match self.version {
-            McVersion::V1_18_2 => (
-                include_bytes!("../data/1.18.2/worldgen.zip").as_slice().into(),
-                "generated 1.18.2 worldgen tables",
-            ),
-            McVersion::V1_19 => (
-                include_bytes!("../data/1.19/worldgen.zip").as_slice().into(),
-                "generated 1.19 worldgen tables",
-            ),
+        let Some(bytes) = generated_worldgen_bytes(self.version) else {
+            return Ok(None);
+        };
+        let label = match self.version {
+            McVersion::V1_18_2 => "generated 1.18.2 worldgen tables",
+            McVersion::V1_19 => "generated 1.19 worldgen tables",
             _ => return Ok(None),
         };
-        Ok(Some(PackSource::zip_bytes(label, bytes, "")?))
+        Ok(Some(PackSource::zip_bytes(
+            label,
+            Arc::from(bytes),
+            "",
+        )?))
     }
 
     /// A built-in feature pack (`data/minecraft/datapacks/<name>/`), e.g. `trade_rebalance`.

@@ -290,6 +290,8 @@ enum Command {
         #[arg(long, default_value = "stats")]
         action: String,
         #[arg(long)]
+        category: Option<String>,
+        #[arg(long)]
         cache_dir: Option<PathBuf>,
         #[arg(long)]
         max_bytes: Option<u64>,
@@ -726,18 +728,7 @@ fn cmd_biomes(
 }
 
 fn is_region_grid_kind(kind: StructureKind) -> bool {
-    !matches!(
-        kind,
-        StructureKind::Stronghold
-            | StructureKind::DesertWell
-            | StructureKind::Geode
-            | StructureKind::EndGateway
-            | StructureKind::EndIsland
-            | StructureKind::WorldSpawn
-            | StructureKind::Dungeon
-            | StructureKind::Ravine
-            | StructureKind::BlueIceIceberg
-    )
+    kind != StructureKind::Stronghold && !kind.is_non_structure() && !kind.is_world_spawn()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -754,6 +745,14 @@ fn cmd_structures(
     verify: bool,
     json: bool,
 ) -> Result<()> {
+    if !center_x.is_finite() || !center_z.is_finite() || !radius.is_finite() {
+        bail!("center and radius must be finite numbers");
+    }
+    if center_x.abs() > 30_000_000.0 || center_z.abs() > 30_000_000.0 || radius > 30_000_000.0 {
+        bail!(
+            "center and radius must stay within the Minecraft world border (+/- 30,000,000 blocks)"
+        );
+    }
     let entry = java_version(version_id)?;
     if entry.backend == "chunker-worldgen" {
         if list {
@@ -1189,11 +1188,11 @@ fn cmd_structures(
     let max_rz = (center_chunk_z + radius_chunks).div_euclid(region_size);
     let count_x = max_rx - min_rx + 1;
     let count_z = max_rz - min_rz + 1;
-    if count_x * count_z > 2_500_000 {
-        bail!(
-            "search area covers {} regions; reduce --radius",
-            count_x * count_z
-        );
+    let region_count = count_x
+        .checked_mul(count_z)
+        .ok_or_else(|| anyhow!("search area is too large"))?;
+    if region_count > 2_500_000 {
+        bail!("search area covers {region_count} regions; reduce --radius");
     }
     let mut generator = if attempts_only {
         None
@@ -1253,30 +1252,8 @@ fn cmd_structures(
             .then(a.1.cmp(&b.1))
     });
     found.truncate(limit);
-    let modern_approx = version.id != "b1.7"
-        && version.id != "b1.8"
-        && !matches!(
-            version.id,
-            "1.0"
-                | "1.1"
-                | "1.2"
-                | "1.3"
-                | "1.4"
-                | "1.5"
-                | "1.6"
-                | "1.7"
-                | "1.8"
-                | "1.9"
-                | "1.10"
-                | "1.11"
-                | "1.12"
-                | "1.13"
-                | "1.14"
-                | "1.15"
-                | "1.16.1"
-                | "1.16"
-                | "1.17"
-        );
+    let modern_approx = version.capability(Aspect::StructureViability)
+        == mcseedr_core::CapabilityLevel::Approximate;
     if json {
         let rows: Vec<serde_json::Value> = found
             .iter()
@@ -1436,7 +1413,7 @@ fn cmd_slime(
         let rows: Vec<serde_json::Value> = found
             .iter()
             .take(limit)
-            .map(|(_, cx, cz)| serde_json::json!({"chunk_x": cx, "chunk_z": cz, "block_x": cx * 16, "block_z": cz * 16}))
+            .map(|(_, cx, cz)| serde_json::json!({"chunk_x": cx, "chunk_z": cz, "block_x": i64::from(*cx) * 16, "block_z": i64::from(*cz) * 16}))
             .collect();
         println!(
             "{}",
@@ -1462,14 +1439,18 @@ fn cmd_slime(
                 "seed-based pattern"
             },
             seed.signed(),
-            center_chunk_x - radius,
-            center_chunk_x + radius,
-            center_chunk_z - radius,
-            center_chunk_z + radius,
+            i64::from(center_chunk_x) - i64::from(radius),
+            i64::from(center_chunk_x) + i64::from(radius),
+            i64::from(center_chunk_z) - i64::from(radius),
+            i64::from(center_chunk_z) + i64::from(radius),
             counts
         );
         for (_, cx, cz) in found.iter().take(limit) {
-            println!("  chunk ({cx}, {cz})  blocks ({}, {})", cx * 16, cz * 16);
+            println!(
+                "  chunk ({cx}, {cz})  blocks ({}, {})",
+                i64::from(*cx) * 16,
+                i64::from(*cz) * 16
+            );
         }
         if edition == Edition::Bedrock {
             println!("level: Compatible (fixed Bedrock pattern, independent of the world seed)");
@@ -1700,9 +1681,32 @@ fn cmd_render(
     json: bool,
 ) -> Result<()> {
     require_26_3(version_id)?;
+    if !yaw.is_finite()
+        || !pitch.is_finite()
+        || !distance.is_finite()
+        || !fov.is_finite()
+        || !fog_start.is_finite()
+        || !fog_end.is_finite()
+    {
+        bail!(
+            "--yaw, --pitch, --distance, --fov, --fog-start and --fog-end must be finite numbers"
+        );
+    }
     if !(0..=12).contains(&chunk_radius) {
         bail!("--chunk-radius must be between 0 and 12");
     }
+    let min_cx = chunk_x
+        .checked_sub(chunk_radius + 1)
+        .ok_or_else(|| anyhow!("chunk_x is out of range"))?;
+    let max_cx = chunk_x
+        .checked_add(chunk_radius + 1)
+        .ok_or_else(|| anyhow!("chunk_x is out of range"))?;
+    let min_cz = chunk_z
+        .checked_sub(chunk_radius + 1)
+        .ok_or_else(|| anyhow!("chunk_z is out of range"))?;
+    let max_cz = chunk_z
+        .checked_add(chunk_radius + 1)
+        .ok_or_else(|| anyhow!("chunk_z is out of range"))?;
     if width == 0
         || height == 0
         || width > 8192
@@ -1726,8 +1730,8 @@ fn cmd_render(
     let side_with_border = side + 2;
     let mut chunks = Vec::with_capacity((side_with_border * side_with_border) as usize);
     let mut chunk_indices: HashMap<(i64, i64), usize> = HashMap::new();
-    for cz in chunk_z - chunk_radius - 1..=chunk_z + chunk_radius + 1 {
-        for cx in chunk_x - chunk_radius - 1..=chunk_x + chunk_radius + 1 {
+    for cz in min_cz..=max_cz {
+        for cx in min_cx..=max_cx {
             let index = chunks.len();
             chunks.push(generator.generate(cx, cz)?);
             chunk_indices.insert((cx, cz), index);
@@ -1753,6 +1757,7 @@ fn cmd_render(
         mapping: textures.as_ref().map(|entry| entry.atlas.mapping()),
         lighting: LightingMode::Full15,
         entity_variant: 0,
+        model_version: None,
     };
     let mut meshes = Vec::with_capacity((side * side) as usize);
     for cz in chunk_z - chunk_radius..=chunk_z + chunk_radius {
@@ -2082,12 +2087,13 @@ fn cmd_saved_export(file: Option<&Path>, out: &Path, chunksize: u32, json: bool)
                     "status".to_string(),
                     serde_json::json!("failed: empty seed"),
                 );
+                object.insert("structures".to_string(), serde_json::json!(0));
+                object.insert(
+                    "structure_status".to_string(),
+                    serde_json::json!("skipped: empty seed"),
+                );
+                object.insert("structure_file".to_string(), serde_json::Value::Null);
             }
-            rows.push(row);
-            continue;
-        }
-        if name.is_empty() && seed_text.is_empty() {
-            skipped += 1;
             rows.push(row);
             continue;
         }
@@ -2524,15 +2530,23 @@ fn run(cli: Cli) -> Result<()> {
         } => cmd_saved_export(file.as_deref(), &out, chunksize, json),
         Command::Cache {
             action,
+            category,
             cache_dir,
             max_bytes,
             json,
-        } => cmd_cache(&action, cache_dir.as_deref(), max_bytes, json),
+        } => cmd_cache(
+            &action,
+            category.as_deref(),
+            cache_dir.as_deref(),
+            max_bytes,
+            json,
+        ),
     }
 }
 
 fn cmd_cache(
     action: &str,
+    category: Option<&str>,
     cache_dir: Option<&Path>,
     max_bytes: Option<u64>,
     json: bool,
@@ -2542,31 +2556,72 @@ fn cmd_cache(
         .unwrap_or_else(default_cache_dir);
     let cache = ChunkDiskCache::new(&base, max_bytes.unwrap_or(DEFAULT_CHUNK_CACHE_BYTES));
     let normalized = action.trim().to_ascii_lowercase();
+    let report = mcseedr_core::cache::report_with_cache_dir(&base);
     match normalized.as_str() {
         "stats" | "status" => {
+            let prune = cache.prune_stale();
             let stats = cache.stats();
             if json {
+                let categories: Vec<_> = report
+                    .categories
+                    .iter()
+                    .map(|item| {
+                        let (files, bytes) = if item.id == "chunk-cache" {
+                            (stats.files, stats.bytes)
+                        } else {
+                            (item.files, item.bytes)
+                        };
+                        serde_json::json!({
+                            "id": item.id,
+                            "label": item.label,
+                            "path": item.path.display().to_string(),
+                            "files": files,
+                            "bytes": bytes,
+                            "clearable": item.clearable,
+                            "protected": item.protected,
+                            "note": item.note,
+                        })
+                    })
+                    .collect();
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "path": cache.root().display().to_string(),
+                        "category": cache.root().display().to_string(),
                         "files": stats.files,
                         "bytes": stats.bytes,
                         "limit_bytes": cache.max_bytes(),
+                        "pruned_files": prune.files,
+                        "pruned_bytes": prune.bytes,
+                        "categories": categories,
                     }))?
                 );
             } else {
                 println!(
-                    "Chunk cache {}: {} file(s), {:.1} MiB (limit {:.1} MiB)",
+                    "Chunk cache {}: {} file(s), {:.1} MiB (limit {:.1} MiB); pruned {} stale file(s), {:.1} MiB",
                     cache.root().display(),
                     stats.files,
                     stats.bytes as f64 / 1_048_576.0,
-                    cache.max_bytes() as f64 / 1_048_576.0
+                    cache.max_bytes() as f64 / 1_048_576.0,
+                    prune.files,
+                    prune.bytes as f64 / 1_048_576.0
                 );
+                for item in &report.categories {
+                    println!(
+                        "{:<22} {:>8.1} MiB  {:>6} files  {}{}",
+                        item.label,
+                        item.bytes as f64 / 1_048_576.0,
+                        item.files,
+                        item.path.display(),
+                        if item.protected { "  (protected)" } else { "" }
+                    );
+                }
             }
         }
         "trim" | "prune" => {
+            let stale = cache.prune_stale();
             let stats = cache.trim();
+            let temp = mcseedr_core::cache::clean_autoplay_temp();
             if json {
                 println!(
                     "{}",
@@ -2575,31 +2630,79 @@ fn cmd_cache(
                         "files": stats.files,
                         "bytes": stats.bytes,
                         "limit_bytes": cache.max_bytes(),
+                        "stale_files_removed": stale.files,
+                        "stale_bytes_removed": stale.bytes,
+                        "autoplay_temp_files_removed": temp.files,
+                        "autoplay_temp_bytes_removed": temp.bytes,
+                        "protected": ["saved-data", "exports", "jars", "mappings"],
                     }))?
                 );
             } else {
                 println!(
-                    "Trimmed chunk cache {} to {} file(s), {:.1} MiB",
+                    "Trimmed chunk cache {} to {} file(s), {:.1} MiB; removed {} stale file(s) and {} autoplay temp file(s); saved seeds, exports, jars and mappings kept",
                     cache.root().display(),
                     stats.files,
-                    stats.bytes as f64 / 1_048_576.0
+                    stats.bytes as f64 / 1_048_576.0,
+                    stale.files,
+                    temp.files
                 );
             }
         }
         "clear" | "reset" => {
-            cache
-                .clear()
-                .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
+            let chosen = category.unwrap_or("safe");
+            let cleaned = if cache_dir.is_some() && chosen.eq_ignore_ascii_case("chunk-cache") {
+                let stats = cache.stats();
+                cache
+                    .clear()
+                    .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
+                mcseedr_core::cache::CacheCleanup {
+                    files: stats.files,
+                    bytes: stats.bytes,
+                }
+            } else if cache_dir.is_some() && chosen.eq_ignore_ascii_case("safe") {
+                let stats = cache.stats();
+                cache
+                    .clear()
+                    .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
+                let temp = mcseedr_core::cache::clean_autoplay_temp();
+                mcseedr_core::cache::CacheCleanup {
+                    files: stats.files + temp.files,
+                    bytes: stats.bytes + temp.bytes,
+                }
+            } else if cache_dir.is_some() {
+                anyhow::bail!(
+                    "--cache-dir with clear only supports chunk-cache and safe; other categories use the default MCSEEDR folders"
+                );
+            } else {
+                mcseedr_core::cache::clear_category(chosen).map_err(|err| anyhow!(err))?
+            };
+            let cleared_path = match chosen.trim().to_ascii_lowercase().as_str() {
+                "jars" => mcseedr_core::cache::default_jars_dir(),
+                "mappings" => mcseedr_core::cache::default_mappings_dir(),
+                "version-cache" | "all" => default_cache_dir(),
+                "autoplay-temp" => mcseedr_core::cache::autoplay_temp_dir(),
+                _ => cache.root().to_path_buf(),
+            };
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
-                        "path": cache.root().display().to_string(),
+                        "path": cleared_path.display().to_string(),
+                        "category": chosen,
                         "cleared": true,
+                        "files_removed": cleaned.files,
+                        "bytes_removed": cleaned.bytes,
+                        "protected": ["saved-data", "exports"],
                     }))?
                 );
             } else {
-                println!("Cleared chunk cache {}", cache.root().display());
+                println!(
+                    "Cleared {} in {}: {} file(s), {:.1} MiB; saved seeds and exports kept",
+                    chosen,
+                    cleared_path.display(),
+                    cleaned.files,
+                    cleaned.bytes as f64 / 1_048_576.0
+                );
             }
         }
         other => bail!("unknown cache action {other}; use stats, trim or clear"),
@@ -2663,9 +2766,25 @@ fn cmd_textures(
     let textures = BlockTextures::load_from_client_jar(&jar)
         .ok_or_else(|| anyhow!("no block textures or models found in {}", jar.display()))?;
     if let Some(out) = out {
-        let pixels = &textures.atlas.mip_levels[0];
-        let mut rgb = vec![0u8; (textures.atlas.width * textures.atlas.height * 3) as usize];
-        for (index, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let width = textures.atlas.width as usize;
+        let height = textures.atlas.height as usize;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|value| value.checked_mul(4))
+            .ok_or_else(|| anyhow!("atlas dimensions overflow"))?;
+        let pixels = textures
+            .atlas
+            .mip_levels
+            .first()
+            .ok_or_else(|| anyhow!("atlas has no base mip level"))?;
+        if pixels.len() < expected {
+            bail!(
+                "atlas base mip level has {} bytes, expected at least {expected}",
+                pixels.len()
+            );
+        }
+        let mut rgb = vec![0u8; width * height * 3];
+        for (index, pixel) in pixels[..expected].as_chunks::<4>().0.iter().enumerate() {
             rgb[index * 3..index * 3 + 3].copy_from_slice(&pixel[..3]);
         }
         write_png(out, textures.atlas.width, textures.atlas.height, &rgb)?;
@@ -2729,6 +2848,9 @@ fn cmd_entities(
     cell: usize,
     json: bool,
 ) -> Result<()> {
+    if cell > 512 {
+        bail!("--cell must be at most 512 pixels");
+    }
     let entry = java_version(version_id)?;
     let jar = resolve_client_jar(entry, jars_dir, client_jar)?;
     let textures = BlockTextures::load_from_client_jar(&jar)

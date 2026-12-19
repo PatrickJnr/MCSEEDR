@@ -189,6 +189,7 @@ impl TerrainGenerator {
             neighbors.beardifier.clone(),
         ) else {
             chunk.prime_heightmaps(&HeightmapKind::FINAL);
+            chunk.prime_heightmaps(&HeightmapKind::WORLDGEN);
             return;
         };
         let t = t.lap(profile::Phase::NoiseSetup);
@@ -225,6 +226,7 @@ impl TerrainGenerator {
             );
         }
         let t = t.lap(profile::Phase::Surface);
+        chunk.prime_heightmaps(&HeightmapKind::WORLDGEN);
 
         self.generate_carvers(chunk, &mut nc, gen_ctx);
         let t = t.lap(profile::Phase::Carvers);

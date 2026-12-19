@@ -19,18 +19,16 @@ impl ChunkPos {
     }
 
     pub const fn block_x(self) -> i64 {
-        self.x * 16
+        self.x.saturating_mul(16)
     }
 
     pub const fn block_z(self) -> i64 {
-        self.z * 16
+        self.z.saturating_mul(16)
     }
 
     pub const fn region(self, region_size: i64) -> (i64, i64) {
-        (
-            self.x.div_euclid(region_size),
-            self.z.div_euclid(region_size),
-        )
+        let size = if region_size == 0 { 1 } else { region_size };
+        (self.x.div_euclid(size), self.z.div_euclid(size))
     }
 }
 

@@ -1,4 +1,5 @@
 pub mod biome;
+pub mod cache;
 pub mod coords;
 pub mod dimension;
 pub mod edition;
@@ -23,6 +24,7 @@ pub use version::{
     matrix_markdown,
 };
 pub use voxel::{
-    AtlasAnimation, AtlasImage, AtlasMapping, BlockModel, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
-    ENTITY_KINDS, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid, VoxelSource, entity_slot,
+    AtlasAnimation, AtlasImage, AtlasMapping, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y,
+    ENTITY_ATLAS_SIZE, ENTITY_KINDS, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid, VoxelSource,
+    entity_slot,
 };

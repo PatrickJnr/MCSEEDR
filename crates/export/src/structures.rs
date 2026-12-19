@@ -154,11 +154,38 @@ pub fn structure_rows_for_saved_seed(
         let center_chunk_x = (center_x / 16.0).floor() as i64;
         let center_chunk_z = (center_z / 16.0).floor() as i64;
         let radius_chunks = (radius / 16.0).ceil().max(0.0) as i64;
-        let min_rx = (center_chunk_x - radius_chunks).div_euclid(region_size);
-        let max_rx = (center_chunk_x + radius_chunks).div_euclid(region_size);
-        let min_rz = (center_chunk_z - radius_chunks).div_euclid(region_size);
-        let max_rz = (center_chunk_z + radius_chunks).div_euclid(region_size);
-        let count = (max_rx - min_rx + 1) * (max_rz - min_rz + 1);
+        let range_error = || {
+            format!(
+                "Search area for {} is outside the supported range. Reduce the radius.",
+                kind.label()
+            )
+        };
+        let min_rx = center_chunk_x
+            .checked_sub(radius_chunks)
+            .ok_or_else(range_error)?
+            .div_euclid(region_size);
+        let max_rx = center_chunk_x
+            .checked_add(radius_chunks)
+            .ok_or_else(range_error)?
+            .div_euclid(region_size);
+        let min_rz = center_chunk_z
+            .checked_sub(radius_chunks)
+            .ok_or_else(range_error)?
+            .div_euclid(region_size);
+        let max_rz = center_chunk_z
+            .checked_add(radius_chunks)
+            .ok_or_else(range_error)?
+            .div_euclid(region_size);
+        let count = max_rx
+            .checked_sub(min_rx)
+            .and_then(|value| value.checked_add(1))
+            .and_then(|width| {
+                max_rz
+                    .checked_sub(min_rz)
+                    .and_then(|value| value.checked_add(1))
+                    .and_then(|height| width.checked_mul(height))
+            })
+            .ok_or_else(range_error)?;
         if count > 12_000 {
             return Err(format!(
                 "Search area covers {count} regions for {}. Reduce the radius.",
@@ -267,6 +294,20 @@ mod tests {
         );
         let json: serde_json::Value = serde_json::from_str(&structure_rows_json(&rows)).unwrap();
         assert_eq!(json.as_array().unwrap().len(), rows.len());
+    }
+
+    #[test]
+    fn structure_rows_reject_extreme_search_area() {
+        let err = structure_rows_for_saved_seed(
+            "1.17",
+            "dasboot",
+            Dimension::Overworld,
+            [f64::MAX, 0.0],
+            f64::MAX,
+            5,
+        )
+        .unwrap_err();
+        assert!(err.contains("outside the supported range"));
     }
 
     #[test]

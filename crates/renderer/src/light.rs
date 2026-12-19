@@ -19,11 +19,11 @@ impl LightVolume {
         max_y: i32,
         max_y_limit: Option<i32>,
     ) -> Self {
-        let height = (max_y - min_y).max(0);
+        let height = max_y.saturating_sub(min_y).max(0);
         let total = height as usize * CELLS;
         let mut opaque = vec![false; total];
         let mut emission = vec![0u8; total];
-        let limit = max_y_limit.map(|value| value.min(max_y - 1));
+        let limit = max_y_limit.map(|value| value.min(max_y.saturating_sub(1)));
         for dz in -1..=1i32 {
             for dx in -1..=1i32 {
                 let Some(source) = sources[((dz + 1) * 3 + (dx + 1)) as usize] else {

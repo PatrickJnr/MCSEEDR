@@ -6,6 +6,11 @@ pub fn default_cache_dir() -> PathBuf {
     {
         return PathBuf::from(value);
     }
+    if let Some(value) = std::env::var_os("MCSEEDR_USER_DIR")
+        && !value.is_empty()
+    {
+        return PathBuf::from(value).join("cache");
+    }
     if cfg!(target_os = "windows")
         && let Some(local) = std::env::var_os("LOCALAPPDATA")
     {

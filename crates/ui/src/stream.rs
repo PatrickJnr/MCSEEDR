@@ -1,11 +1,13 @@
 use chunker_data::McVersion;
 use mcseedr_core::{AtlasMapping, ChunkPos, Dimension, Seed, VoxelSource};
 use mcseedr_java::{
-    BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
-    FluidKind, Java263Data, Java263Generator, chunk_cache_key, jar_fingerprint,
+    BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
+    DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, chunk_cache_key,
+    jar_fingerprint,
 };
 use mcseedr_renderer::{
     GpuChunkMesh, GpuMeshOptions, LightingMode, RenderChunk, mesh_gpu_chunk, mesh_gpu_lod_with,
+    model_version_key,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -244,7 +246,9 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 };
             }
         };
-        if queue.epoch.load(Ordering::Relaxed) != job.epoch() {
+        if queue.shutdown.load(Ordering::Relaxed)
+            || queue.epoch.load(Ordering::Relaxed) != job.epoch()
+        {
             continue;
         }
         match job {
@@ -499,6 +503,7 @@ pub struct ChunkStreamer {
     queue: Arc<Queue>,
     results: mpsc::Receiver<JobResult>,
     workers: usize,
+    worker_handles: Vec<thread::JoinHandle<()>>,
     epoch: u64,
     config: Option<ActiveConfig>,
     config_id: u64,
@@ -546,17 +551,22 @@ impl ChunkStreamer {
             shutdown: AtomicBool::new(false),
         });
         let (tx, results) = mpsc::channel();
+        let mut worker_handles = Vec::with_capacity(workers);
         for index in 0..workers {
             let queue = queue.clone();
             let tx = tx.clone();
-            let _ = thread::Builder::new()
+            if let Ok(handle) = thread::Builder::new()
                 .name(format!("mcseedr-worker-{index}"))
-                .spawn(move || worker_loop(queue, tx));
+                .spawn(move || worker_loop(queue, tx))
+            {
+                worker_handles.push(handle);
+            }
         }
         Self {
             queue,
             results,
             workers,
+            worker_handles,
             epoch: 0,
             config: None,
             config_id: 0,
@@ -632,6 +642,20 @@ impl ChunkStreamer {
         self.gen_samples = 0;
         self.mesh_samples = 0;
         self.last_error = None;
+    }
+
+    pub fn invalidate_meshes(&mut self) {
+        self.bump_epoch();
+        self.meshes.clear();
+        self.mesh_order.clear();
+        self.inflight_mesh.clear();
+        self.inflight_data.clear();
+        self.inflight_tiles.clear();
+        self.wanted_mesh.clear();
+        self.wanted_near_render.clear();
+        self.wanted_lod_mesh.clear();
+        self.fallback_mesh.clear();
+        self.last_center = None;
     }
 
     pub fn stop(&mut self) {
@@ -1124,6 +1148,7 @@ impl ChunkStreamer {
                         mapping,
                         lighting,
                         entity_variant: 0,
+                        model_version: model_version_key(&config.version_id),
                     },
                 });
             }
@@ -1312,6 +1337,38 @@ impl ChunkStreamer {
         self.data.get(key)
     }
 
+    pub fn biome_entry_at(&self, x: i32, y: i32, z: i32) -> Option<&BiomeEntry> {
+        let config = self.config.as_ref()?;
+        let chunk_x = (x as i64).div_euclid(16);
+        let chunk_z = (z as i64).div_euclid(16);
+        let key = DataKey {
+            seed: config.seed.bits(),
+            dimension: config.dimension,
+            pos: ChunkPos::new(chunk_x, chunk_z),
+        };
+        let chunk = self.data.get(&key)?;
+        let local_x = x - (chunk_x * 16) as i32;
+        let local_z = z - (chunk_z * 16) as i32;
+        chunk.biome_at(local_x, y, local_z)
+    }
+
+    pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
+        let config = self.config.as_ref()?;
+        let chunk_x = (x as i64).div_euclid(16);
+        let chunk_z = (z as i64).div_euclid(16);
+        let key = DataKey {
+            seed: config.seed.bits(),
+            dimension: config.dimension,
+            pos: ChunkPos::new(chunk_x, chunk_z),
+        };
+        let chunk = self.data.get(&key)?;
+        let local_x = x - (chunk_x * 16) as i32;
+        let local_z = z - (chunk_z * 16) as i32;
+        chunk
+            .biome_at(local_x, y, local_z)
+            .map(|biome| biome.name.clone())
+    }
+
     pub fn near_chunk_keys(&self) -> Vec<DataKey> {
         self.wanted_near_render
             .iter()
@@ -1397,15 +1454,15 @@ impl ChunkStreamer {
             }
             if t_max_x <= t_max_y && t_max_x <= t_max_z {
                 travelled = t_max_x;
-                x += step_x;
+                x = x.saturating_add(step_x);
                 t_max_x += delta_x;
             } else if t_max_y <= t_max_z {
                 travelled = t_max_y;
-                y += step_y;
+                y = y.saturating_add(step_y);
                 t_max_y += delta_y;
             } else {
                 travelled = t_max_z;
-                z += step_z;
+                z = z.saturating_add(step_z);
                 t_max_z += delta_z;
             }
             if travelled > max_distance {
@@ -1422,6 +1479,9 @@ impl Drop for ChunkStreamer {
         self.queue.epoch.fetch_add(1, Ordering::Relaxed);
         self.queue.clear_jobs();
         self.queue.cv.notify_all();
+        for handle in self.worker_handles.drain(..) {
+            let _ = handle.join();
+        }
     }
 }
 

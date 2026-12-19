@@ -2,6 +2,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use mcseedr_core::AtlasImage;
 use mcseedr_renderer::{Camera, FrameGlobals, RenderChunk, TranslucencyState, VoxelRenderer};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub struct ReadbackImage {
@@ -23,6 +24,8 @@ struct PendingReadback {
     bgra: bool,
     srgb: bool,
     requested: bool,
+    mapped: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
     globals: FrameGlobals,
     camera: Camera,
 }
@@ -58,6 +61,9 @@ pub struct GpuStats {
     pub translucent_triangles_drawn: u64,
     pub translucency: TranslucencyState,
     pub translucent_resorts: u64,
+    pub animating_chunks: usize,
+    pub leaving_chunks: usize,
+    pub min_settle: f32,
     pub rendered_frames: u64,
     pub last_render_us: f32,
 }
@@ -101,27 +107,50 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             if let Some(pending) = state.pending.as_mut() {
                 if !pending.requested {
                     let buffer = pending.buffer.clone();
-                    buffer.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+                    let mapped = pending.mapped.clone();
+                    let failed = pending.failed.clone();
+                    buffer
+                        .slice(..)
+                        .map_async(wgpu::MapMode::Read, move |result| {
+                            if result.is_ok() {
+                                mapped.store(true, Ordering::Release);
+                            } else {
+                                failed.store(true, Ordering::Release);
+                            }
+                        });
                     pending.requested = true;
-                }
-                let _ = device.poll(wgpu::PollType::Poll);
-                let read = pending.buffer.slice(..).get_mapped_range();
-                if let Ok(data) = read {
-                    let pixels = data.to_vec();
-                    drop(data);
-                    pending.buffer.unmap();
-                    let image = ReadbackImage {
-                        width: pending.width,
-                        height: pending.height,
-                        bytes_per_row: pending.bytes_per_row,
-                        pixels,
-                        bgra: pending.bgra,
-                        srgb: pending.srgb,
-                        globals: pending.globals.clone(),
-                        camera: pending.camera,
-                    };
-                    state.result = Some(Ok(image));
-                    state.pending = None;
+                    let _ = device.poll(wgpu::PollType::Poll);
+                } else {
+                    let _ = device.poll(wgpu::PollType::Poll);
+                    if pending.failed.load(Ordering::Acquire) {
+                        state.result = Some(Err("readback map failed".to_string()));
+                        state.pending = None;
+                    } else if pending.mapped.load(Ordering::Acquire) {
+                        let read = pending.buffer.slice(..).get_mapped_range();
+                        match read {
+                            Ok(data) => {
+                                let pixels = data.to_vec();
+                                drop(data);
+                                pending.buffer.unmap();
+                                let image = ReadbackImage {
+                                    width: pending.width,
+                                    height: pending.height,
+                                    bytes_per_row: pending.bytes_per_row,
+                                    pixels,
+                                    bgra: pending.bgra,
+                                    srgb: pending.srgb,
+                                    globals: pending.globals.clone(),
+                                    camera: pending.camera,
+                                };
+                                state.result = Some(Ok(image));
+                                state.pending = None;
+                            }
+                            Err(err) => {
+                                state.result = Some(Err(format!("readback failed: {err}")));
+                                state.pending = None;
+                            }
+                        }
+                    }
                 }
             }
             if state.requested && state.pending.is_none() {
@@ -137,6 +166,8 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                         bgra,
                         srgb,
                         requested: false,
+                        mapped: Arc::new(AtomicBool::new(false)),
+                        failed: Arc::new(AtomicBool::new(false)),
                         globals: self.globals.clone(),
                         camera: self.camera,
                     });
@@ -154,6 +185,9 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             stats.translucent_triangles_drawn = frame.translucent_triangles_drawn;
             stats.translucency = frame.translucency;
             stats.translucent_resorts = frame.translucent_resorts;
+            stats.animating_chunks = frame.animating_chunks;
+            stats.leaving_chunks = frame.leaving_chunks;
+            stats.min_settle = frame.min_settle;
             stats.rendered_frames += 1;
             stats.last_render_us = started.elapsed().as_secs_f32() * 1_000_000.0;
         }

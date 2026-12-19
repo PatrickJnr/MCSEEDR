@@ -1,0 +1,2936 @@
+use super::*;
+
+impl McseedrApp {
+    pub(super) fn build_autoplay_layer_chunk(&self) -> Option<RenderChunk> {
+        let atlas = self.atlas.as_ref()?;
+        let mapping = atlas.mapping();
+        let block = |layer: u8, color: [u8; 3]| VoxelBlock {
+            color,
+            air: false,
+            opaque: false,
+            full_cube: false,
+            fluid: VoxelFluid::None,
+            face_tiles: [0; 6],
+            plant_tile: 0,
+            tint: [255, 255, 255],
+            top_tint: [255, 255, 255],
+            cactus: false,
+            model_id: 0,
+            waterlogged: false,
+            emission: 15,
+            fluid_tile: 0,
+            layer,
+            tint_kind: 0,
+        };
+        let source = AutoplayLayerSource {
+            blocks: vec![
+                (2, 63, 8, block(1, [20, 5, 35])),
+                (5, 63, 8, block(2, [60, 40, 100])),
+                (8, 63, 8, block(3, [150, 220, 255])),
+                (11, 63, 8, block(4, [65, 160, 220])),
+                (14, 63, 8, block(5, [90, 80, 70])),
+            ],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&source),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(
+            &sources,
+            &GpuMeshOptions {
+                max_y: None,
+                lod_step: 1,
+                mapping: Some(mapping),
+                lighting: LightingMode::Simple,
+                entity_variant: 0,
+                model_version: Some("26.3"),
+            },
+        );
+        Some(RenderChunk {
+            id: u64::MAX - 18,
+            origin: [0.0, 0.0, 0.0],
+            bounds_min: mesh.bounds_min,
+            bounds_max: mesh.bounds_max,
+            mesh: Arc::new(mesh),
+        })
+    }
+
+    pub(super) fn build_autoplay_entity_chunk(&self) -> Option<RenderChunk> {
+        let atlas = self.atlas.as_ref()?;
+        let mapping = atlas.mapping();
+        let source = AutoplayEntitySource {
+            entities: vec![
+                SimpleEntity {
+                    kind: "slime".to_string(),
+                    x: 6.5,
+                    y: 120.0,
+                    z: 8.5,
+                    yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
+                },
+                SimpleEntity {
+                    kind: "phantom".to_string(),
+                    x: 8.5,
+                    y: 120.0,
+                    z: 8.5,
+                    yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
+                },
+                SimpleEntity {
+                    kind: "ghast".to_string(),
+                    x: 10.5,
+                    y: 120.0,
+                    z: 8.5,
+                    yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
+                },
+            ],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&source),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(
+            &sources,
+            &GpuMeshOptions {
+                max_y: None,
+                lod_step: 1,
+                mapping: Some(mapping),
+                lighting: LightingMode::Simple,
+                entity_variant: 0,
+                model_version: mcseedr_renderer::model_version_key(&self.version_key),
+            },
+        );
+        Some(RenderChunk {
+            id: u64::MAX - 17,
+            origin: [0.0, 0.0, 0.0],
+            bounds_min: mesh.bounds_min,
+            bounds_max: mesh.bounds_max,
+            mesh: Arc::new(mesh),
+        })
+    }
+
+    pub(super) fn clear_autoplay_world(&mut self) {
+        self.autoplay_entities = false;
+        self.autoplay_entity_chunk = None;
+    }
+
+    pub(super) fn reset_visual_stage(&mut self) {
+        if let Some(autoplay) = &mut self.autoplay {
+            autoplay.visual_step = 0;
+            autoplay.visual_timer = 0.0;
+        }
+    }
+
+    pub(super) fn setup_biome_view(
+        &mut self,
+        ctx: &egui::Context,
+        dimension: Dimension,
+        target: [f64; 3],
+        yaw: f64,
+        pitch: f64,
+        distance: f64,
+    ) {
+        if self.dimension != dimension {
+            self.dimension = dimension;
+            self.apply_world_change(ctx, true);
+        }
+        self.panel_open = false;
+        self.view_mode = ViewMode::Surface;
+        self.applied_cut = None;
+        self.animations = true;
+        self.time_cycle = false;
+        self.time_of_day = 0.25;
+        self.weather = false;
+        self.camera_mode = CameraMode::Orbit;
+        self.iso_enabled = false;
+        self.autoplay_entities = false;
+        self.autoplay_entity_chunk = None;
+        self.orbit_target = target;
+        self.orbit_goal_target = target;
+        self.orbit_yaw = yaw;
+        self.orbit_goal_yaw = yaw;
+        self.orbit_pitch = pitch;
+        self.orbit_goal_pitch = pitch;
+        self.orbit_distance = distance;
+        self.orbit_goal_distance = distance;
+        self.pending_auto_y = true;
+        self.reset_visual_stage();
+    }
+
+    pub(super) fn autoplay_report(&mut self, stage: usize) {
+        let Some(autoplay) = &mut self.autoplay else {
+            return;
+        };
+        let mut frames = std::mem::take(&mut autoplay.frames);
+        let name = AUTOPLAY_STAGES[stage].0;
+        let gpu = self
+            .gpu_stats
+            .lock()
+            .map(|stats| stats.clone())
+            .unwrap_or_default();
+        if frames.is_empty() {
+            eprintln!(
+                "AUTOPLAY {stage} {name}: no frames, near {}/{} lod {}/{}",
+                self.stream_status.near_loaded,
+                self.stream_status.near_total,
+                self.stream_status.lod_loaded,
+                self.stream_status.lod_total
+            );
+            return;
+        }
+        frames.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let count = frames.len();
+        let avg = frames.iter().sum::<f32>() / count as f32;
+        let p50 = frames[count / 2];
+        let p95 = frames[((count as f32 * 0.95) as usize).min(count - 1)];
+        let p99 = frames[((count as f32 * 0.99) as usize).min(count - 1)];
+        let worst = frames[count - 1];
+        eprintln!(
+            "AUTOPLAY {stage} {name}: frames={count} fps={:.1} avg_ms={:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} worst_ms={:.2} near={}/{} lod={}/{} gpu_chunks={} tris={} panel={:?} view={:?} spin={:?} version={} search_rows={} search_ms={:.0} map_loading={}",
+            1.0 / avg,
+            avg * 1000.0,
+            p50 * 1000.0,
+            p95 * 1000.0,
+            p99 * 1000.0,
+            worst * 1000.0,
+            self.stream_status.near_loaded,
+            self.stream_status.near_total,
+            self.stream_status.lod_loaded,
+            self.stream_status.lod_total,
+            gpu.gpu_chunks,
+            gpu.triangles_drawn,
+            self.panel_name(),
+            self.dimension.label(),
+            self.camera_mode_label(),
+            self.version_key,
+            self.struct_results.len(),
+            self.search_last_ms,
+            self.map.loading
+        );
+        eprintln!(
+            "AUTOPLAY {stage} cut={:?} view_mode={:?} queued={} gen={} mesh={} avg_gen_ms={:.1} avg_mesh_ms={:.1} iso={} err={:?}",
+            self.applied_cut,
+            self.view_mode,
+            self.stream_status.queued_jobs,
+            self.stream_status.generated,
+            self.stream_status.meshed,
+            self.stream_status.avg_gen_ms,
+            self.stream_status.avg_mesh_ms,
+            self.iso_enabled,
+            self.stream_status.last_error
+        );
+    }
+
+    pub(super) fn autoplay_step(&mut self, ctx: &egui::Context) {
+        let Some(autoplay) = &self.autoplay else {
+            return;
+        };
+        let start_stage = std::env::var("MCSEEDR_AUTOPLAY_STAGE")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(0)
+            .min(AUTOPLAY_STAGES.len());
+        let offset: f32 = AUTOPLAY_STAGES
+            .iter()
+            .take(start_stage)
+            .map(|entry| entry.1)
+            .sum();
+        let elapsed = autoplay.start.elapsed().as_secs_f32() + offset;
+        let mut stage = 0usize;
+        let mut boundary = 0.0f32;
+        for (index, entry) in AUTOPLAY_STAGES.iter().enumerate() {
+            boundary += entry.1;
+            if elapsed < boundary {
+                stage = index;
+                break;
+            }
+            stage = index + 1;
+        }
+        if stage >= AUTOPLAY_STAGES.len() {
+            let pending = self
+                .autoplay
+                .as_ref()
+                .is_some_and(|autoplay| autoplay.stage < AUTOPLAY_STAGES.len());
+            if pending {
+                let last = AUTOPLAY_STAGES.len() - 1;
+                if self
+                    .autoplay
+                    .as_ref()
+                    .is_some_and(|autoplay| !autoplay.frames.is_empty())
+                {
+                    self.autoplay_report(last);
+                }
+                if let Some(autoplay) = &mut self.autoplay {
+                    autoplay.stage = AUTOPLAY_STAGES.len() + 1;
+                }
+            }
+            if pending {
+                if self.autoplay.is_some() {
+                    let _ = std::fs::remove_dir_all(cache_data::autoplay_temp_dir());
+                }
+                eprintln!("AUTOPLAY COMPLETE");
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        let previous = self
+            .autoplay
+            .as_ref()
+            .map(|autoplay| autoplay.stage)
+            .unwrap_or(0);
+        if stage > previous && previous < AUTOPLAY_STAGES.len() {
+            if previous > 0 || stage > 0 {
+                self.autoplay_report(previous);
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.stage = stage;
+                autoplay.frames.clear();
+            }
+            match stage {
+                1 => {
+                    self.show_panel(PanelKind::Biomes);
+                    self.refresh_map_key(ctx);
+                }
+                2 => {
+                    self.show_panel(PanelKind::Structures);
+                    self.execute_structure_search(false);
+                }
+                3 => {
+                    self.version_key = "1.21.4".to_string();
+                    self.apply_world_change(ctx, true);
+                    self.show_panel(PanelKind::Biomes);
+                    self.refresh_map_key(ctx);
+                }
+                4 => {
+                    self.show_panel(PanelKind::Structures);
+                    self.execute_structure_search(false);
+                }
+                5 => {
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.start_load(ctx, false);
+                    self.show_panel(PanelKind::World);
+                }
+                6 => {
+                    self.dimension = Dimension::Nether;
+                    self.apply_world_change(ctx, true);
+                }
+                7 => {
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                }
+                8 => {
+                    self.dimension = Dimension::Overworld;
+                    self.apply_world_change(ctx, true);
+                    self.show_panel(PanelKind::Display);
+                    self.orbit_goal_target = [0.5, self.orbit_goal_target[1], 0.5];
+                    self.orbit_goal_distance = 72.0;
+                    self.orbit_goal_yaw = 60.0;
+                    self.orbit_goal_pitch = 22.0;
+                }
+                9 => {
+                    self.show_panel(PanelKind::Pins);
+                    self.camera_mode = CameraMode::Fly;
+                    self.sync_fly_from_orbit();
+                    self.fly_speed = 24.0;
+                    let focus = self.focus_block();
+                    self.pins.push(Pin {
+                        name: "Lookout".to_string(),
+                        dimension: self.dimension,
+                        x: focus[0].floor() as i64,
+                        y: focus[1].floor() as i64,
+                        z: focus[2].floor() as i64,
+                    });
+                }
+                10 => {
+                    self.show_panel(PanelKind::GoTo);
+                    self.view_mode = ViewMode::Underground;
+                    self.y_slider = 56;
+                    self.applied_cut = Some(56);
+                }
+                11 => {
+                    self.show_panel(PanelKind::Help);
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                }
+                12 => {
+                    self.show_panel(PanelKind::Compare);
+                    self.compare_seed_a = "dasboot".to_string();
+                    self.compare_seed_b = "12345".to_string();
+                    self.compare_kind = StructureKind::Village;
+                    self.compare_radius = 2048.0;
+                    self.compare_limit = 10;
+                    self.execute_compare();
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.compare_step = 1;
+                    }
+                }
+                13 => {
+                    self.show_panel(PanelKind::World);
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.orbit_target = [12.5, 70.0, -8.5];
+                    self.orbit_goal_target = [12.5, 70.0, -8.5];
+                    self.saved_seeds_io_path = self
+                        .saved_seeds
+                        .path
+                        .with_file_name("saved-seeds-export.json")
+                        .display()
+                        .to_string();
+                    self.save_current_seed();
+                    eprintln!(
+                        "AUTOPLAY SAVED saved path={} entries={} name={:?} seed={:?} version={:?} dim={:?} pos={:?}",
+                        self.saved_seeds.path.display(),
+                        self.saved_seeds.entries.len(),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.name.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.seed.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.version.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.dimension),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .and_then(|entry| entry.position)
+                    );
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.saved_step = 1;
+                        autoplay.saved_timer = 0.0;
+                    }
+                }
+                14 => {
+                    self.panel_open = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.orbit_target = [8.5, 120.8, 8.5];
+                    self.orbit_goal_target = [8.5, 120.8, 8.5];
+                    self.orbit_yaw = 145.0;
+                    self.orbit_goal_yaw = 145.0;
+                    self.orbit_pitch = 12.0;
+                    self.orbit_goal_pitch = 12.0;
+                    self.orbit_distance = 8.0;
+                    self.orbit_goal_distance = 8.0;
+                    self.autoplay_entities = true;
+                    self.autoplay_entity_chunk = self.build_autoplay_entity_chunk();
+                    let stats = self
+                        .gpu_stats
+                        .lock()
+                        .map(|stats| stats.clone())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "AUTOPLAY GPU setup chunk={} entities=3 blend={} depth_write={} depth_compare={} cull={} chunk_order={} triangle_order={} alpha_cutoff={} gpu_chunks={} tris={} translucent_tris={}",
+                        self.autoplay_entity_chunk.is_some(),
+                        stats.translucency.blend,
+                        stats.translucency.depth_write,
+                        stats.translucency.depth_compare,
+                        stats.translucency.cull,
+                        stats.translucency.chunk_order,
+                        stats.translucency.triangle_order,
+                        stats.translucency.alpha_cutoff,
+                        stats.gpu_chunks,
+                        stats.triangles_drawn,
+                        stats.translucent_triangles_drawn
+                    );
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.gpu_step = 1;
+                        autoplay.gpu_timer = 0.0;
+                    }
+                }
+                15 => {
+                    self.show_panel(PanelKind::World);
+                    self.panel_open = true;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.saved_seeds.add(SavedSeed {
+                        name: "Autoplay Batch".to_string(),
+                        seed: "dasboot".to_string(),
+                        edition: Edition::Java,
+                        version: "26.3".to_string(),
+                        dimension: Dimension::Overworld,
+                        position: Some([12.5, 70.0, -8.5]),
+                    });
+                    self.persist_saved_seeds();
+                    self.saved_export_out = self
+                        .saved_seeds
+                        .path
+                        .with_file_name("saved-seeds-batch")
+                        .display()
+                        .to_string();
+                    self.start_saved_batch_export(ctx);
+                    eprintln!(
+                        "AUTOPLAY BATCH start entries={} out={}",
+                        self.saved_seeds.entries.len(),
+                        self.saved_export_out
+                    );
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.batch_step = 1;
+                        autoplay.batch_timer = 0.0;
+                    }
+                }
+                16 => {
+                    self.show_panel(PanelKind::World);
+                    self.panel_open = false;
+                    self.edition = Edition::Java;
+                    self.version_key = "1.21.4".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.apply_world_change(ctx, true);
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.texture_step = 1;
+                        autoplay.texture_timer = 0.0;
+                        autoplay.texture_atlas_a = 0;
+                        autoplay.texture_atlas_b = 0;
+                        autoplay.texture_entities_a = 0;
+                        autoplay.texture_entities_b = 0;
+                    }
+                }
+                17 => {
+                    self.panel_open = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.orbit_target = [8.5, 120.8, 8.5];
+                    self.orbit_goal_target = [8.5, 120.8, 8.5];
+                    self.orbit_yaw = 145.0;
+                    self.orbit_goal_yaw = 145.0;
+                    self.orbit_pitch = 12.0;
+                    self.orbit_goal_pitch = 12.0;
+                    self.orbit_distance = 8.0;
+                    self.orbit_goal_distance = 8.0;
+                    self.autoplay_entities = true;
+                    self.autoplay_entity_chunk = self.build_autoplay_entity_chunk();
+                    let stats = self
+                        .gpu_stats
+                        .lock()
+                        .map(|stats| stats.clone())
+                        .unwrap_or_default();
+                    let eye = self.orbit_eye();
+                    eprintln!(
+                        "AUTOPLAY CAMERA setup yaw={:.1} eye={:?} resorts={}",
+                        self.orbit_yaw, eye, stats.translucent_resorts
+                    );
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.camera_step = 1;
+                        autoplay.camera_timer = 0.0;
+                        autoplay.camera_resorts_before = stats.translucent_resorts;
+                        autoplay.camera_resorts_after = stats.translucent_resorts;
+                    }
+                }
+                18 => {
+                    self.panel_open = false;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.animations = true;
+                    self.autoplay_entities = false;
+                    self.autoplay_entity_chunk = None;
+                    self.pins.clear();
+                    self.apply_world_change(ctx, true);
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.goto_step = 1;
+                        autoplay.goto_timer = 0.0;
+                    }
+                    eprintln!(
+                        "AUTOPLAY GOTO load seed={} version={} target={:?} world_active={}",
+                        self.seed_text, self.version_key, self.orbit_goal_target, self.world_active
+                    );
+                }
+                19 => {
+                    self.panel_open = false;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Underground;
+                    self.y_slider = 320;
+                    self.applied_cut = Some(320);
+                    self.animations = true;
+                    self.autoplay_entities = false;
+                    self.autoplay_entity_chunk = None;
+                    self.orbit_target = [35.0, 66.0, 154.0];
+                    self.orbit_goal_target = [35.0, 66.0, 154.0];
+                    self.orbit_yaw = 315.0;
+                    self.orbit_goal_yaw = 315.0;
+                    self.orbit_pitch = 33.0;
+                    self.orbit_goal_pitch = 33.0;
+                    self.orbit_distance = 22.0;
+                    self.orbit_goal_distance = 22.0;
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.goto_step = 0;
+                        autoplay.goto_timer = 0.0;
+                        autoplay.visual_step = 0;
+                    }
+                }
+                20 => {
+                    self.panel_open = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.time_of_day = 0.25;
+                    self.orbit_target = [0.5, 120.0, 0.5];
+                    self.orbit_goal_target = [0.5, 120.0, 0.5];
+                    self.orbit_yaw = 250.0;
+                    self.orbit_goal_yaw = 250.0;
+                    self.orbit_pitch = -25.0;
+                    self.orbit_goal_pitch = -25.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                21 => {
+                    self.time_of_day = 0.5;
+                    self.weather = false;
+                    self.orbit_target = [0.5, 90.0, 0.5];
+                    self.orbit_goal_target = [0.5, 90.0, 0.5];
+                    self.orbit_yaw = 105.0;
+                    self.orbit_goal_yaw = 105.0;
+                    self.orbit_pitch = -8.0;
+                    self.orbit_goal_pitch = -8.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                22 => {
+                    self.time_of_day = 0.75;
+                    self.weather = false;
+                    self.orbit_target = [0.5, 120.0, 0.5];
+                    self.orbit_goal_target = [0.5, 120.0, 0.5];
+                    self.orbit_yaw = 0.0;
+                    self.orbit_goal_yaw = 0.0;
+                    self.orbit_pitch = -55.0;
+                    self.orbit_goal_pitch = -55.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                23 => {
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.orbit_target = [0.5, 80.0, 0.5];
+                    self.orbit_goal_target = [0.5, 80.0, 0.5];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = -15.0;
+                    self.orbit_goal_pitch = -15.0;
+                    self.orbit_distance = 30.0;
+                    self.orbit_goal_distance = 30.0;
+                    self.reset_visual_stage();
+                }
+                24 => {
+                    self.dimension = Dimension::Nether;
+                    self.apply_world_change(ctx, true);
+                    self.weather = false;
+                    self.orbit_target = [0.5, 70.0, 0.5];
+                    self.orbit_goal_target = [0.5, 70.0, 0.5];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = 10.0;
+                    self.orbit_goal_pitch = 10.0;
+                    self.orbit_distance = 25.0;
+                    self.orbit_goal_distance = 25.0;
+                    self.reset_visual_stage();
+                }
+                25 => {
+                    self.dimension = Dimension::Overworld;
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = true;
+                    self.orbit_target = [0.5, 80.0, 0.5];
+                    self.orbit_goal_target = [0.5, 80.0, 0.5];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = 0.0;
+                    self.orbit_goal_pitch = 0.0;
+                    self.orbit_distance = 35.0;
+                    self.orbit_goal_distance = 35.0;
+                    self.reset_visual_stage();
+                }
+                26 => {
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Underground;
+                    self.y_slider = 320;
+                    self.applied_cut = Some(320);
+                    self.pending_auto_y = false;
+                    self.orbit_target = [45.0, 68.0, 150.0];
+                    self.orbit_goal_target = [45.0, 68.0, 150.0];
+                    self.orbit_yaw = 315.0;
+                    self.orbit_goal_yaw = 315.0;
+                    self.orbit_pitch = 28.0;
+                    self.orbit_goal_pitch = 28.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                27 => {
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.pending_auto_y = false;
+                    self.orbit_target = [-782.5, 62.0, 4320.5];
+                    self.orbit_goal_target = [-782.5, 62.0, 4320.5];
+                    self.orbit_yaw = 130.0;
+                    self.orbit_goal_yaw = 130.0;
+                    self.orbit_pitch = 15.0;
+                    self.orbit_goal_pitch = 15.0;
+                    self.orbit_distance = 24.0;
+                    self.orbit_goal_distance = 24.0;
+                    self.reset_visual_stage();
+                }
+                28 => {
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Underground;
+                    self.y_slider = -30;
+                    self.applied_cut = Some(-30);
+                    self.pending_auto_y = false;
+                    self.orbit_target = [826.5, -47.5, -1716.5];
+                    self.orbit_goal_target = [826.5, -47.5, -1716.5];
+                    self.orbit_yaw = 130.0;
+                    self.orbit_goal_yaw = 130.0;
+                    self.orbit_pitch = 62.0;
+                    self.orbit_goal_pitch = 62.0;
+                    self.orbit_distance = 5.0;
+                    self.orbit_goal_distance = 5.0;
+                    self.reset_visual_stage();
+                }
+                29 => {
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.orbit_target = [0.0, 66.0, 0.0];
+                    self.orbit_goal_target = [0.0, 66.0, 0.0];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = -12.0;
+                    self.orbit_goal_pitch = -12.0;
+                    self.orbit_distance = 26.0;
+                    self.orbit_goal_distance = 26.0;
+                    self.reset_visual_stage();
+                }
+                31 => {
+                    self.panel_open = false;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.animations = true;
+                    self.autoplay_entities = false;
+                    self.autoplay_entity_chunk = None;
+                    self.pins.clear();
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.orbit_target = [35.0, 66.0, 159.0];
+                    self.orbit_goal_target = [35.0, 66.0, 159.0];
+                    self.orbit_yaw = 35.0;
+                    self.orbit_goal_yaw = 35.0;
+                    self.orbit_pitch = 20.0;
+                    self.orbit_goal_pitch = 20.0;
+                    self.orbit_distance = 26.0;
+                    self.orbit_goal_distance = 26.0;
+                    self.pending_auto_y = false;
+                    self.reset_visual_stage();
+                }
+                32 => {
+                    self.dimension = Dimension::Overworld;
+                    self.panel_open = false;
+                    self.view_mode = ViewMode::Surface;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.time_of_day = 0.25;
+                    self.weather = false;
+                    self.iso_enabled = false;
+                    self.orbit_target = [0.5, 120.0, 0.5];
+                    self.orbit_goal_target = [0.5, 120.0, 0.5];
+                    self.orbit_yaw = 250.0;
+                    self.orbit_goal_yaw = 250.0;
+                    self.orbit_pitch = -85.0;
+                    self.orbit_goal_pitch = -85.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                33 => {
+                    self.time_of_day = 0.5;
+                    self.weather = false;
+                    self.orbit_target = [0.5, 90.0, 0.5];
+                    self.orbit_goal_target = [0.5, 90.0, 0.5];
+                    self.orbit_yaw = 105.0;
+                    self.orbit_goal_yaw = 105.0;
+                    self.orbit_pitch = -8.0;
+                    self.orbit_goal_pitch = -8.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                34 => {
+                    self.time_of_day = 0.75;
+                    self.weather = false;
+                    self.orbit_target = [0.5, 130.0, 0.5];
+                    self.orbit_goal_target = [0.5, 130.0, 0.5];
+                    self.orbit_yaw = 250.0;
+                    self.orbit_goal_yaw = 250.0;
+                    self.orbit_pitch = -70.0;
+                    self.orbit_goal_pitch = -70.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                35 => {
+                    self.time_of_day = 0.0;
+                    self.weather = false;
+                    self.iso_enabled = false;
+                    self.orbit_target = [0.5, 90.0, 0.5];
+                    self.orbit_goal_target = [0.5, 90.0, 0.5];
+                    self.orbit_yaw = 250.0;
+                    self.orbit_goal_yaw = 250.0;
+                    self.orbit_pitch = -8.0;
+                    self.orbit_goal_pitch = -8.0;
+                    self.orbit_distance = 40.0;
+                    self.orbit_goal_distance = 40.0;
+                    self.reset_visual_stage();
+                }
+                36 => {
+                    self.panel_open = false;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.time_of_day = 0.25;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.iso_enabled = true;
+                    self.iso_target = [35.0, 68.0, 159.0];
+                    self.iso_goal_target = [35.0, 68.0, 159.0];
+                    self.iso_yaw = ISO_DEFAULT_YAW;
+                    self.iso_goal_yaw = ISO_DEFAULT_YAW;
+                    self.iso_pitch = ISO_DEFAULT_PITCH;
+                    self.iso_goal_pitch = ISO_DEFAULT_PITCH;
+                    self.iso_scale = 30.0;
+                    self.iso_goal_scale = 30.0;
+                    self.reset_visual_stage();
+                }
+                37 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [-772.5, 78.0, -1940.5],
+                    35.0,
+                    18.0,
+                    32.0,
+                ),
+                38 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [-1272.5, 64.0, -1784.5],
+                    35.0,
+                    18.0,
+                    32.0,
+                ),
+                39 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [1940.5, 77.0, -1440.5],
+                    130.0,
+                    28.0,
+                    40.0,
+                ),
+                40 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [2056.5, 68.0, -2040.5],
+                    35.0,
+                    18.0,
+                    30.0,
+                ),
+                41 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [-416.5, 69.0, 4212.5],
+                    35.0,
+                    22.0,
+                    38.0,
+                ),
+                42 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [-3320.5, 66.0, -5880.5],
+                    35.0,
+                    16.0,
+                    30.0,
+                ),
+                43 => self.setup_biome_view(
+                    ctx,
+                    Dimension::Overworld,
+                    [-56.5, 72.0, 13256.5],
+                    35.0,
+                    18.0,
+                    32.0,
+                ),
+                44 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Nether,
+                        [1208.5, 81.0, -1156.5],
+                        35.0,
+                        8.0,
+                        22.0,
+                    );
+                    self.pending_auto_y = false;
+                }
+                45 => self.setup_biome_view(
+                    ctx,
+                    Dimension::End,
+                    [-1016.5, 64.0, -1528.5],
+                    35.0,
+                    18.0,
+                    32.0,
+                ),
+                46 => {
+                    self.chunk_animation = true;
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [-3600.5, 80.0, 2800.5],
+                        35.0,
+                        18.0,
+                        32.0,
+                    );
+                    self.pending_auto_y = false;
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.chunk_step = 0;
+                        autoplay.chunk_timer = 0.0;
+                        autoplay.chunk_ok = 0;
+                        autoplay.chunk_min_settle = 1.0;
+                    }
+                }
+                47 => {
+                    self.chunk_animation = true;
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [3500.5, 80.0, -2400.5],
+                        35.0,
+                        18.0,
+                        32.0,
+                    );
+                    self.pending_auto_y = false;
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.chunk_step = 0;
+                        autoplay.chunk_timer = 0.0;
+                        autoplay.chunk_on_seen = false;
+                        autoplay.chunk_off_animating = 0;
+                        autoplay.chunk_samples.clear();
+                        autoplay.chunk_on_ms = 0.0;
+                        autoplay.chunk_off_ms = 0.0;
+                    }
+                }
+                30 => {
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.orbit_target = [8.0, 66.0, 8.0];
+                    self.orbit_goal_target = [8.0, 66.0, 8.0];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = -4.0;
+                    self.orbit_goal_pitch = -4.0;
+                    self.orbit_distance = 16.0;
+                    self.orbit_goal_distance = 16.0;
+                    self.autoplay_entities = true;
+                    self.autoplay_entity_chunk = self.build_autoplay_layer_chunk();
+                    self.reset_visual_stage();
+                }
+                _ => {}
+            }
+        }
+        if stage == 19 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.goto_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            let settled = self.stream_status.near_loaded == self.stream_status.near_total
+                && self.stream_status.near_total > 0;
+            let shot_done = self
+                .autoplay
+                .as_ref()
+                .is_some_and(|autoplay| autoplay.visual_step > 0);
+            if !shot_done
+                && (timer >= 8.0 || (settled && timer >= 2.0))
+                && self.screenshot_rx.is_none()
+                && !self.screenshot_busy
+            {
+                self.request_view_screenshot(ctx);
+                if let Some(autoplay) = &mut self.autoplay {
+                    autoplay.visual_step = 1;
+                }
+            }
+            let already = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.goto_step)
+                .unwrap_or(1);
+            let settled = self.stream_status.near_loaded == self.stream_status.near_total
+                && self.stream_status.near_total > 0
+                && self.stream_status.lod_loaded == self.stream_status.lod_total;
+            if ((settled && timer >= 5.0) || timer >= 28.0) && already == 0 {
+                let stats = self
+                    .gpu_stats
+                    .lock()
+                    .map(|stats| stats.clone())
+                    .unwrap_or_default();
+                let check = if settled
+                    && self.applied_cut == Some(320)
+                    && self.view_mode == ViewMode::Underground
+                    && stats.triangles_drawn > 100_000
+                {
+                    "PASS"
+                } else {
+                    "FAIL"
+                };
+                eprintln!(
+                    "AUTOPLAY FACE cut={:?} view_mode={:?} near={}/{} lod={}/{} gpu_chunks={} triangles={} screenshot={:?} check={}",
+                    self.applied_cut,
+                    self.view_mode,
+                    self.stream_status.near_loaded,
+                    self.stream_status.near_total,
+                    self.stream_status.lod_loaded,
+                    self.stream_status.lod_total,
+                    stats.gpu_chunks,
+                    stats.triangles_drawn,
+                    self.screenshot_message,
+                    check
+                );
+                if let Some(autoplay) = &mut self.autoplay {
+                    autoplay.goto_step = 1;
+                }
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.goto_timer = timer;
+            }
+        }
+        if stage == 12 {
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.compare_step)
+                .unwrap_or(0);
+            match step {
+                1 if !self.compare_loading
+                    && (self.compare_a.is_some() || self.compare_b.is_some()) =>
+                {
+                    let a_rows = self
+                        .compare_a
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .map(Vec::len);
+                    let b_rows = self
+                        .compare_b
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .map(Vec::len);
+                    let timer = self
+                        .autoplay
+                        .as_ref()
+                        .map(|autoplay| autoplay.compare_timer)
+                        .unwrap_or(0.0);
+                    if timer <= 0.0 {
+                        eprintln!(
+                            "AUTOPLAY COMPARE results a_rows={:?} b_rows={:?} note={:?}",
+                            a_rows, b_rows, self.compare_note
+                        );
+                        self.request_view_screenshot(ctx);
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.compare_timer = 0.4;
+                        }
+                    } else {
+                        let remaining = timer - self.frame_ms / 1000.0;
+                        if remaining > 0.0 {
+                            if let Some(autoplay) = &mut self.autoplay {
+                                autoplay.compare_timer = remaining;
+                            }
+                        } else {
+                            if let Some(autoplay) = &mut self.autoplay {
+                                autoplay.compare_timer = 0.0;
+                            }
+                            if a_rows.is_some_and(|rows| rows > 0)
+                                && b_rows.is_some_and(|rows| rows > 0)
+                            {
+                                std::mem::swap(&mut self.compare_seed_a, &mut self.compare_seed_b);
+                                std::mem::swap(&mut self.compare_a, &mut self.compare_b);
+                                eprintln!(
+                                    "AUTOPLAY COMPARE swapped seed_a={} seed_b={} a_rows={:?} b_rows={:?}",
+                                    self.compare_seed_a, self.compare_seed_b, b_rows, a_rows
+                                );
+                                step = 2;
+                            } else {
+                                step = 4;
+                            }
+                        }
+                    }
+                }
+                2 => {
+                    let target = self
+                        .compare_a
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .and_then(|rows| {
+                            rows.iter().min_by(|a, b| {
+                                a.distance
+                                    .partial_cmp(&b.distance)
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                        })
+                        .map(|row| (row.dimension, row.x, row.z, row.distance));
+                    if let Some((dimension, x, z, distance)) = target {
+                        let before = self.orbit_goal_target;
+                        self.jump_to(dimension, x as f64 + 0.5, z as f64 + 0.5, ctx);
+                        let after = self.orbit_goal_target;
+                        let history = self.goto_history.first().cloned();
+                        eprintln!(
+                            "AUTOPLAY COMPARE jump row=({}, {}) dim={:?} dist={:.0} before={:?} after={:?} history={:?} panel_open={}",
+                            x, z, dimension, distance, before, after, history, self.panel_open
+                        );
+                        self.show_panel(PanelKind::Compare);
+                        step = 3;
+                    } else {
+                        step = 4;
+                    }
+                }
+                3 => {
+                    self.compare_a = None;
+                    self.compare_b = None;
+                    self.compare_note.clear();
+                    eprintln!(
+                        "AUTOPLAY COMPARE cleared a_none={} b_none={} note={:?} loading={}",
+                        self.compare_a.is_none(),
+                        self.compare_b.is_none(),
+                        self.compare_note,
+                        self.compare_loading
+                    );
+                    step = 4;
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.compare_step = step;
+            }
+        }
+        if stage == 13 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.saved_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.saved_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            match step {
+                1 if timer >= 0.5 => {
+                    if self.saved_seeds.rename(0, "Autoplay favourite") {
+                        self.persist_saved_seeds();
+                    }
+                    let export_path = PathBuf::from(self.saved_seeds_io_path.trim());
+                    let export_result = self.saved_seeds.export_to(&export_path);
+                    eprintln!(
+                        "AUTOPLAY SAVED renamed name={:?} message={:?} export={:?} export_path={}",
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.name.as_str()),
+                        self.saved_seeds_message,
+                        export_result.as_ref().map(|_| "ok"),
+                        export_path.display()
+                    );
+                    self.request_view_screenshot(ctx);
+                    step = 2;
+                    timer = 0.0;
+                }
+                2 if timer >= 0.8 => {
+                    self.seed_text = "12345".to_string();
+                    self.load_saved_seed(0, ctx);
+                    let normal_entities = self.autoplay_entities;
+                    let normal_extra = self.autoplay_entity_chunk.is_some();
+                    eprintln!(
+                        "AUTOPLAY NORMAL saved_seed_loaded autoplay_entities={} test_chunks={} check={}",
+                        normal_entities,
+                        normal_extra,
+                        if !normal_entities && !normal_extra {
+                            "PASS"
+                        } else {
+                            "FAIL"
+                        }
+                    );
+                    eprintln!(
+                        "AUTOPLAY SAVED loaded seed={:?} version={:?} dim={:?} target={:?} world_active={} entries={}",
+                        self.seed_text,
+                        self.version_key,
+                        self.dimension,
+                        self.orbit_goal_target,
+                        self.world_active,
+                        self.saved_seeds.entries.len()
+                    );
+                    step = 3;
+                    timer = 0.0;
+                }
+                3 if timer >= 0.8 => {
+                    let removed = self.saved_seeds.remove(0);
+                    self.persist_saved_seeds();
+                    let reloaded = SavedSeeds::load(&self.saved_seeds.path);
+                    eprintln!(
+                        "AUTOPLAY SAVED removed name={:?} remaining={} reloaded={} file_exists={} file={}",
+                        removed.as_ref().map(|entry| entry.name.as_str()),
+                        self.saved_seeds.entries.len(),
+                        reloaded.entries.len(),
+                        self.saved_seeds.path.exists(),
+                        self.saved_seeds.path.display()
+                    );
+                    step = 4;
+                    timer = 0.0;
+                }
+                4 if timer >= 0.5 => {
+                    let import_path = PathBuf::from(self.saved_seeds_io_path.trim());
+                    let import_result = self.saved_seeds.import_from(&import_path);
+                    if import_result.is_ok() {
+                        self.persist_saved_seeds();
+                    }
+                    eprintln!(
+                        "AUTOPLAY SAVED imported result={:?} entries={} name={:?} seed={:?} version={:?} dim={:?} pos={:?}",
+                        import_result,
+                        self.saved_seeds.entries.len(),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.name.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.seed.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.version.as_str()),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .map(|entry| entry.dimension),
+                        self.saved_seeds
+                            .entries
+                            .first()
+                            .and_then(|entry| entry.position)
+                    );
+                    step = 5;
+                    timer = 0.0;
+                }
+                5 if timer >= 0.5 => {
+                    let removed = self.saved_seeds.remove(0);
+                    self.persist_saved_seeds();
+                    let reloaded = SavedSeeds::load(&self.saved_seeds.path);
+                    eprintln!(
+                        "AUTOPLAY SAVED final removed={:?} remaining={} reloaded={} file_exists={}",
+                        removed.as_ref().map(|entry| entry.name.as_str()),
+                        self.saved_seeds.entries.len(),
+                        reloaded.entries.len(),
+                        self.saved_seeds.path.exists()
+                    );
+                    step = 6;
+                    timer = 0.0;
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.saved_step = step;
+                autoplay.saved_timer = timer;
+            }
+        }
+        if stage == 14 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.gpu_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.gpu_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            match step {
+                1 if timer >= 1.2 => {
+                    let stats = self
+                        .gpu_stats
+                        .lock()
+                        .map(|stats| stats.clone())
+                        .unwrap_or_default();
+                    eprintln!(
+                        "AUTOPLAY GPU frame blend={} depth_write={} depth_compare={} cull={} chunk_order={} triangle_order={} alpha_cutoff={} gpu_chunks={} tris={} translucent_tris={} rendered_frames={}",
+                        stats.translucency.blend,
+                        stats.translucency.depth_write,
+                        stats.translucency.depth_compare,
+                        stats.translucency.cull,
+                        stats.translucency.chunk_order,
+                        stats.translucency.triangle_order,
+                        stats.translucency.alpha_cutoff,
+                        stats.gpu_chunks,
+                        stats.triangles_drawn,
+                        stats.translucent_triangles_drawn,
+                        stats.rendered_frames
+                    );
+                    if let Ok(mut readback) = self.gpu_readback.lock() {
+                        readback.request();
+                    }
+                    self.request_view_screenshot(ctx);
+                    step = 2;
+                    timer = 0.0;
+                }
+                2 => {
+                    let result = self
+                        .gpu_readback
+                        .lock()
+                        .ok()
+                        .and_then(|mut readback| readback.take_result());
+                    if let Some(result) = result {
+                        match result {
+                            Ok(image) => {
+                                let (green, green_sky, green_core, white, sky, magenta, cyan) =
+                                    analyze_gpu_readback(&image);
+                                let terrain_pass = magenta <= 500 && cyan <= 500;
+                                let pass = green > 100
+                                    && green_sky > 10
+                                    && white > 100
+                                    && sky > 500
+                                    && terrain_pass;
+                                eprintln!(
+                                    "AUTOPLAY GPU readback width={} height={} green={} green_sky={} green_core={} white={} sky={} magenta={} cyan={} bg={} terrain_check={} check={}",
+                                    image.width,
+                                    image.height,
+                                    green,
+                                    green_sky,
+                                    green_core,
+                                    white,
+                                    sky,
+                                    magenta,
+                                    cyan,
+                                    image.bgra,
+                                    if terrain_pass { "PASS" } else { "FAIL" },
+                                    if pass { "PASS" } else { "FAIL" }
+                                );
+                                if let Some(chunk) = &self.autoplay_entity_chunk {
+                                    match compare_gpu_reference(
+                                        &image,
+                                        chunk,
+                                        self.atlas.as_deref(),
+                                    ) {
+                                        Ok(stats) => {
+                                            let reference_pass = stats.opaque_pixels > 100
+                                                && stats.opaque_mean_diff <= 12.0
+                                                && stats.opaque_within_25 >= 95.0
+                                                && stats.translucent_pixels > 100
+                                                && stats.translucent_mean_diff <= 25.0
+                                                && stats.translucent_within_40 >= 90.0;
+                                            eprintln!(
+                                                "AUTOPLAY GPU reference srgb={} time={:.3} animate={} opaque_pixels={} opaque_mean_diff={:.2} opaque_max={} opaque_within25={:.1} translucent_pixels={} translucent_mean_diff={:.2} translucent_max={} translucent_within40={:.1} bg={:?} sky_pixels={} check={}",
+                                                image.srgb,
+                                                image.globals.time,
+                                                image.globals.animate,
+                                                stats.opaque_pixels,
+                                                stats.opaque_mean_diff,
+                                                stats.opaque_max_diff,
+                                                stats.opaque_within_25,
+                                                stats.translucent_pixels,
+                                                stats.translucent_mean_diff,
+                                                stats.translucent_max_diff,
+                                                stats.translucent_within_40,
+                                                stats.background,
+                                                stats.sky_pixels,
+                                                if reference_pass { "PASS" } else { "FAIL" }
+                                            );
+                                        }
+                                        Err(err) => {
+                                            eprintln!(
+                                                "AUTOPLAY GPU reference error={err} check=FAIL"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("AUTOPLAY GPU readback error={err} check=FAIL");
+                            }
+                        }
+                        step = 3;
+                        timer = 0.0;
+                    } else if timer >= 3.0 {
+                        eprintln!("AUTOPLAY GPU readback error=timeout check=FAIL");
+                        step = 3;
+                        timer = 0.0;
+                    }
+                }
+                3 if timer >= 1.0 => {
+                    eprintln!(
+                        "AUTOPLAY GPU screenshot={:?} entities={} chunk={} textures_ready={} texture_source={:?}",
+                        self.screenshot_message,
+                        self.autoplay_entities,
+                        self.autoplay_entity_chunk.is_some(),
+                        self.textures_ready(),
+                        self.texture_source
+                    );
+                    step = 4;
+                    timer = 0.0;
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.gpu_step = step;
+                autoplay.gpu_timer = timer;
+            }
+        }
+        if stage == 15 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.batch_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.batch_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            if step == 1 && !self.saved_export_running && timer >= 0.8 {
+                let dir = PathBuf::from(self.saved_export_out.trim());
+                let manifest = dir.join("batch-manifest.json");
+                let png_count = std::fs::read_dir(&dir)
+                    .map(|entries| {
+                        entries
+                            .filter_map(|entry| entry.ok())
+                            .filter(|entry| {
+                                entry.path().extension().and_then(|value| value.to_str())
+                                    == Some("png")
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let structure_count = std::fs::read_dir(&dir)
+                    .map(|entries| {
+                        entries
+                            .filter_map(|entry| entry.ok())
+                            .filter(|entry| {
+                                entry.path().to_string_lossy().ends_with("-structures.json")
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                let manifest_structures = manifest
+                    .exists()
+                    .then(|| std::fs::read_to_string(&manifest).ok())
+                    .flatten()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .and_then(|value| value["entries"][0]["structures"].as_u64())
+                    .unwrap_or(0);
+                eprintln!(
+                    "AUTOPLAY BATCH done message={:?} dir={} png_count={} structure_files={} manifest_structures={} manifest_exists={}",
+                    self.saved_export_message,
+                    dir.display(),
+                    png_count,
+                    structure_count,
+                    manifest_structures,
+                    manifest.exists()
+                );
+                if self
+                    .saved_seeds
+                    .entries
+                    .first()
+                    .is_some_and(|entry| entry.name == "Autoplay Batch")
+                {
+                    self.saved_seeds.remove(0);
+                    self.persist_saved_seeds();
+                }
+                step = 2;
+                timer = 0.0;
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.batch_step = step;
+                autoplay.batch_timer = timer;
+            }
+        }
+        if stage == 16 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.texture_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.texture_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            match step {
+                1 => {
+                    let source = self.texture_source.clone().unwrap_or_default();
+                    let ready = self.textures_ready()
+                        && self.world_active
+                        && self.stream_status.near_loaded > 0
+                        && source.contains("1.21.4");
+                    if ready {
+                        if let Some(atlas) = self.atlas.as_ref() {
+                            let slot_count = atlas.entity_mask.count_ones();
+                            if let Some(autoplay) = &mut self.autoplay {
+                                autoplay.texture_atlas_a = atlas.id;
+                                autoplay.texture_entities_a = slot_count;
+                            }
+                            eprintln!(
+                                "AUTOPLAY TEXTURE switch version=1.21.4 atlas_id={} entity_atlas=shared entity_slots={} source={:?}",
+                                atlas.id, slot_count, source
+                            );
+                        }
+                        self.version_key = "26.3".to_string();
+                        self.seed_text = "dasboot".to_string();
+                        self.apply_world_change(ctx, true);
+                        step = 2;
+                        timer = 0.0;
+                    } else if timer >= 12.0 {
+                        eprintln!(
+                            "AUTOPLAY TEXTURE switch version=1.21.4 timeout textures_ready={} world_active={} near={} source={:?} check=FAIL",
+                            self.textures_ready(),
+                            self.world_active,
+                            self.stream_status.near_loaded,
+                            source
+                        );
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                2 => {
+                    let source = self.texture_source.clone().unwrap_or_default();
+                    let ready = self.textures_ready()
+                        && self.world_active
+                        && self.stream_status.near_total > 0
+                        && self.stream_status.near_loaded >= self.stream_status.near_total
+                        && self.stream_status.lod_loaded >= self.stream_status.lod_total
+                        && source.contains("26.3");
+                    if ready {
+                        let atlas_b = self.atlas.as_ref().map(|atlas| atlas.id).unwrap_or(0);
+                        let entity_b = self
+                            .atlas
+                            .as_ref()
+                            .map(|atlas| atlas.entity_mask.count_ones())
+                            .unwrap_or(0);
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.texture_atlas_b = atlas_b;
+                            autoplay.texture_entities_b = entity_b;
+                        }
+                        let (atlas_a, entity_a) = self
+                            .autoplay
+                            .as_ref()
+                            .map(|autoplay| (autoplay.texture_atlas_a, autoplay.texture_entities_a))
+                            .unwrap_or((0, 0));
+                        let atlas_changed = atlas_a != 0 && atlas_b != 0 && atlas_a != atlas_b;
+                        eprintln!(
+                            "AUTOPLAY TEXTURE switched from=1.21.4 to=26.3 atlas_a={} atlas_b={} atlas_changed={} entity_atlas=shared entity_slots_a={} entity_slots_b={} source={:?}",
+                            atlas_a, atlas_b, atlas_changed, entity_a, entity_b, source
+                        );
+                        self.panel_open = false;
+                        self.camera_mode = CameraMode::Orbit;
+                        self.dimension = Dimension::Overworld;
+                        self.view_mode = ViewMode::Surface;
+                        self.applied_cut = None;
+                        self.animations = true;
+                        self.orbit_target = [8.5, 120.8, 8.5];
+                        self.orbit_goal_target = [8.5, 120.8, 8.5];
+                        self.orbit_yaw = 145.0;
+                        self.orbit_goal_yaw = 145.0;
+                        self.orbit_pitch = 12.0;
+                        self.orbit_goal_pitch = 12.0;
+                        self.orbit_distance = 8.0;
+                        self.orbit_goal_distance = 8.0;
+                        self.autoplay_entities = true;
+                        self.autoplay_entity_chunk = self.build_autoplay_entity_chunk();
+                        self.pending_auto_y = false;
+                        step = 5;
+                        timer = 0.0;
+                    } else if timer >= 12.0 {
+                        eprintln!(
+                            "AUTOPLAY TEXTURE switch version=26.3 timeout textures_ready={} world_active={} near={} source={:?} check=FAIL",
+                            self.textures_ready(),
+                            self.world_active,
+                            self.stream_status.near_loaded,
+                            source
+                        );
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                5 if timer >= 1.0 && self.camera_settled() => {
+                    if let Ok(mut readback) = self.gpu_readback.lock() {
+                        readback.request();
+                    }
+                    step = 3;
+                    timer = 0.0;
+                }
+                3 => {
+                    let result = self
+                        .gpu_readback
+                        .lock()
+                        .ok()
+                        .and_then(|mut readback| readback.take_result());
+                    if let Some(result) = result {
+                        match result {
+                            Ok(image) => {
+                                let (green, green_sky, _, white, sky, magenta, cyan) =
+                                    analyze_gpu_readback(&image);
+                                let terrain_pass = magenta <= 500 && cyan <= 500;
+                                let entity_pass =
+                                    green > 100 && green_sky > 10 && white > 100 && sky > 500;
+                                let (atlas_a, atlas_b, entity_a, entity_b) = self
+                                    .autoplay
+                                    .as_ref()
+                                    .map(|autoplay| {
+                                        (
+                                            autoplay.texture_atlas_a,
+                                            autoplay.texture_atlas_b,
+                                            autoplay.texture_entities_a,
+                                            autoplay.texture_entities_b,
+                                        )
+                                    })
+                                    .unwrap_or((0, 0, 0, 0));
+                                let atlas_changed =
+                                    atlas_a != 0 && atlas_b != 0 && atlas_a != atlas_b;
+                                let entity_atlas_pass = entity_a > 0 && entity_b > 0;
+                                let reference_pass =
+                                    if let Some(chunk) = &self.autoplay_entity_chunk {
+                                        match compare_gpu_reference(
+                                            &image,
+                                            chunk,
+                                            self.atlas.as_deref(),
+                                        ) {
+                                            Ok(stats) => {
+                                                stats.opaque_pixels > 100
+                                                    && stats.opaque_mean_diff <= 12.0
+                                                    && stats.opaque_within_25 >= 95.0
+                                                    && stats.translucent_pixels > 100
+                                                    && stats.translucent_mean_diff <= 25.0
+                                                    && stats.translucent_within_40 >= 90.0
+                                            }
+                                            Err(err) => {
+                                                eprintln!("AUTOPLAY TEXTURE reference error={err}");
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                let pass = atlas_changed
+                                    && entity_atlas_pass
+                                    && terrain_pass
+                                    && entity_pass
+                                    && reference_pass;
+                                eprintln!(
+                                    "AUTOPLAY TEXTURE readback width={} height={} green={} green_sky={} white={} sky={} magenta={} cyan={} atlas_a={} atlas_b={} atlas_changed={} entity_atlas=shared entity_atlas_check={} terrain_check={} entity_check={} reference_check={} check={}",
+                                    image.width,
+                                    image.height,
+                                    green,
+                                    green_sky,
+                                    white,
+                                    sky,
+                                    magenta,
+                                    cyan,
+                                    atlas_a,
+                                    atlas_b,
+                                    atlas_changed,
+                                    if entity_atlas_pass { "PASS" } else { "FAIL" },
+                                    if terrain_pass { "PASS" } else { "FAIL" },
+                                    if entity_pass { "PASS" } else { "FAIL" },
+                                    if reference_pass { "PASS" } else { "FAIL" },
+                                    if pass { "PASS" } else { "FAIL" }
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!("AUTOPLAY TEXTURE readback error={err} check=FAIL");
+                            }
+                        }
+                        step = 4;
+                        timer = 0.0;
+                    } else if timer >= 5.0 {
+                        eprintln!("AUTOPLAY TEXTURE readback timeout check=FAIL");
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.texture_step = step;
+                autoplay.texture_timer = timer;
+            }
+        }
+        if stage == 17 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1) as f64;
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.camera_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.camera_timer)
+                .unwrap_or(0.0);
+            timer += dt as f32;
+            if step == 1 {
+                self.orbit_goal_yaw += dt * 55.0;
+            }
+            match step {
+                1 => {
+                    if timer >= 2.5 {
+                        self.orbit_goal_yaw = self.orbit_yaw;
+                        self.orbit_goal_pitch = self.orbit_pitch;
+                        self.orbit_goal_distance = self.orbit_distance;
+                        let eye = self.orbit_eye();
+                        eprintln!(
+                            "AUTOPLAY CAMERA moved yaw={:.1} eye={:?} settled={}",
+                            self.orbit_yaw,
+                            eye,
+                            self.camera_settled()
+                        );
+                        step = 2;
+                        timer = 0.0;
+                    }
+                }
+                2 => {
+                    if timer >= 0.8 && self.camera_settled() {
+                        let stats = self
+                            .gpu_stats
+                            .lock()
+                            .map(|stats| stats.clone())
+                            .unwrap_or_default();
+                        let eye = self.orbit_eye();
+                        let before = self
+                            .autoplay
+                            .as_ref()
+                            .map(|autoplay| autoplay.camera_resorts_before)
+                            .unwrap_or(0);
+                        let after = stats.translucent_resorts;
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.camera_resorts_after = after;
+                        }
+                        eprintln!(
+                            "AUTOPLAY CAMERA readback_request yaw={:.1} eye={:?} resorts_before={} resorts_after={} resort_check={}",
+                            self.orbit_yaw,
+                            eye,
+                            before,
+                            after,
+                            if after > before { "PASS" } else { "FAIL" }
+                        );
+                        if let Ok(mut readback) = self.gpu_readback.lock() {
+                            readback.request();
+                        }
+                        step = 3;
+                        timer = 0.0;
+                    } else if timer >= 4.0 {
+                        let resorts = self
+                            .gpu_stats
+                            .lock()
+                            .map(|stats| stats.translucent_resorts)
+                            .unwrap_or(0);
+                        eprintln!(
+                            "AUTOPLAY CAMERA readback_request error=camera_not_settled settled={} resorts={} check=FAIL",
+                            self.camera_settled(),
+                            resorts
+                        );
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                3 => {
+                    let result = self
+                        .gpu_readback
+                        .lock()
+                        .ok()
+                        .and_then(|mut readback| readback.take_result());
+                    if let Some(result) = result {
+                        match result {
+                            Ok(image) => {
+                                let (green, green_sky, _, white, sky, magenta, cyan) =
+                                    analyze_gpu_readback(&image);
+                                let terrain_pass = magenta <= 500 && cyan <= 500;
+                                let entity_pass =
+                                    green > 100 && green_sky > 10 && white > 100 && sky > 500;
+                                let reference_pass =
+                                    if let Some(chunk) = &self.autoplay_entity_chunk {
+                                        match compare_gpu_reference(
+                                            &image,
+                                            chunk,
+                                            self.atlas.as_deref(),
+                                        ) {
+                                            Ok(stats) => {
+                                                stats.opaque_pixels > 100
+                                                    && stats.opaque_mean_diff <= 12.0
+                                                    && stats.opaque_within_25 >= 95.0
+                                                    && stats.translucent_pixels > 100
+                                                    && stats.translucent_mean_diff <= 25.0
+                                                    && stats.translucent_within_40 >= 90.0
+                                            }
+                                            Err(err) => {
+                                                eprintln!("AUTOPLAY CAMERA reference error={err}");
+                                                false
+                                            }
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                let (before, after) = self
+                                    .autoplay
+                                    .as_ref()
+                                    .map(|autoplay| {
+                                        (
+                                            autoplay.camera_resorts_before,
+                                            autoplay.camera_resorts_after,
+                                        )
+                                    })
+                                    .unwrap_or((0, 0));
+                                let resort_pass = after > before;
+                                let pass =
+                                    terrain_pass && entity_pass && reference_pass && resort_pass;
+                                eprintln!(
+                                    "AUTOPLAY CAMERA readback width={} height={} green={} green_sky={} white={} sky={} magenta={} cyan={} yaw={:.1} eye={:?} resorts_before={} resorts_after={} terrain_check={} entity_check={} reference_check={} resort_check={} check={}",
+                                    image.width,
+                                    image.height,
+                                    green,
+                                    green_sky,
+                                    white,
+                                    sky,
+                                    magenta,
+                                    cyan,
+                                    self.orbit_yaw,
+                                    self.orbit_eye(),
+                                    before,
+                                    after,
+                                    if terrain_pass { "PASS" } else { "FAIL" },
+                                    if entity_pass { "PASS" } else { "FAIL" },
+                                    if reference_pass { "PASS" } else { "FAIL" },
+                                    if resort_pass { "PASS" } else { "FAIL" },
+                                    if pass { "PASS" } else { "FAIL" }
+                                );
+                            }
+                            Err(err) => {
+                                eprintln!("AUTOPLAY CAMERA readback error={err} check=FAIL");
+                            }
+                        }
+                        step = 4;
+                        timer = 0.0;
+                    } else if timer >= 5.0 {
+                        eprintln!("AUTOPLAY CAMERA readback timeout check=FAIL");
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.camera_step = step;
+                autoplay.camera_timer = timer;
+            }
+        }
+        if stage == 18 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.goto_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.goto_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            match step {
+                1 if timer >= 1.0
+                    && self.stream_status.near_loaded > 0
+                    && self.stream_status.near_loaded >= self.stream_status.near_total =>
+                {
+                    self.show_panel(PanelKind::GoTo);
+                    self.goto_x = 400.0;
+                    self.goto_y = 96.0;
+                    self.goto_z = 3008.0;
+                    eprintln!(
+                        "AUTOPLAY GOTO box panel={} panel_open={} x={:.1} y={:.1} z={:.1} origin={:?} near={}/{}",
+                        self.panel_name(),
+                        self.panel_open,
+                        self.goto_x,
+                        self.goto_y,
+                        self.goto_z,
+                        self.orbit_target,
+                        self.stream_status.near_loaded,
+                        self.stream_status.near_total
+                    );
+                    step = 2;
+                    timer = 0.0;
+                }
+                2 if timer >= 0.5 => {
+                    self.jump_to_history(
+                        GotoHistoryEntry {
+                            dimension: self.dimension,
+                            x: self.goto_x,
+                            y: self.goto_y,
+                            z: self.goto_z,
+                        },
+                        ctx,
+                    );
+                    self.orbit_goal_distance = 72.0;
+                    self.orbit_goal_pitch = 28.0;
+                    self.orbit_goal_yaw = 35.0;
+                    eprintln!(
+                        "AUTOPLAY GOTO jump target={:?} panel_open={} history={:?}",
+                        self.orbit_goal_target,
+                        self.panel_open,
+                        self.goto_history
+                            .first()
+                            .map(|entry| { (entry.dimension, entry.x, entry.y, entry.z) })
+                    );
+                    step = 3;
+                    timer = 0.0;
+                }
+                3 if timer >= 1.5
+                    && self.stream_status.near_loaded >= 25
+                    && (self.orbit_target[0] - 400.5).abs() < 2.0
+                    && (self.orbit_target[2] - 3008.5).abs() < 2.0 =>
+                {
+                    let center = self.focus_chunk();
+                    let mut chunks = 0usize;
+                    let mut planks = 0usize;
+                    let mut stairs = 0usize;
+                    let mut logs = 0usize;
+                    let mut leaves = 0usize;
+                    let mut oak_leaves = 0usize;
+                    let mut grass = 0usize;
+                    for key in self.streamer.near_chunk_keys() {
+                        if (key.pos.x - center.x).abs() > 2 || (key.pos.z - center.z).abs() > 2 {
+                            continue;
+                        }
+                        let Some(data) = self.streamer.chunk_data(&key) else {
+                            continue;
+                        };
+                        chunks += 1;
+                        for index in &data.blocks {
+                            let Some(block) = data.block_palette.get(*index as usize) else {
+                                continue;
+                            };
+                            match block.name.as_str() {
+                                "minecraft:dark_oak_planks" => planks += 1,
+                                "minecraft:dark_oak_stairs" => stairs += 1,
+                                "minecraft:dark_oak_log" => logs += 1,
+                                "minecraft:dark_oak_leaves" => leaves += 1,
+                                "minecraft:oak_leaves" => oak_leaves += 1,
+                                "minecraft:grass_block" => grass += 1,
+                                _ => {}
+                            }
+                        }
+                    }
+                    let focus = self.focus_block();
+                    let history_ok = self.goto_history.first().is_some_and(|entry| {
+                        entry.dimension == Dimension::Overworld
+                            && (entry.x - 400.0).abs() < 0.5
+                            && (entry.z - 3008.0).abs() < 0.5
+                    });
+                    let focus_ok =
+                        (focus[0] - 400.5).abs() < 2.5 && (focus[2] - 3008.5).abs() < 2.5;
+                    let shown = planks > 0 && stairs > 0 && logs > 0 && leaves > 0 && grass > 0;
+                    let pass = shown && history_ok && focus_ok && chunks >= 9;
+                    eprintln!(
+                        "AUTOPLAY GOTO check chunks={} planks={} stairs={} dark_oak_log={} dark_oak_leaves={} oak_leaves={} grass={} focus={:?} history_ok={} focus_ok={} check={}",
+                        chunks,
+                        planks,
+                        stairs,
+                        logs,
+                        leaves,
+                        oak_leaves,
+                        grass,
+                        focus,
+                        history_ok,
+                        focus_ok,
+                        if pass { "PASS" } else { "FAIL" }
+                    );
+                    step = 4;
+                    timer = 0.0;
+                }
+                3 if timer >= 9.0 => {
+                    eprintln!(
+                        "AUTOPLAY GOTO check timeout near={}/{} busy={} target={:?} check=FAIL",
+                        self.stream_status.near_loaded,
+                        self.stream_status.near_total,
+                        self.stream_status.busy,
+                        self.orbit_target
+                    );
+                    step = 4;
+                    timer = 0.0;
+                }
+                4 if timer >= 1.0 => {
+                    let before_y = self.orbit_goal_target[1];
+                    self.save_camera_bookmark();
+                    let bookmarks = self.camera_bookmarks.len();
+                    self.cycle_camera_bookmark(ctx);
+                    self.nudge_vertical(8.0);
+                    let moved = (self.orbit_goal_target[1] - before_y).abs() > 1.0;
+                    self.show_player_marker = true;
+                    let unloaded_feedback = self.unloaded_region_feedback();
+                    let pass = bookmarks > 0 && moved && self.show_player_marker;
+                    eprintln!(
+                        "AUTOPLAY NAV bookmarks={} moved={} marker={} unloaded_feedback={} check={}",
+                        bookmarks,
+                        moved,
+                        self.show_player_marker,
+                        unloaded_feedback,
+                        if pass { "PASS" } else { "FAIL" }
+                    );
+                    self.show_player_marker = false;
+                    step = 5;
+                    timer = 0.0;
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.goto_step = step;
+                autoplay.goto_timer = timer;
+            }
+        }
+        if (20..=45).contains(&stage) {
+            let name = AUTOPLAY_STAGES[stage].0;
+            if stage == 31 {
+                let target = [35.0, 66.0, 159.0];
+                let yaw = 35.0;
+                let pitch = 20.0;
+                let distance = 20.0;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let mut step = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.visual_step)
+                .unwrap_or(0);
+            let mut timer = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| autoplay.visual_timer)
+                .unwrap_or(0.0);
+            timer += dt;
+            let settled = self.stream_status.near_loaded > 0
+                && self.stream_status.near_loaded >= self.stream_status.near_total
+                && self.stream_status.lod_loaded >= self.stream_status.lod_total;
+            let ready = settled
+                || timer
+                    >= if matches!(stage, 37..=45) {
+                        18.0
+                    } else if matches!(stage, 27 | 28 | 36) {
+                        14.0
+                    } else if stage == 25 {
+                        10.5
+                    } else if stage == 31 {
+                        12.0
+                    } else {
+                        7.5
+                    };
+            if step == 0
+                && timer >= 2.0
+                && ready
+                && self.screenshot_rx.is_none()
+                && !self.screenshot_busy
+            {
+                self.request_view_screenshot(ctx);
+                step = 1;
+                timer = 0.0;
+            }
+            if step == 1 && timer >= 0.4 && self.screenshot_rx.is_none() && !self.screenshot_busy {
+                let message = self.screenshot_message.clone().unwrap_or_default();
+                let pass = message.starts_with("Screenshot saved:");
+                eprintln!(
+                    "AUTOPLAY VIEW name={} dim={:?} time={:.2} weather={} near={}/{} lod={}/{} target={:?} yaw={:.0} pitch={:.0} screenshot={:?} check={}",
+                    name,
+                    self.dimension,
+                    self.time_of_day,
+                    self.weather,
+                    self.stream_status.near_loaded,
+                    self.stream_status.near_total,
+                    self.stream_status.lod_loaded,
+                    self.stream_status.lod_total,
+                    self.orbit_target,
+                    self.orbit_yaw,
+                    self.orbit_pitch,
+                    message,
+                    if pass { "PASS" } else { "FAIL" }
+                );
+                if self.iso_enabled {
+                    eprintln!(
+                        "AUTOPLAY ISO stage={} enabled={} target={:?} yaw={:.1} pitch={:.1} scale={:.1} eye={:?} ortho=true check={}",
+                        stage,
+                        self.iso_enabled,
+                        self.iso_target,
+                        self.iso_yaw,
+                        self.iso_pitch,
+                        self.iso_scale,
+                        self.iso_eye(),
+                        if pass { "PASS" } else { "FAIL" }
+                    );
+                }
+                if matches!(stage, 38..=40 | 42)
+                    && let Ok(mut readback) = self.gpu_readback.lock()
+                {
+                    readback.request();
+                }
+                step = 2;
+                timer = 0.0;
+            }
+            if step == 1 && timer >= 4.0 {
+                eprintln!(
+                    "AUTOPLAY VIEW name={} screenshot timeout near={}/{} message={:?} check=FAIL",
+                    name,
+                    self.stream_status.near_loaded,
+                    self.stream_status.near_total,
+                    self.screenshot_message
+                );
+                step = 2;
+            }
+            if step == 2 && matches!(stage, 38..=40 | 42) {
+                let result = self
+                    .gpu_readback
+                    .lock()
+                    .ok()
+                    .and_then(|mut readback| readback.take_result());
+                if let Some(result) = result {
+                    let target = self.orbit_target;
+                    let tx = target[0].floor() as i32;
+                    let ty = target[1].floor() as i32;
+                    let tz = target[2].floor() as i32;
+                    let biome = self.streamer.biome_entry_at(tx, ty, tz).map(|entry| {
+                        (
+                            entry.name.clone(),
+                            entry.grass_at(tx, tz),
+                            entry.foliage_tint,
+                        )
+                    });
+                    match result {
+                        Ok(image) => {
+                            if let Some((biome_name, grass, foliage)) = biome {
+                                let (pixels, obs_rg, obs_bg) = analyze_biome_tint(&image);
+                                let grass_rg = grass[0] as f64 / grass[1].max(1) as f64;
+                                let grass_bg = grass[2] as f64 / grass[1].max(1) as f64;
+                                let foliage_rg = foliage[0] as f64 / foliage[1].max(1) as f64;
+                                let foliage_bg = foliage[2] as f64 / foliage[1].max(1) as f64;
+                                let grass_diff =
+                                    (obs_rg - grass_rg).abs() + (obs_bg - grass_bg).abs();
+                                let foliage_diff =
+                                    (obs_rg - foliage_rg).abs() + (obs_bg - foliage_bg).abs();
+                                let diff = grass_diff.min(foliage_diff);
+                                let pass = pixels > 2000 && diff <= 0.16;
+                                let source = if grass_diff <= foliage_diff {
+                                    "grass"
+                                } else {
+                                    "foliage"
+                                };
+                                eprintln!(
+                                    "AUTOPLAY TINT name={} biome={} pixels={} observed_rg={:.3} observed_bg={:.3} grass={:?} foliage={:?} diff={:.3} source={} check={}",
+                                    name,
+                                    biome_name,
+                                    pixels,
+                                    obs_rg,
+                                    obs_bg,
+                                    grass,
+                                    foliage,
+                                    diff,
+                                    source,
+                                    if pass { "PASS" } else { "FAIL" }
+                                );
+                            } else {
+                                eprintln!(
+                                    "AUTOPLAY TINT name={} biome=unknown pixels=0 check=FAIL",
+                                    name
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "AUTOPLAY TINT name={} readback_error={err} check=FAIL",
+                                name
+                            );
+                        }
+                    }
+                    step = 3;
+                    timer = 0.0;
+                } else if timer >= 4.0 {
+                    eprintln!("AUTOPLAY TINT name={} readback_timeout check=FAIL", name);
+                    step = 3;
+                    timer = 0.0;
+                }
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.visual_step = step;
+                autoplay.visual_timer = timer;
+            }
+        }
+        if stage == 46 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let (mut step, mut timer, mut ok, mut min_seen) = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| {
+                    (
+                        autoplay.chunk_step,
+                        autoplay.chunk_timer,
+                        autoplay.chunk_ok,
+                        autoplay.chunk_min_settle,
+                    )
+                })
+                .unwrap_or((5, 0.0, 0, 1.0));
+            timer += dt;
+            let stats = self
+                .gpu_stats
+                .lock()
+                .map(|stats| stats.clone())
+                .unwrap_or_default();
+            match step {
+                0 => {
+                    let enough =
+                        stats.animating_chunks >= 4 || (timer >= 8.0 && stats.animating_chunks > 0);
+                    if enough {
+                        self.request_view_screenshot(ctx);
+                        min_seen = min_seen.min(stats.min_settle);
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=start animating={} leaving={} min_settle={:.2} near={}/{} screenshot_requested=true",
+                            stats.animating_chunks,
+                            stats.leaving_chunks,
+                            stats.min_settle,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        step = 1;
+                        timer = 0.0;
+                    } else if timer >= 14.0 {
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=start error=no_animating_chunk check=FAIL"
+                        );
+                        step = 5;
+                    }
+                }
+                1 => {
+                    if timer >= 0.04 && self.screenshot_rx.is_none() && !self.screenshot_busy {
+                        let message = self.screenshot_message.clone().unwrap_or_default();
+                        let saved = message.starts_with("Screenshot saved:");
+                        if ok & 1 == 0 {
+                            if saved {
+                                ok |= 1;
+                            }
+                            eprintln!(
+                                "AUTOPLAY CHUNKANIM shot=start saved={} message={:?} check={}",
+                                saved,
+                                message,
+                                if saved { "PASS" } else { "FAIL" }
+                            );
+                        }
+                        if stats.animating_chunks >= 4 && stats.min_settle < 0.9 && timer >= 0.08 {
+                            self.request_view_screenshot(ctx);
+                            min_seen = min_seen.min(stats.min_settle);
+                            ok |= 2;
+                            eprintln!(
+                                "AUTOPLAY CHUNKANIM shot=motion animating={} leaving={} min_settle={:.2} near={}/{} screenshot_requested=true",
+                                stats.animating_chunks,
+                                stats.leaving_chunks,
+                                stats.min_settle,
+                                self.stream_status.near_loaded,
+                                self.stream_status.near_total
+                            );
+                            step = 2;
+                            timer = 0.0;
+                        } else if timer >= 1.5 {
+                            eprintln!(
+                                "AUTOPLAY CHUNKANIM shot=motion error=no_motion animating={} min_settle={:.2} check=FAIL",
+                                stats.animating_chunks, stats.min_settle
+                            );
+                            step = 3;
+                            timer = 0.0;
+                        }
+                    } else if timer >= 4.0 {
+                        eprintln!("AUTOPLAY CHUNKANIM shot=start error=timeout check=FAIL");
+                        step = 5;
+                    }
+                }
+                2 => {
+                    if self.screenshot_rx.is_none() && !self.screenshot_busy {
+                        let message = self.screenshot_message.clone().unwrap_or_default();
+                        let saved = message.starts_with("Screenshot saved:");
+                        if saved {
+                            ok |= 4;
+                        }
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=motion saved={} message={:?} check={}",
+                            saved,
+                            message,
+                            if saved { "PASS" } else { "FAIL" }
+                        );
+                        step = 3;
+                        timer = 0.0;
+                    } else if timer >= 4.0 {
+                        eprintln!("AUTOPLAY CHUNKANIM shot=motion error=timeout check=FAIL");
+                        step = 5;
+                    }
+                }
+                3 => {
+                    let streamed = self.stream_status.near_loaded == self.stream_status.near_total
+                        && self.stream_status.near_total > 0;
+                    let quiet = stats.animating_chunks == 0
+                        && stats.leaving_chunks == 0
+                        && stats.gpu_chunks > 0;
+                    if timer >= 0.4 && streamed && quiet {
+                        self.request_view_screenshot(ctx);
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=settled animating={} leaving={} min_settle={:.2} near={}/{} screenshot_requested=true",
+                            stats.animating_chunks,
+                            stats.leaving_chunks,
+                            stats.min_settle,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        step = 4;
+                        timer = 0.0;
+                    } else if timer >= 18.0 {
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=settled error=not_settled animating={} leaving={} near={}/{} check=FAIL",
+                            stats.animating_chunks,
+                            stats.leaving_chunks,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        step = 5;
+                    }
+                }
+                4 => {
+                    if self.screenshot_rx.is_none() && !self.screenshot_busy {
+                        let message = self.screenshot_message.clone().unwrap_or_default();
+                        let saved = message.starts_with("Screenshot saved:");
+                        if saved {
+                            ok |= 8;
+                        }
+                        let pass = ok == 15 && min_seen < 0.95;
+                        eprintln!(
+                            "AUTOPLAY CHUNKANIM shot=settled saved={} message={:?} ok={} min_settle_seen={:.2} result=start,motion,settled check={}",
+                            saved,
+                            message,
+                            ok,
+                            min_seen,
+                            if pass { "PASS" } else { "FAIL" }
+                        );
+                        step = 5;
+                        timer = 0.0;
+                    } else if timer >= 4.0 {
+                        eprintln!("AUTOPLAY CHUNKANIM shot=settled error=timeout check=FAIL");
+                        step = 5;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.chunk_step = step;
+                autoplay.chunk_timer = timer;
+                autoplay.chunk_ok = ok;
+                autoplay.chunk_min_settle = min_seen;
+            }
+        }
+        if stage == 47 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let frame_ms = self.frame_ms;
+            let (mut step, mut timer, mut on_seen, mut off_animating, mut on_ms, mut off_ms) = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| {
+                    (
+                        autoplay.chunk_step,
+                        autoplay.chunk_timer,
+                        autoplay.chunk_on_seen,
+                        autoplay.chunk_off_animating,
+                        autoplay.chunk_on_ms,
+                        autoplay.chunk_off_ms,
+                    )
+                })
+                .unwrap_or((5, 0.0, false, 0, 0.0, 0.0));
+            timer += dt;
+            let stats = self
+                .gpu_stats
+                .lock()
+                .map(|stats| stats.clone())
+                .unwrap_or_default();
+            match step {
+                0 => {
+                    if stats.animating_chunks >= 4 {
+                        on_seen = true;
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.chunk_samples.clear();
+                        }
+                        step = 1;
+                        timer = 0.0;
+                    } else if timer >= 10.0 {
+                        eprintln!(
+                            "AUTOPLAY CHUNKFRAME phase=on error=no_upload animating={} near={}/{} check=FAIL",
+                            stats.animating_chunks,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        step = 4;
+                    }
+                }
+                1 => {
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.chunk_samples.push(frame_ms);
+                    }
+                    if stats.animating_chunks > 0 {
+                        on_seen = true;
+                    }
+                    if timer >= 1.4 {
+                        let (on_frames, median) = self
+                            .autoplay
+                            .as_mut()
+                            .map(|autoplay| {
+                                let count = autoplay.chunk_samples.len();
+                                (
+                                    count,
+                                    median_ms(std::mem::take(&mut autoplay.chunk_samples)),
+                                )
+                            })
+                            .unwrap_or((0, 0.0));
+                        on_ms = median;
+                        eprintln!(
+                            "AUTOPLAY CHUNKFRAME phase=on frames={} median_ms={:.2} animating_seen={} animating={} leaving={} near={}/{}",
+                            on_frames,
+                            on_ms,
+                            on_seen,
+                            stats.animating_chunks,
+                            stats.leaving_chunks,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        self.chunk_animation = false;
+                        self.orbit_target = [3920.5, 80.0, -2040.5];
+                        self.orbit_goal_target = [3920.5, 80.0, -2040.5];
+                        self.pending_auto_y = false;
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.chunk_samples.clear();
+                        }
+                        step = 2;
+                        timer = 0.0;
+                    }
+                }
+                2 => {
+                    let started =
+                        timer >= 0.2 && stats.gpu_chunks > 0 && self.stream_status.near_loaded > 0;
+                    if started {
+                        if let Some(autoplay) = &mut self.autoplay {
+                            autoplay.chunk_samples.clear();
+                        }
+                        step = 3;
+                        timer = 0.0;
+                    } else if timer >= 10.0 {
+                        eprintln!(
+                            "AUTOPLAY CHUNKFRAME phase=off error=no_upload gpu_chunks={} near={}/{} check=FAIL",
+                            stats.gpu_chunks,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total
+                        );
+                        step = 4;
+                    }
+                }
+                3 => {
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.chunk_samples.push(frame_ms);
+                    }
+                    if stats.animating_chunks > 0 || stats.leaving_chunks > 0 {
+                        off_animating += 1;
+                    }
+                    if timer >= 1.4 {
+                        let (off_frames, median) = self
+                            .autoplay
+                            .as_mut()
+                            .map(|autoplay| {
+                                let count = autoplay.chunk_samples.len();
+                                (
+                                    count,
+                                    median_ms(std::mem::take(&mut autoplay.chunk_samples)),
+                                )
+                            })
+                            .unwrap_or((0, 0.0));
+                        off_ms = median;
+                        let delta = (on_ms - off_ms) * 100.0 / off_ms.max(0.001);
+                        let pass = on_seen
+                            && off_animating == 0
+                            && on_ms > 0.0
+                            && off_ms > 0.0
+                            && on_ms <= off_ms * 1.12 + 0.35;
+                        eprintln!(
+                            "AUTOPLAY CHUNKFRAME on_ms={:.2} off_ms={:.2} delta_pct={:.1} off_frames={} on_animating_seen={} off_animating_frames={} off_near={}/{} check={}",
+                            on_ms,
+                            off_ms,
+                            delta,
+                            off_frames,
+                            on_seen,
+                            off_animating,
+                            self.stream_status.near_loaded,
+                            self.stream_status.near_total,
+                            if pass { "PASS" } else { "FAIL" }
+                        );
+                        step = 4;
+                        timer = 0.0;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.chunk_step = step;
+                autoplay.chunk_timer = timer;
+                autoplay.chunk_on_seen = on_seen;
+                autoplay.chunk_off_animating = off_animating;
+                autoplay.chunk_on_ms = on_ms;
+                autoplay.chunk_off_ms = off_ms;
+            }
+        }
+        let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1) as f64;
+        match stage {
+            8 => {
+                self.orbit_goal_yaw += dt * 45.0;
+            }
+            9 => {
+                let forward = self.fly_forward();
+                for axis in 0..3 {
+                    self.fly_pos[axis] += forward[axis] * self.fly_speed * 0.45 * dt;
+                }
+                self.fly_yaw += dt * 10.0;
+            }
+            _ => {}
+        }
+        ctx.request_repaint();
+    }
+}
+
+pub(super) struct GpuReferenceStats {
+    opaque_pixels: usize,
+    opaque_mean_diff: f64,
+    opaque_max_diff: u8,
+    opaque_within_25: f64,
+    translucent_pixels: usize,
+    translucent_mean_diff: f64,
+    translucent_max_diff: u8,
+    translucent_within_40: f64,
+    background: [u8; 3],
+    sky_pixels: usize,
+}
+
+pub(super) fn compare_gpu_reference(
+    image: &ReadbackImage,
+    chunk: &RenderChunk,
+    atlas: Option<&AtlasImage>,
+) -> Result<GpuReferenceStats, String> {
+    let width = image.width as usize;
+    let height = image.height as usize;
+    if width == 0 || height == 0 {
+        return Err("empty readback image".to_string());
+    }
+    let pixels = width * height;
+    let mut gpu_rgb = vec![0u8; pixels * 3];
+    let mut sky_sum = [0u64; 3];
+    let mut sky_pixels = 0usize;
+    for y in 0..height {
+        let row = y * image.bytes_per_row as usize;
+        for x in 0..width {
+            let index = row + x * 4;
+            if index + 3 >= image.pixels.len() {
+                continue;
+            }
+            let (r, g, b) = if image.bgra {
+                (
+                    image.pixels[index + 2],
+                    image.pixels[index + 1],
+                    image.pixels[index],
+                )
+            } else {
+                (
+                    image.pixels[index],
+                    image.pixels[index + 1],
+                    image.pixels[index + 2],
+                )
+            };
+            let convert = |value: u8| -> u8 {
+                if image.srgb {
+                    let c = value as f64 / 255.0;
+                    let linear = if c <= 0.04045 {
+                        c / 12.92
+                    } else {
+                        ((c + 0.055) / 1.055).powf(2.4)
+                    };
+                    (linear * 255.0).round().clamp(0.0, 255.0) as u8
+                } else {
+                    value
+                }
+            };
+            let (r, g, b) = (convert(r), convert(g), convert(b));
+            let out = (y * width + x) * 3;
+            gpu_rgb[out] = r;
+            gpu_rgb[out + 1] = g;
+            gpu_rgb[out + 2] = b;
+            if b > r.saturating_add(15) && b > 140 {
+                sky_sum[0] += r as u64;
+                sky_sum[1] += g as u64;
+                sky_sum[2] += b as u64;
+                sky_pixels += 1;
+            }
+        }
+    }
+    let background = if sky_pixels > 0 {
+        [
+            (sky_sum[0] / sky_pixels as u64) as u8,
+            (sky_sum[1] / sky_pixels as u64) as u8,
+            (sky_sum[2] / sky_pixels as u64) as u8,
+        ]
+    } else {
+        [135, 180, 235]
+    };
+    let options = RenderOptions {
+        background,
+        fog_start: 1e9,
+        fog_end: 2e9,
+        near: 0.08,
+        time: image.globals.time,
+        animate: image.globals.animate,
+        cull_back: true,
+        sort_translucent: false,
+        underwater: false,
+    };
+    let mut options_a = options.clone();
+    options_a.background = [0, 0, 255];
+    let mut options_b = options.clone();
+    options_b.background = [0, 255, 0];
+    let mut sorted_mesh: GpuChunkMesh = (*chunk.mesh).clone();
+    sorted_mesh.sort_translucent(&image.camera);
+    let meshes: &[GpuChunkMesh] = std::slice::from_ref(&sorted_mesh);
+    let reference = render_gpu_meshes(meshes, &image.camera, width, height, &options, atlas);
+    let reference_a = render_gpu_meshes(meshes, &image.camera, width, height, &options_a, atlas);
+    let reference_b = render_gpu_meshes(meshes, &image.camera, width, height, &options_b, atlas);
+    let mut opaque = vec![false; pixels];
+    let mut translucent = vec![false; pixels];
+    for y in 0..height {
+        for x in 0..width {
+            let index = (y * width + x) * 3;
+            let a = &reference_a.rgb[index..index + 3];
+            let b = &reference_b.rgb[index..index + 3];
+            let is_background = a == [0, 0, 255] && b == [0, 255, 0];
+            if a == b && !is_background {
+                opaque[y * width + x] = true;
+            } else if a != b && !is_background {
+                translucent[y * width + x] = true;
+            }
+        }
+    }
+    let erode = |mask: &[bool]| -> Vec<bool> {
+        let mut out = vec![false; pixels];
+        for y in 1..height.saturating_sub(1) {
+            for x in 1..width.saturating_sub(1) {
+                let i = y * width + x;
+                if mask[i] && mask[i - 1] && mask[i + 1] && mask[i - width] && mask[i + width] {
+                    out[i] = true;
+                }
+            }
+        }
+        out
+    };
+    let opaque_mask = erode(&opaque);
+    let translucent_mask = erode(&translucent);
+    let measure = |mask: &[bool], tolerance: u8| -> (usize, f64, u8, f64) {
+        let mut count = 0usize;
+        let mut sum = 0f64;
+        let mut max = 0u8;
+        let mut within = 0usize;
+        for y in 0..height {
+            for x in 0..width {
+                let i = y * width + x;
+                if !mask[i] {
+                    continue;
+                }
+                let index = i * 3;
+                let dr = reference.rgb[index].abs_diff(gpu_rgb[index]);
+                let dg = reference.rgb[index + 1].abs_diff(gpu_rgb[index + 1]);
+                let db = reference.rgb[index + 2].abs_diff(gpu_rgb[index + 2]);
+                let pixel_max = dr.max(dg).max(db);
+                sum += (dr as f64 + dg as f64 + db as f64) / 3.0;
+                max = max.max(pixel_max);
+                if pixel_max <= tolerance {
+                    within += 1;
+                }
+                count += 1;
+            }
+        }
+        let mean = if count > 0 { sum / count as f64 } else { 0.0 };
+        let pct = if count > 0 {
+            within as f64 * 100.0 / count as f64
+        } else {
+            0.0
+        };
+        (count, mean, max, pct)
+    };
+    let (opaque_pixels, opaque_mean_diff, opaque_max_diff, opaque_within_25) =
+        measure(&opaque_mask, 25);
+    let (translucent_pixels, translucent_mean_diff, translucent_max_diff, translucent_within_40) =
+        measure(&translucent_mask, 40);
+    Ok(GpuReferenceStats {
+        opaque_pixels,
+        opaque_mean_diff,
+        opaque_max_diff,
+        opaque_within_25,
+        translucent_pixels,
+        translucent_mean_diff,
+        translucent_max_diff,
+        translucent_within_40,
+        background,
+        sky_pixels,
+    })
+}
+
+pub(super) fn analyze_biome_tint(image: &ReadbackImage) -> (usize, f64, f64) {
+    let mut pixels = 0usize;
+    let mut r_sum = 0u64;
+    let mut g_sum = 0u64;
+    let mut b_sum = 0u64;
+    for y in 0..image.height {
+        let row = (y * image.bytes_per_row) as usize;
+        for x in 0..image.width {
+            let index = row + (x * 4) as usize;
+            if index + 3 >= image.pixels.len() {
+                continue;
+            }
+            let (r, g, b) = if image.bgra {
+                (
+                    image.pixels[index + 2],
+                    image.pixels[index + 1],
+                    image.pixels[index],
+                )
+            } else {
+                (
+                    image.pixels[index],
+                    image.pixels[index + 1],
+                    image.pixels[index + 2],
+                )
+            };
+            if b > r.saturating_add(15) && b > 140 {
+                continue;
+            }
+            if g <= b.saturating_add(8) || g <= 40 || g + 10 < r {
+                continue;
+            }
+            pixels += 1;
+            r_sum += r as u64;
+            g_sum += g as u64;
+            b_sum += b as u64;
+        }
+    }
+    if pixels == 0 || g_sum == 0 {
+        return (pixels, 0.0, 0.0);
+    }
+    (
+        pixels,
+        r_sum as f64 / g_sum as f64,
+        b_sum as f64 / g_sum as f64,
+    )
+}
+
+pub(super) fn analyze_gpu_readback(
+    image: &ReadbackImage,
+) -> (usize, usize, usize, usize, usize, usize, usize) {
+    let mut green = 0usize;
+    let mut green_sky = 0usize;
+    let mut green_core = 0usize;
+    let mut white = 0usize;
+    let mut sky = 0usize;
+    let mut magenta = 0usize;
+    let mut cyan = 0usize;
+    for y in 0..image.height {
+        let row = (y * image.bytes_per_row) as usize;
+        for x in 0..image.width {
+            let index = row + (x * 4) as usize;
+            if index + 3 >= image.pixels.len() {
+                continue;
+            }
+            let (r, g, b) = if image.bgra {
+                (
+                    image.pixels[index + 2],
+                    image.pixels[index + 1],
+                    image.pixels[index],
+                )
+            } else {
+                (
+                    image.pixels[index],
+                    image.pixels[index + 1],
+                    image.pixels[index + 2],
+                )
+            };
+            let is_green = g > r.saturating_add(10) && g > b.saturating_add(10);
+            if is_green {
+                green += 1;
+                if b > 105 {
+                    green_sky += 1;
+                } else {
+                    green_core += 1;
+                }
+            }
+            let max = r.max(g).max(b);
+            let min = r.min(g).min(b);
+            if r > 170 && g > 170 && b > 170 && max - min < 30 {
+                white += 1;
+            }
+            if b > r.saturating_add(15) && b > 140 {
+                sky += 1;
+            }
+            if r > 170 && b > 170 && g < 100 {
+                magenta += 1;
+            }
+            if g > 170 && b > 170 && r < 90 {
+                cyan += 1;
+            }
+        }
+    }
+    (green, green_sky, green_core, white, sky, magenta, cyan)
+}
+
+pub(super) struct AutoplayLayerSource {
+    blocks: Vec<(i32, i32, i32, VoxelBlock)>,
+}
+
+impl VoxelSource for AutoplayLayerSource {
+    fn chunk_origin(&self) -> (i64, i64) {
+        (0, 0)
+    }
+
+    fn min_y(&self) -> i32 {
+        60
+    }
+
+    fn height(&self) -> i32 {
+        64
+    }
+
+    fn voxel(&self, local_x: i32, y: i32, local_z: i32) -> Option<VoxelBlock> {
+        self.blocks
+            .iter()
+            .find(|(x, by, z, _)| *x == local_x && *by == y && *z == local_z)
+            .map(|(_, _, _, block)| *block)
+    }
+
+    fn entities(&self) -> &[SimpleEntity] {
+        &[]
+    }
+}
+
+pub(super) struct AutoplayEntitySource {
+    entities: Vec<SimpleEntity>,
+}
+
+impl VoxelSource for AutoplayEntitySource {
+    fn chunk_origin(&self) -> (i64, i64) {
+        (0, 0)
+    }
+
+    fn min_y(&self) -> i32 {
+        0
+    }
+
+    fn height(&self) -> i32 {
+        8
+    }
+
+    fn voxel(&self, _local_x: i32, _y: i32, _local_z: i32) -> Option<VoxelBlock> {
+        None
+    }
+
+    fn entities(&self) -> &[SimpleEntity] {
+        &self.entities
+    }
+}

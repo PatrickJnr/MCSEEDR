@@ -1,0 +1,770 @@
+use chunker_data::McVersion;
+use chunker_worldgen::biome::data::BiomeData;
+use mcseedr_core::Dimension;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::{Cursor, Read, Seek};
+use std::path::Path;
+
+#[derive(Clone, Debug)]
+enum TrackValue {
+    Number(f32),
+    Color([f32; 4]),
+}
+
+#[derive(Clone, Debug)]
+struct Keyframe {
+    ticks: i32,
+    value: TrackValue,
+}
+
+#[derive(Clone, Debug)]
+enum Ease {
+    Linear,
+    Constant,
+    Bezier([f32; 4]),
+}
+
+#[derive(Clone, Debug)]
+struct Track {
+    keyframes: Vec<Keyframe>,
+    ease: Ease,
+}
+
+#[derive(Clone, Debug)]
+struct SkyTimeline {
+    period: i32,
+    tracks: HashMap<String, Track>,
+}
+
+#[derive(Clone, Debug)]
+pub struct SkyState {
+    pub sky_color: [f32; 3],
+    pub fog_color: [f32; 3],
+    pub cloud_color: [f32; 3],
+    pub sunrise_color: [f32; 4],
+    pub sun_angle: f32,
+    pub moon_angle: f32,
+    pub star_angle: f32,
+    pub star_brightness: f32,
+    pub sky_light_factor: f32,
+}
+
+fn parse_argb(text: &str) -> Option<[f32; 4]> {
+    let value = text.trim().trim_start_matches('#');
+    let (a, rgb) = if value.len() == 8 {
+        (
+            u32::from_str_radix(&value[0..2], 16).ok()?,
+            u32::from_str_radix(&value[2..8], 16).ok()?,
+        )
+    } else if value.len() == 6 {
+        (255, u32::from_str_radix(value, 16).ok()?)
+    } else {
+        return None;
+    };
+    Some([
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+        a as f32 / 255.0,
+    ])
+}
+
+fn bezier_ease(u: f32, p: [f32; 4]) -> f32 {
+    let x1 = p[0];
+    let y1 = p[1];
+    let x2 = p[2];
+    let y2 = p[3];
+    let mut lo = 0.0f32;
+    let mut hi = 1.0f32;
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5;
+        let inv = 1.0 - mid;
+        let x = 3.0 * inv * inv * mid * x1 + 3.0 * inv * mid * mid * x2 + mid * mid * mid;
+        if x < u {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t = (lo + hi) * 0.5;
+    let inv = 1.0 - t;
+    3.0 * inv * inv * t * y1 + 3.0 * inv * t * t * y2 + t * t * t
+}
+
+fn lerp_value(a: &TrackValue, b: &TrackValue, t: f32) -> TrackValue {
+    match (a, b) {
+        (TrackValue::Number(x), TrackValue::Number(y)) => TrackValue::Number(x + (y - x) * t),
+        (TrackValue::Color(x), TrackValue::Color(y)) => {
+            let mut out = [0.0f32; 4];
+            for i in 0..4 {
+                out[i] = x[i] + (y[i] - x[i]) * t;
+            }
+            TrackValue::Color(out)
+        }
+        _ => a.clone(),
+    }
+}
+
+impl SkyTimeline {
+    fn parse(text: &str) -> Option<Self> {
+        let value = serde_json::from_str::<Value>(text).ok()?;
+        let period = value
+            .get("period_ticks")
+            .and_then(Value::as_i64)
+            .unwrap_or(24000);
+        if !(1..=i64::from(i32::MAX)).contains(&period) {
+            return None;
+        }
+        let period = period as i32;
+        let tracks_value = value.get("tracks")?.as_object()?;
+        let mut tracks = HashMap::new();
+        for (raw_name, raw_track) in tracks_value {
+            let name = raw_name
+                .strip_prefix("minecraft:visual/")
+                .unwrap_or(raw_name)
+                .to_string();
+            let Some(object) = raw_track.as_object() else {
+                continue;
+            };
+            let ease = match object.get("ease") {
+                Some(Value::String(kind)) if kind == "constant" => Ease::Constant,
+                Some(Value::Object(map)) => map
+                    .get("cubic_bezier")
+                    .and_then(Value::as_array)
+                    .and_then(|items| {
+                        let values: Vec<f32> = items
+                            .iter()
+                            .filter_map(Value::as_f64)
+                            .map(|v| v as f32)
+                            .filter(|v| v.is_finite())
+                            .collect();
+                        (values.len() == 4 && items.len() == 4)
+                            .then(|| Ease::Bezier([values[0], values[1], values[2], values[3]]))
+                    })
+                    .unwrap_or(Ease::Linear),
+                _ => Ease::Linear,
+            };
+            let mut keyframes = Vec::new();
+            if let Some(items) = object.get("keyframes").and_then(Value::as_array) {
+                for item in items {
+                    let ticks = item
+                        .get("ticks")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0)
+                        .clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+                        as i32;
+                    let value = match item.get("value") {
+                        Some(Value::Number(number)) => number
+                            .as_f64()
+                            .map(|v| v as f32)
+                            .filter(|v| v.is_finite())
+                            .map(TrackValue::Number),
+                        Some(Value::String(text)) => parse_argb(text).map(TrackValue::Color),
+                        _ => None,
+                    };
+                    if let Some(value) = value {
+                        keyframes.push(Keyframe { ticks, value });
+                    }
+                }
+            }
+            keyframes.sort_by_key(|frame| frame.ticks);
+            if !keyframes.is_empty() {
+                tracks.insert(name, Track { keyframes, ease });
+            }
+        }
+        Some(Self { period, tracks })
+    }
+
+    fn sample(&self, name: &str, ticks: i32) -> Option<TrackValue> {
+        let track = self.tracks.get(name)?;
+        let frames = &track.keyframes;
+        if frames.is_empty() {
+            return None;
+        }
+        if frames.len() == 1 {
+            return Some(frames[0].value.clone());
+        }
+        let period = self.period;
+        let t = ticks.rem_euclid(period);
+        let mut segments: Vec<(i32, i32, &TrackValue, &TrackValue)> = Vec::new();
+        let first = &frames[0];
+        let last = &frames[frames.len() - 1];
+        segments.push((last.ticks - period, first.ticks, &last.value, &first.value));
+        for pair in frames.windows(2) {
+            segments.push((pair[0].ticks, pair[1].ticks, &pair[0].value, &pair[1].value));
+        }
+        segments.push((last.ticks, first.ticks + period, &last.value, &first.value));
+        let mut chosen = segments[segments.len() - 1];
+        for segment in &segments {
+            if t < segment.1 {
+                chosen = *segment;
+                break;
+            }
+        }
+        let (from_ticks, to_ticks, from_value, to_value) = chosen;
+        if t <= from_ticks {
+            return Some(from_value.clone());
+        }
+        if t >= to_ticks {
+            return Some(to_value.clone());
+        }
+        let span = (to_ticks - from_ticks).max(1) as f32;
+        let u = (t - from_ticks) as f32 / span;
+        let eased = match track.ease {
+            Ease::Linear => u,
+            Ease::Constant => 0.0,
+            Ease::Bezier(points) => bezier_ease(u, points),
+        };
+        Some(lerp_value(from_value, to_value, eased))
+    }
+
+    fn number(&self, name: &str, ticks: i32) -> Option<f32> {
+        match self.sample(name, ticks)? {
+            TrackValue::Number(value) => Some(value),
+            TrackValue::Color(_) => None,
+        }
+    }
+
+    fn color(&self, name: &str, ticks: i32) -> Option<[f32; 4]> {
+        match self.sample(name, ticks)? {
+            TrackValue::Color(value) => Some(value),
+            TrackValue::Number(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EnvironmentColors {
+    biome_sky: HashMap<String, [f32; 3]>,
+    biome_fog: HashMap<String, [f32; 3]>,
+    biome_climate: HashMap<String, BiomeData>,
+    overworld_sky: [f32; 3],
+    overworld_fog: [f32; 3],
+    overworld_cloud_height: f32,
+    overworld_cloud_color: [f32; 3],
+    nether_fog: [f32; 3],
+    end_fog: [f32; 3],
+    fog_ranges: [Option<(f32, f32)>; 3],
+    timeline: Option<SkyTimeline>,
+    pub source: String,
+}
+
+fn dimension_index(dimension: Dimension) -> usize {
+    match dimension {
+        Dimension::Overworld => 0,
+        Dimension::Nether => 1,
+        Dimension::End => 2,
+    }
+}
+
+fn read_text_bounded<R: Read>(mut reader: R, limit: u64) -> Option<String> {
+    let mut text = String::new();
+    reader
+        .by_ref()
+        .take(limit.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    ((text.len() as u64) <= limit).then_some(text)
+}
+
+fn parse_hex_color(text: &str) -> Option<[f32; 3]> {
+    let value = text.trim().trim_start_matches('#');
+    let rgb = if value.len() == 8 {
+        u32::from_str_radix(value, 16).ok()?
+    } else if value.len() == 6 {
+        0xff000000 | u32::from_str_radix(value, 16).ok()?
+    } else {
+        return None;
+    };
+    Some([
+        ((rgb >> 16) & 0xff) as f32 / 255.0,
+        ((rgb >> 8) & 0xff) as f32 / 255.0,
+        (rgb & 0xff) as f32 / 255.0,
+    ])
+}
+
+fn parse_color_value(value: &Value) -> Option<[f32; 3]> {
+    if let Some(text) = value.as_str() {
+        return parse_hex_color(text);
+    }
+    if let Some(rgb) = value.as_u64() {
+        let rgb = u32::try_from(rgb).ok()?;
+        return Some([
+            ((rgb >> 16) & 0xff) as f32 / 255.0,
+            ((rgb >> 8) & 0xff) as f32 / 255.0,
+            (rgb & 0xff) as f32 / 255.0,
+        ]);
+    }
+    None
+}
+
+fn find_visual_color(value: &Value, key: &str) -> Option<[f32; 3]> {
+    match value {
+        Value::Object(map) => {
+            if let Some(color) = map.get(key).and_then(parse_color_value) {
+                return Some(color);
+            }
+            map.values().find_map(|child| find_visual_color(child, key))
+        }
+        Value::Array(items) => items.iter().find_map(|child| find_visual_color(child, key)),
+        _ => None,
+    }
+}
+
+fn find_visual_number(value: &Value, key: &str) -> Option<f32> {
+    match value {
+        Value::Object(map) => {
+            if let Some(number) = map.get(key).and_then(Value::as_f64) {
+                let number = number as f32;
+                if number.is_finite() {
+                    return Some(number);
+                }
+            }
+            map.values()
+                .find_map(|child| find_visual_number(child, key))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_visual_number(child, key)),
+        _ => None,
+    }
+}
+
+impl Default for EnvironmentColors {
+    fn default() -> Self {
+        Self {
+            biome_sky: HashMap::new(),
+            biome_fog: HashMap::new(),
+            biome_climate: HashMap::new(),
+            overworld_sky: [0.4706, 0.6549, 1.0],
+            overworld_fog: [0.7529, 0.8471, 1.0],
+            overworld_cloud_height: 192.33,
+            overworld_cloud_color: [0.8, 0.8, 1.0],
+            nether_fog: [0.2, 0.0314, 0.0314],
+            end_fog: [0.0941, 0.0745, 0.0941],
+            fog_ranges: [None; 3],
+            timeline: None,
+            source: "built-in 26.3 defaults".to_string(),
+        }
+    }
+}
+
+impl EnvironmentColors {
+    fn load_archive<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, out: &mut Self) -> usize {
+        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let mut loaded = 0usize;
+        for name in names {
+            if name.starts_with("data/minecraft/worldgen/biome/") && name.ends_with(".json") {
+                let Ok(mut file) = archive.by_name(&name) else {
+                    continue;
+                };
+                let Some(text) = read_text_bounded(&mut file, 16 * 1024 * 1024) else {
+                    continue;
+                };
+                let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                let Some(id) = name
+                    .rsplit('/')
+                    .next()
+                    .and_then(|file| file.strip_suffix(".json"))
+                else {
+                    continue;
+                };
+                if let Some(sky) = find_visual_color(&value, "minecraft:visual/sky_color")
+                    .or_else(|| find_visual_color(&value, "sky_color"))
+                {
+                    out.biome_sky.insert(id.to_string(), sky);
+                }
+                if let Some(fog) = find_visual_color(&value, "minecraft:visual/fog_color")
+                    .or_else(|| find_visual_color(&value, "fog_color"))
+                {
+                    out.biome_fog.insert(id.to_string(), fog);
+                }
+                if let Ok(data) = BiomeData::parse(value) {
+                    out.biome_climate.insert(id.to_string(), data);
+                }
+                loaded += 1;
+                continue;
+            }
+            let dimension = match name.as_str() {
+                "data/minecraft/dimension_type/overworld.json" => Dimension::Overworld,
+                "data/minecraft/dimension_type/the_nether.json" => Dimension::Nether,
+                "data/minecraft/dimension_type/the_end.json" => Dimension::End,
+                _ => continue,
+            };
+            let Ok(mut file) = archive.by_name(&name) else {
+                continue;
+            };
+            let Some(text) = read_text_bounded(&mut file, 16 * 1024 * 1024) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            let color = |plain: &str, visual: &str| {
+                find_visual_color(&value, visual).or_else(|| find_visual_color(&value, plain))
+            };
+            match dimension {
+                Dimension::Overworld => {
+                    if let Some(sky) = color("sky_color", "minecraft:visual/sky_color") {
+                        out.overworld_sky = sky;
+                    }
+                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
+                        out.overworld_fog = fog;
+                    }
+                    if let Some(height) =
+                        find_visual_number(&value, "minecraft:visual/cloud_height")
+                            .or_else(|| find_visual_number(&value, "cloud_height"))
+                            .filter(|height| height.is_finite() && *height > 0.0)
+                    {
+                        out.overworld_cloud_height = height;
+                    }
+                    if let Some(cloud) = color("cloud_color", "minecraft:visual/cloud_color") {
+                        out.overworld_cloud_color = cloud;
+                    }
+                }
+                Dimension::Nether => {
+                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
+                        out.nether_fog = fog;
+                    }
+                }
+                Dimension::End => {
+                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
+                        out.end_fog = fog;
+                    }
+                }
+            }
+            let start = find_visual_number(&value, "minecraft:visual/fog_start_distance")
+                .or_else(|| find_visual_number(&value, "fog_start_distance"));
+            let end = find_visual_number(&value, "minecraft:visual/fog_end_distance")
+                .or_else(|| find_visual_number(&value, "fog_end_distance"));
+            if let (Some(start), Some(end)) = (start, end)
+                && start.is_finite()
+                && end.is_finite()
+                && start >= 0.0
+                && end > start
+            {
+                out.fog_ranges[dimension_index(dimension)] = Some((start, end));
+            }
+        }
+        loaded
+    }
+
+    fn embedded_inner_jar<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Option<Vec<u8>> {
+        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let inner = names
+            .into_iter()
+            .find(|name| name.starts_with("META-INF/versions/") && name.ends_with(".jar"))?;
+        let mut bytes = Vec::new();
+        let limit = 64 * 1024 * 1024u64;
+        archive
+            .by_name(&inner)
+            .ok()?
+            .take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
+        ((bytes.len() as u64) <= limit).then_some(bytes)
+    }
+
+    pub fn load_server_jar(path: &Path) -> Option<Self> {
+        let file = std::fs::File::open(path).ok()?;
+        let mut archive = zip::ZipArchive::new(file).ok()?;
+        let mut out = Self::default();
+        let mut loaded = Self::load_archive(&mut archive, &mut out);
+        if loaded == 0
+            && let Some(bytes) = Self::embedded_inner_jar(&mut archive)
+            && let Ok(mut inner) = zip::ZipArchive::new(Cursor::new(bytes))
+        {
+            loaded = Self::load_archive(&mut inner, &mut out);
+        }
+        out.source = format!("{} ({} biomes, dimension types)", path.display(), loaded);
+        (loaded > 0).then_some(out)
+    }
+
+    pub fn load_generated_worldgen(&mut self, version: McVersion) -> bool {
+        let Some(bytes) = chunker_data::vanilla::generated_worldgen_bytes(version) else {
+            return false;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+            return false;
+        };
+        let loaded = Self::load_archive(&mut archive, self);
+        if loaded > 0 {
+            self.source = format!("{} + generated {} worldgen tables", self.source, version);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn load_timeline_from_client_jar(&mut self, path: &Path) -> bool {
+        let Ok(file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let Ok(mut archive) = zip::ZipArchive::new(file) else {
+            return false;
+        };
+        let Ok(mut entry) = archive.by_name("data/minecraft/timeline/day.json") else {
+            return false;
+        };
+        let Some(text) = read_text_bounded(&mut entry, 16 * 1024 * 1024) else {
+            return false;
+        };
+        let Some(timeline) = SkyTimeline::parse(&text) else {
+            return false;
+        };
+        self.timeline = Some(timeline);
+        self.source = format!("{} + day.json timeline", self.source);
+        true
+    }
+
+    pub fn has_timeline(&self) -> bool {
+        self.timeline.is_some()
+    }
+
+    pub fn sky_state(&self, dimension: Dimension, biome: &str, time_of_day: f32) -> SkyState {
+        let time = if time_of_day.is_finite() {
+            time_of_day.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        let ticks = (time * 24000.0).round() as i32;
+        let base_sky = self.sky_color(dimension, biome);
+        let base_fog = self.fog_color(dimension, biome);
+        let base_cloud = self.cloud_color();
+        let mut state = SkyState {
+            sky_color: base_sky,
+            fog_color: base_fog,
+            cloud_color: base_cloud,
+            sunrise_color: [0.0; 4],
+            sun_angle: (270.0 + time * 360.0) % 360.0,
+            moon_angle: (270.0 + time * 360.0 + 180.0) % 360.0,
+            star_angle: (270.0 + time * 360.0) % 360.0,
+            star_brightness: 0.0,
+            sky_light_factor: 1.0,
+        };
+        if dimension != Dimension::Overworld {
+            return state;
+        }
+        let Some(timeline) = &self.timeline else {
+            return state;
+        };
+        if let Some(color) = timeline.color("sky_color", ticks) {
+            state.sky_color = [
+                base_sky[0] * color[0],
+                base_sky[1] * color[1],
+                base_sky[2] * color[2],
+            ];
+        }
+        if let Some(color) = timeline.color("fog_color", ticks) {
+            state.fog_color = [
+                base_fog[0] * color[0],
+                base_fog[1] * color[1],
+                base_fog[2] * color[2],
+            ];
+        }
+        if let Some(color) = timeline.color("cloud_color", ticks) {
+            state.cloud_color = [
+                base_cloud[0] * color[0],
+                base_cloud[1] * color[1],
+                base_cloud[2] * color[2],
+            ];
+        }
+        if let Some(color) = timeline.color("sunrise_sunset_color", ticks) {
+            state.sunrise_color = color;
+        }
+        if let Some(value) = timeline.number("sun_angle", ticks) {
+            state.sun_angle = value;
+        }
+        if let Some(value) = timeline.number("moon_angle", ticks) {
+            state.moon_angle = value;
+        }
+        if let Some(value) = timeline.number("star_angle", ticks) {
+            state.star_angle = value;
+        }
+        if let Some(value) = timeline.number("star_brightness", ticks) {
+            state.star_brightness = value;
+        }
+        if let Some(value) = timeline.number("sky_light_factor", ticks) {
+            state.sky_light_factor = value;
+        }
+        state
+    }
+
+    fn biome_key(biome: &str) -> &str {
+        let trimmed = biome.strip_prefix("minecraft:").unwrap_or(biome);
+        trimmed.rsplit('/').next().unwrap_or(trimmed)
+    }
+
+    pub fn sky_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
+        match dimension {
+            Dimension::Overworld => {
+                let key = Self::biome_key(biome);
+                self.biome_sky
+                    .get(key)
+                    .copied()
+                    .unwrap_or(self.overworld_sky)
+            }
+            Dimension::Nether => self.fog_color(dimension, biome),
+            Dimension::End => [0.0, 0.0, 0.0],
+        }
+    }
+
+    pub fn fog_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
+        let key = Self::biome_key(biome);
+        match dimension {
+            Dimension::Overworld => self
+                .biome_fog
+                .get(key)
+                .copied()
+                .unwrap_or(self.overworld_fog),
+            Dimension::Nether => self.biome_fog.get(key).copied().unwrap_or(self.nether_fog),
+            Dimension::End => self.biome_fog.get(key).copied().unwrap_or(self.end_fog),
+        }
+    }
+
+    pub fn fog_range(&self, dimension: Dimension) -> Option<(f32, f32)> {
+        self.fog_ranges[dimension_index(dimension)]
+    }
+
+    pub fn biome_precipitates(&self, biome: &str) -> bool {
+        self.biome_climate
+            .get(Self::biome_key(biome))
+            .is_some_and(|data| data.climate.has_precipitation)
+    }
+
+    pub fn cloud_height(&self) -> f32 {
+        self.overworld_cloud_height
+    }
+
+    pub fn cloud_color(&self) -> [f32; 3] {
+        self.overworld_cloud_color
+    }
+
+    pub fn biome_snows(&self, biome: &str, x: i32, y: i32, z: i32) -> bool {
+        self.biome_climate
+            .get(Self::biome_key(biome))
+            .is_some_and(|data| {
+                data.climate.has_precipitation && data.cold_enough_to_snow(x, y, z, 63)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn close(actual: [f32; 3], rgb: [u8; 3]) -> bool {
+        actual
+            .iter()
+            .zip(rgb)
+            .all(|(a, b)| (a - b as f32 / 255.0).abs() < 0.002)
+    }
+
+    #[test]
+    fn colors_parse_from_strings_and_numbers() {
+        let hex = parse_color_value(&json!("#78a7ff")).unwrap();
+        let number = parse_color_value(&json!(0x78a7ffu32)).unwrap();
+        assert!(close(hex, [120, 167, 255]));
+        assert!(close(number, [120, 167, 255]));
+        let argb = parse_color_value(&json!("#ccffffff")).unwrap();
+        assert!(close(argb, [255, 255, 255]));
+    }
+
+    #[test]
+    fn timeline_rejects_bad_period_and_sorts_keyframes() {
+        assert!(SkyTimeline::parse(r#"{"period_ticks":0,"tracks":{}}"#).is_none());
+        assert!(SkyTimeline::parse(r#"{"period_ticks":-24000,"tracks":{}}"#).is_none());
+        let timeline = SkyTimeline::parse(
+            r#"{"period_ticks":100,"tracks":{"sun_angle":{"ease":"linear","keyframes":[{"ticks":80,"value":200.0},{"ticks":20,"value":40.0}]}}}"#,
+        )
+        .unwrap();
+        assert_eq!(timeline.number("sun_angle", 20), Some(40.0));
+        assert_eq!(timeline.number("sun_angle", 80), Some(200.0));
+        assert_eq!(timeline.number("sun_angle", 50), Some(120.0));
+    }
+
+    #[test]
+    fn generated_118_tables_supply_biomes_dimensions_and_climate() {
+        let mut colors = EnvironmentColors::default();
+        assert!(colors.load_generated_worldgen(McVersion::V1_18_2));
+        assert!(colors.source.contains("generated"));
+        assert!(close(
+            colors.sky_color(Dimension::Overworld, "minecraft:plains"),
+            [120, 167, 255]
+        ));
+        assert!(close(
+            colors.fog_color(Dimension::Overworld, "minecraft:plains"),
+            [192, 216, 255]
+        ));
+        assert!(close(
+            colors.fog_color(Dimension::Nether, "minecraft:nether_wastes"),
+            [51, 8, 8]
+        ));
+        assert!(colors.biome_precipitates("minecraft:plains"));
+        assert!(colors.biome_precipitates("minecraft:swamp"));
+        assert!(!colors.biome_precipitates("minecraft:the_end"));
+        assert!(colors.biome_snows("minecraft:snowy_plains", 0, 63, 0));
+        assert!(!colors.biome_snows("minecraft:swamp", 0, 63, 0));
+        assert!(colors.fog_range(Dimension::Nether).is_none());
+    }
+
+    #[test]
+    fn cached_server_jars_match_jar_biome_data() {
+        let cache = mcseedr_core::default_cache_dir();
+        let jar_263 = cache.join("26.3").join("server-26.3.jar");
+        if jar_263.is_file() {
+            let colors = EnvironmentColors::load_server_jar(&jar_263).unwrap();
+            assert!(close(
+                colors.sky_color(Dimension::Overworld, "minecraft:plains"),
+                [120, 167, 255]
+            ));
+            assert!(close(
+                colors.fog_color(Dimension::Nether, "minecraft:warped_forest"),
+                [26, 5, 26]
+            ));
+            assert!(close(
+                colors.fog_color(Dimension::End, "minecraft:the_end"),
+                [24, 19, 24]
+            ));
+            assert!(colors.fog_range(Dimension::Nether).is_some());
+            let (start, end) = colors.fog_range(Dimension::Nether).unwrap();
+            assert!((start - 10.0).abs() < 0.01 && (end - 96.0).abs() < 0.01);
+            assert!(colors.biome_precipitates("minecraft:plains"));
+            assert!(!colors.biome_precipitates("minecraft:warped_forest"));
+            assert!(colors.biome_snows("minecraft:snowy_plains", 0, 63, 0));
+            assert!(!colors.biome_snows("minecraft:swamp", 0, 63, 0));
+            assert!(colors.sky_color(Dimension::Nether, "minecraft:nether_wastes")[0] > 0.19);
+        }
+        let jar_1201 = cache.join("1.20.1").join("server-1.20.1.jar");
+        if jar_1201.is_file() {
+            let colors = EnvironmentColors::load_server_jar(&jar_1201).unwrap();
+            assert!(close(
+                colors.sky_color(Dimension::Overworld, "minecraft:plains"),
+                [120, 167, 255]
+            ));
+            assert!(close(
+                colors.fog_color(Dimension::Nether, "minecraft:nether_wastes"),
+                [51, 8, 8]
+            ));
+            assert!(close(
+                colors.fog_color(Dimension::End, "minecraft:the_end"),
+                [160, 128, 160]
+            ));
+            assert!(colors.biome_precipitates("minecraft:swamp"));
+            assert!(!colors.biome_precipitates("minecraft:crimson_forest"));
+        }
+        let jar_261 = cache.join("26.1").join("server-26.1.jar");
+        if jar_261.is_file() {
+            let colors = EnvironmentColors::load_server_jar(&jar_261).unwrap();
+            assert!(close(
+                colors.sky_color(Dimension::Overworld, "minecraft:plains"),
+                [120, 167, 255]
+            ));
+            assert!(colors.biome_precipitates("minecraft:plains"));
+        }
+    }
+}

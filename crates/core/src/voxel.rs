@@ -44,6 +44,8 @@ pub struct VoxelBlock {
     pub waterlogged: bool,
     pub emission: u8,
     pub fluid_tile: u16,
+    pub layer: u8,
+    pub tint_kind: u8,
 }
 
 impl VoxelBlock {
@@ -68,6 +70,8 @@ impl VoxelBlock {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         }
     }
 
@@ -87,6 +91,8 @@ impl VoxelBlock {
             waterlogged: false,
             emission: 0,
             fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
         }
     }
 }
@@ -98,6 +104,8 @@ pub struct SimpleEntity {
     pub y: f32,
     pub z: f32,
     pub yaw: f32,
+    pub biome: u8,
+    pub collar: u8,
 }
 
 pub trait VoxelSource {
@@ -105,6 +113,10 @@ pub trait VoxelSource {
     fn min_y(&self) -> i32;
     fn height(&self) -> i32;
     fn voxel(&self, local_x: i32, y: i32, local_z: i32) -> Option<VoxelBlock>;
+    fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
+        let _ = (local_x, y, local_z, kind);
+        None
+    }
     fn model(&self, id: u16) -> Option<&BlockModel> {
         let _ = id;
         None
@@ -124,12 +136,21 @@ pub struct AtlasAnimation {
 }
 
 #[derive(Clone, Debug)]
+pub struct DetailTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
 pub struct AtlasImage {
     pub id: u64,
     pub width: u32,
     pub height: u32,
     pub mip_levels: Vec<Vec<u8>>,
     pub tile_size: u32,
+    pub cell_size: u32,
+    pub pad: u32,
     pub tile_count: u32,
     pub white_uv: [f32; 2],
     pub source: String,
@@ -137,6 +158,10 @@ pub struct AtlasImage {
     pub entity_mask: u128,
     pub entity_tall_mask: u128,
     pub animations: Vec<AtlasAnimation>,
+    pub end_sky: Option<DetailTexture>,
+    pub fx: Option<DetailTexture>,
+    pub clouds: Option<DetailTexture>,
+    pub celestial: Option<DetailTexture>,
 }
 
 pub const ENTITY_ATLAS_SIZE: u32 = 64;
@@ -254,6 +279,9 @@ pub fn entity_slot(kind: &str) -> Option<u32> {
 pub struct AtlasMapping {
     pub width: u32,
     pub height: u32,
+    pub tile_size: u32,
+    pub cell_size: u32,
+    pub pad: u32,
     pub white_uv: [f32; 2],
     pub entity_mask: u128,
     pub entity_tall_mask: u128,
@@ -261,8 +289,9 @@ pub struct AtlasMapping {
 
 impl AtlasMapping {
     pub fn tile_uv(&self, tile: u16) -> [[f32; 2]; 4] {
-        let cell = 24u32;
-        let pad = 4u32;
+        let cell = self.cell_size.max(1);
+        let pad = self.pad;
+        let size = self.tile_size as f32;
         let cols = (self.width / cell).max(1);
         let index = tile as u32;
         let col = index % cols;
@@ -273,22 +302,23 @@ impl AtlasMapping {
         let inv_h = 1.0 / self.height as f32;
         let u0 = x0 as f32 * inv_w;
         let v0 = y0 as f32 * inv_h;
-        let u1 = (x0 + 16) as f32 * inv_w;
-        let v1 = (y0 + 16) as f32 * inv_h;
+        let u1 = (x0 as f32 + size) * inv_w;
+        let v1 = (y0 as f32 + size) * inv_h;
         [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]
     }
 
     pub fn tile_uv_at(&self, tile: u16, u: f32, v: f32) -> [f32; 2] {
-        let cell = 24u32;
-        let pad = 4u32;
+        let cell = self.cell_size.max(1);
+        let pad = self.pad;
+        let size = self.tile_size as f32;
         let cols = (self.width / cell).max(1);
         let index = tile as u32;
         let col = index % cols;
         let row = index / cols;
         let x0 = col * cell + pad;
         let y0 = row * cell + pad;
-        let px = x0 as f32 + u.clamp(0.0, 1.0) * 16.0;
-        let py = y0 as f32 + v.clamp(0.0, 1.0) * 16.0;
+        let px = x0 as f32 + u.clamp(0.0, 1.0) * size;
+        let py = y0 as f32 + v.clamp(0.0, 1.0) * size;
         [px / self.width as f32, py / self.height as f32]
     }
 
@@ -326,6 +356,9 @@ impl AtlasImage {
         AtlasMapping {
             width: self.width,
             height: self.height,
+            tile_size: self.tile_size,
+            cell_size: self.cell_size,
+            pad: self.pad,
             white_uv: self.white_uv,
             entity_mask: self.entity_mask,
             entity_tall_mask: self.entity_tall_mask,

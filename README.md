@@ -24,13 +24,14 @@ MCSEEDR is a Rust desktop app built with egui and wgpu. It reads official Mojang
 
 | Area | What you get |
 |---|---|
-| **Live 3D world view** | Stream real Java chunks in perspective, orbit or fly/walk, cut the world at any Y level, and watch near chunks plus a textured far LOD ring. |
-| **Biomes and structures** | Find villages, mansions, trial chambers, ancient cities, ruined portals and more from the loaded jar's own structure data; search, sort, jump and verify. |
-| **Mobs** | 98 common mob kinds with client-jar textures; 17 kinds (cow, pig, sheep, chicken, horse, wolf, cat, rabbit, squid, cod, salmon, tropical fish, zombie, skeleton, creeper, spider, villager) use real box geometry and poses extracted from 26.x client jars by `tools/extract_models.py`. The rest are clearly labelled box approximations. |
-| **Lighting and textures** | Nearest-neighbour pixel art, biome grass/foliage/water tints, animated `.mcmeta` textures, 15-level sky/block light flood fill, ambient occlusion, day/night shading and a moving cloud sky layer. |
+| **Live 3D world view** | Stream real Java chunks in perspective, orbit or fly/walk, switch to an optional isometric orthographic camera, cut the world at any Y level, and watch near chunks plus a textured far LOD ring. The toggleable chunk load-in animation eases new chunks up with a near highlight and fades far and leaving chunks gently. |
+| **Biomes and structures** | Find villages, mansions, trial chambers, ancient cities, ruined portals and more from the loaded jar's own structure data; search, sort, jump and verify. Biome names, colours, climate, rain and snow, sky, fog and biome map tints come from the loaded jar. |
+| **Mobs** | 98 common mob kinds with client-jar textures and per-version box geometry extracted from 22 client jars (1.18.2 to 26.4) by `tools/extract_models.py`; 26.3 and 26.4 resolve all 98 kinds. Animation poses and a few overlays still use labelled approximations. |
+| **Lighting and textures** | Nearest-neighbour pixel art, jar biome grass/foliage/dry-foliage/water tints with 5x5 across-border blending, animated `.mcmeta` textures, 15-level sky/block light flood fill, ambient occlusion, day/night shading and a moving cloud sky layer. |
 | **Compare** | Search two seeds side by side, swap them, jump to the best match and export the table. |
 | **Saved seeds and cache** | Save seeds with version, dimension and camera position; export/import JSON; batch export maps and structure lists; bounded per-version chunk cache. |
 | **CLI and exports** | One `mcseedr` binary for terrain dumps, biome maps, structure search, slime chunks, entity gallery and PNG export. |
+| **Themes** | Default Navy plus Minecraft, The End and Nether; every panel, dialog and control follows the selected theme and the choice is saved in `ui-settings.json` and restored on launch. |
 | **Honest labels** | Every version declares Exact, Compatible, Approximate or Unsupported. Missing data returns nothing or an error, never fake blocks. |
 
 ## Screenshots
@@ -73,7 +74,7 @@ MCSEEDR lists **49 versions: 43 Java and 6 Bedrock.** The full generated matrix 
 | Bedrock 1.18 to 1.21 | 4 | Overworld biome maps and fixed slime chunks |
 | Bedrock 1.16 and 1.17 | 2 | Unsupported: returns no fake terrain |
 
-Entity model extraction from jars works for **26.1, 26.2, 26.3 and 26.4** (17 of 17 listed common kinds). Cached pre-26 client jars use obfuscated class names, so those versions report 0 jar-extracted models and keep the labelled approximations.
+Entity model extraction from jars works for **22 versions from 1.18.2 to 26.4** (98 of 98 kinds on 26.3 and 26.4, 93 on 1.20.6 and 83 on 1.18.2). Cached pre-26 client jars use obfuscated class names and mappings, so extraction resolves them through the cached mapping files.
 
 ## CLI basics
 
@@ -102,8 +103,7 @@ cargo build --workspace --release
 Regenerate jar-extracted entity data from an unobfuscated client jar:
 
 ```sh
-python tools/extract_models.py --jar "%LOCALAPPDATA%/MCSEEDR/jars/26.3/client-26.3.jar" --out dist/models.json
-python tools/render_extracted.py --json dist/models.json --out crates/renderer/src/extracted_models.rs
+python tools/extract_models.py --jar "%LOCALAPPDATA%/MCSEEDR/jars/26.3/client-26.3.jar" --out dist/models.json --rust-out crates/renderer/src/extracted_versions.rs
 ```
 
 Build the standalone Windows x64 zip:
