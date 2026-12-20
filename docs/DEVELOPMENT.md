@@ -22,7 +22,7 @@ Run the CLI directly:
 ```sh
 ./target/release/mcseedr --help
 ./target/release/mcseedr versions --edition java --matrix
-./target/release/mcseedr biome --version 1.18 --seed 262 0 0
+./target/release/mcseedr biome --version 1.19.2 --seed 262 0 0
 ```
 
 Run the desktop app:
@@ -87,9 +87,9 @@ The `mcseedr-java` real-data test skips with a message when `<cache>/26.3/server
 ```sh
 cargo test --workspace
 ./target/release/mcseedr versions --edition java
-./target/release/mcseedr biome --version 1.18 --seed 262 0 0
+./target/release/mcseedr biome --version 1.19.2 --seed 262 0 0
 ./target/release/mcseedr structures --version 1.20 --seed 12345 --kind village --radius 1500 --limit 5
-./target/release/mcseedr biomes --version 1.20 --seed 12345 --x=-512 --z=-512 --width 64 --height 64 --scale 4 --cell-size 4 --png /tmp/biomes.png
+./target/release/mcseedr biomes --version 1.19.2 --seed 12345 --x=-512 --z=-512 --width 64 --height 64 --scale 4 --cell-size 4 --png /tmp/biomes.png
 MCSEEDR_CACHE_DIR=/tmp/mcseedr-cache/mcseedr-data ./target/release/mcseedr terrain --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2
 MCSEEDR_CACHE_DIR=/tmp/mcseedr-cache/mcseedr-data ./target/release/mcseedr render --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2 --chunk-radius 2 --out /tmp/terrain.png
 ./target/release/mcseedr -seed dasboot -chunksize 4 -pos 0,0 -out /tmp/mcseedr-small.png

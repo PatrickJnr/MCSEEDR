@@ -633,6 +633,7 @@ impl McseedrApp {
             &painter,
             egui::pos2(rect.left() + 14.0, rect.bottom() - 14.0),
             egui::Align2::LEFT_BOTTOM,
+            (rect.width() - 28.0).max(180.0),
             &card_biome,
             &card_coords,
             &card_detail,
@@ -674,74 +675,80 @@ impl McseedrApp {
                 );
             }
         }
-        if self.unloaded_region_feedback() {
-            draw_pill(
-                &painter,
-                egui::pos2(rect.right() - 14.0, rect.top() + 14.0),
-                egui::Align2::RIGHT_TOP,
-                &format!(
-                    "Loading region  ·  near {}/{}  ·  queued {}",
-                    self.stream_status.near_loaded,
-                    self.stream_status.near_total,
-                    self.stream_status.queued_jobs
-                ),
-                c_warn(),
-            );
-        }
-        if self.iso_enabled {
-            draw_pill(
-                &painter,
-                egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
-                egui::Align2::LEFT_TOP,
-                "ISOMETRIC  ·  drag rotate  ·  right-drag pan  ·  wheel zoom  ·  O perspective",
-                c_accent(),
-            );
-        }
-        if !self.iso_enabled && self.camera_mode == CameraMode::Fly {
-            let text = if self.fly_no_clip {
-                "FLY NO-CLIP  ·  WASD move  ·  Space up  ·  Ctrl down  ·  Shift boost  ·  F orbit  ·  G walk"
+        let compact_overlay = rect.width() < 960.0;
+        let state_text = if self.iso_enabled {
+            if compact_overlay {
+                "ISOMETRIC · drag rotate · wheel zoom · O perspective"
             } else {
-                "FLY  ·  WASD move  ·  Space up  ·  Ctrl down  ·  Shift boost  ·  F orbit  ·  G walk"
-            };
-            draw_pill(
-                &painter,
-                egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
-                egui::Align2::LEFT_TOP,
-                text,
-                c_accent(),
-            );
-        }
-        if !self.iso_enabled && self.camera_mode == CameraMode::Walk {
-            draw_pill(
-                &painter,
-                egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
-                egui::Align2::LEFT_TOP,
-                "WALK  ·  WASD walk  ·  Space jump  ·  Shift sprint  ·  F orbit  ·  G fly",
-                c_accent(),
-            );
-        }
-        if self.stream_status.busy
+                "ISOMETRIC · drag rotate · right-drag pan · wheel zoom · O perspective"
+            }
+        } else {
+            match self.camera_mode {
+                CameraMode::Orbit => {
+                    if compact_overlay {
+                        "ORBIT · drag orbit · scroll zoom · F fly · G walk"
+                    } else {
+                        "ORBIT · drag orbit · right-drag pan · scroll zoom · double-click reset · F fly · G walk · O isometric"
+                    }
+                }
+                CameraMode::Fly => {
+                    if self.fly_no_clip {
+                        "FLY NO-CLIP · WASD move · Space/Ctrl up/down · Shift boost · F orbit · G walk"
+                    } else if compact_overlay {
+                        "FLY · WASD move · Space/Ctrl up/down · F orbit · G walk"
+                    } else {
+                        "FLY · WASD move · Space up · Ctrl down · Shift boost · F orbit · G walk"
+                    }
+                }
+                CameraMode::Walk => {
+                    if compact_overlay {
+                        "WALK · WASD walk · Space jump · Shift sprint · G fly"
+                    } else {
+                        "WALK · WASD walk · Space jump · Shift sprint · F orbit · G fly"
+                    }
+                }
+            }
+        };
+        draw_pill(
+            &painter,
+            egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
+            egui::Align2::LEFT_TOP,
+            state_text,
+            c_accent(),
+        );
+        let loading_terrain = self.stream_status.busy
             || self.stream_status.near_loaded < self.stream_status.near_total
-            || self.stream_status.lod_loaded < self.stream_status.lod_total
-        {
-            let progress_y = if self.camera_mode == CameraMode::Orbit && !self.iso_enabled {
-                rect.top() + 14.0
+            || self.stream_status.lod_loaded < self.stream_status.lod_total;
+        if loading_terrain || self.unloaded_region_feedback() {
+            let (text, color) = if self.unloaded_region_feedback() {
+                (
+                    format!(
+                        "Loading region · near {}/{} · queued {}",
+                        self.stream_status.near_loaded,
+                        self.stream_status.near_total,
+                        self.stream_status.queued_jobs
+                    ),
+                    c_warn(),
+                )
             } else {
-                rect.top() + 50.0
+                (
+                    format!(
+                        "Loading terrain {:.0}% · near {}/{} · LOD {}/{}",
+                        self.load_progress_fraction() * 100.0,
+                        self.stream_status.near_loaded,
+                        self.stream_status.near_total,
+                        self.stream_status.lod_loaded,
+                        self.stream_status.lod_total
+                    ),
+                    c_accent(),
+                )
             };
             draw_pill(
                 &painter,
-                egui::pos2(rect.left() + 14.0, progress_y),
+                egui::pos2(rect.left() + 14.0, rect.top() + 48.0),
                 egui::Align2::LEFT_TOP,
-                &format!(
-                    "Loading terrain {:.0}%  ·  near {}/{}  ·  LOD {}/{}",
-                    self.load_progress_fraction() * 100.0,
-                    self.stream_status.near_loaded,
-                    self.stream_status.near_total,
-                    self.stream_status.lod_loaded,
-                    self.stream_status.lod_total
-                ),
-                c_accent(),
+                &text,
+                color,
             );
         }
 
@@ -750,18 +757,19 @@ impl McseedrApp {
 
     #[allow(deprecated)]
     pub(super) fn view_controls_overlay(&mut self, ctx: &egui::Context, rect: egui::Rect) {
-        let area_pos = egui::pos2(rect.right() - 88.0, rect.top() + 18.0);
+        let area_pos = egui::pos2(rect.right() - 96.0, rect.top() + 16.0);
         egui::Area::new(egui::Id::new("mcseedr-view-controls"))
             .order(egui::Order::Foreground)
             .fixed_pos(area_pos)
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(c_overlay())
-                    .stroke(egui::Stroke::new(1.0, c_border()))
-                    .corner_radius(egui::CornerRadius::same(4))
-                    .inner_margin(egui::Margin::symmetric(7, 10))
+                    .stroke(egui::Stroke::new(1.0, c_border_soft()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS))
+                    .inner_margin(egui::Margin::symmetric(8, 10))
                     .show(ui, |ui| {
-                        ui.set_width(60.0);
+                        ui.set_width(64.0);
+                        ui.spacing_mut().slider_width = 128.0;
                         let range = match self.dimension {
                             Dimension::Overworld => -64..=320,
                             Dimension::Nether | Dimension::End => 0..=256,
@@ -774,12 +782,16 @@ impl McseedrApp {
                                     .strong()
                                     .color(c_accent()),
                             );
-                            let response = ui.add(
-                                egui::Slider::new(&mut self.y_slider, range)
-                                    .vertical()
-                                    .show_value(false)
-                                    .trailing_fill(true),
-                            );
+                            let response = with_focus_ring(
+                                ui.add(
+                                    egui::Slider::new(&mut self.y_slider, range)
+                                        .vertical()
+                                        .show_value(false)
+                                        .trailing_fill(true),
+                                ),
+                                RADIUS_SMALL,
+                            )
+                            .on_hover_text("Drag to slice terrain at this Y level.");
                             if response.changed() {
                                 self.view_mode = ViewMode::Underground;
                             }
@@ -792,21 +804,29 @@ impl McseedrApp {
                                     self.iso_goal_target[1] = self.y_slider as f64 + 4.0;
                                 }
                             }
-                            ui.add_space(3.0);
+                            ui.add_space(5.0);
+                            let (mode_text, mode_color) = if self.view_mode == ViewMode::Underground
+                            {
+                                ("SLICE", c_accent())
+                            } else {
+                                ("SURFACE", c_muted())
+                            };
+                            ui.label(
+                                egui::RichText::new(mode_text)
+                                    .size(9.0)
+                                    .strong()
+                                    .color(mode_color),
+                            );
+                            ui.add_space(2.0);
                             ui.label(
                                 egui::RichText::new(format!("You are\nat Y {}", self.y_slider))
                                     .size(10.5)
                                     .color(c_text()),
                             );
                             if self.view_mode == ViewMode::Underground {
-                                ui.add_space(3.0);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new("Surface").size(10.5),
-                                        )
-                                        .fill(c_tab()),
-                                    )
+                                ui.add_space(5.0);
+                                if compact_button(ui, "Surface")
+                                    .on_hover_text("Restore full terrain and clear the Y slice.")
                                     .clicked()
                                 {
                                     self.view_mode = ViewMode::Surface;
@@ -828,14 +848,14 @@ impl McseedrApp {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, egui::CornerRadius::ZERO, c_placeholder());
         let card_size = egui::vec2(
-            520.0_f32.min(rect.width() - 40.0),
-            250.0_f32.min(rect.height() - 40.0),
+            520.0_f32.min(rect.width() - 32.0),
+            300.0_f32.min(rect.height() - 32.0),
         );
         let card_rect = egui::Rect::from_center_size(rect.center(), card_size);
-        painter.rect_filled(card_rect, egui::CornerRadius::same(4), c_card());
+        painter.rect_filled(card_rect, egui::CornerRadius::same(RADIUS), c_card());
         painter.rect_stroke(
             card_rect,
-            egui::CornerRadius::same(4),
+            egui::CornerRadius::same(RADIUS),
             egui::Stroke::new(1.0, c_border()),
             egui::StrokeKind::Inside,
         );
@@ -910,15 +930,11 @@ impl McseedrApp {
             ctx.request_repaint();
         } else {
             let label = if self.jar_path().is_file() {
-                "Load terrain"
+                "Load terrain".to_string()
             } else {
-                &format!("Download official {version_label} data and load")
+                format!("Download official {version_label} data and load")
             };
-            let button =
-                egui::Button::new(egui::RichText::new(label).strong().color(c_accent_text()))
-                    .fill(c_accent())
-                    .min_size(egui::vec2(260.0, 34.0));
-            if content.add(button).clicked() {
+            if primary_button_sized(&mut content, &label, true, 260.0).clicked() {
                 self.start_load(ctx, true);
             }
             content.add_space(6.0);

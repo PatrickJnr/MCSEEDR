@@ -495,9 +495,11 @@ fn real_jar_required_block_models_cover_versions() {
         );
         let ice = textures.appearance_state("ice", &[]);
         assert!(
-            ice.model
-                .as_ref()
-                .is_some_and(|model| model.quads.iter().all(|quad| quad.translucent))
+            ice.cube
+                || ice
+                    .model
+                    .as_ref()
+                    .is_some_and(|model| model.quads.iter().all(|quad| !quad.translucent))
         );
         let stairs = textures.appearance_state(
             "oak_stairs",

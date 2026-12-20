@@ -9,11 +9,8 @@ impl McseedrApp {
         );
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.pin_name)
-                    .desired_width(140.0)
-                    .hint_text("Waypoint label"),
-            );
+            let field_w = (ui.available_width() - 122.0).clamp(90.0, 140.0);
+            text_field(ui, &mut self.pin_name, field_w, "Waypoint label");
             if primary_button(ui, "Add waypoint", true).clicked() {
                 let name = if self.pin_name.trim().is_empty() {
                     format!("Waypoint {}", self.pins.len() + 1)
@@ -59,20 +56,21 @@ impl McseedrApp {
         for (index, pin) in self.pins.iter().enumerate() {
             ui.add_space(4.0);
             card(ui, |ui| {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&pin.name).strong().size(13.0)).truncate(),
+                );
+                ui.add_space(3.0);
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(&pin.name).strong().size(13.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Delete").clicked() {
-                            remove = Some(index);
-                        }
-                        if ui
-                            .small_button("Jump")
-                            .on_hover_text("Move the camera to this waypoint.")
-                            .clicked()
-                        {
-                            go = Some(pin.clone());
-                        }
-                    });
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if compact_primary_button(ui, "Jump", 48.0)
+                        .on_hover_text("Move the camera to this waypoint.")
+                        .clicked()
+                    {
+                        go = Some(pin.clone());
+                    }
+                    if compact_button(ui, "Delete").clicked() {
+                        remove = Some(index);
+                    }
                 });
                 ui.label(
                     egui::RichText::new(format!(
@@ -251,86 +249,86 @@ impl McseedrApp {
         }
         section_label(ui, "Terrain");
         card(ui, |ui| {
-            changed |= ui
-                .add(egui::Slider::new(&mut self.view_distance, 2..=7).text("view distance"))
-                .on_hover_text(
-                    "Near detail radius. Chunks stream in and out while the camera moves.",
-                )
-                .changed();
-            changed |= ui
-                .checkbox(&mut self.lod_enabled, "Far LOD ring")
+            changed |= with_focus_ring(ui.add(egui::Slider::new(&mut self.view_distance, 2..=8).text("view distance")),
+                RADIUS_SMALL,
+            )
+            .on_hover_text(
+                "Near detail radius, up to 8 chunks. Chunks stream in and out while the camera moves; the far LOD ring follows the same distance.",
+            )
+            .changed();
+            changed |= check_box(ui, &mut self.lod_enabled, "Far LOD ring")
                 .on_hover_text("Adds a lower-detail ring of real generator samples beyond the near radius, built from surface heights and block colours. It never invents terrain and turns off while slicing underground.")
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.fog_enabled, "Atmospheric fog")
+            changed |= check_box(ui, &mut self.fog_enabled, "Atmospheric fog")
                 .on_hover_text("Fades far terrain into the sky colour like Minecraft distance fog.")
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.animations, "Animated plants, fluids and entities")
+            changed |= check_box(ui, &mut self.animations, "Animated plants, fluids and entities")
                 .on_hover_text("Sways cross plants, ripples water and lava, and adds idle bob, head bob and leg swing to shaped entities in the shader. PNG export stays static.")
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.chunk_animation, "Chunk load-in animation")
+            changed |= check_box(ui, &mut self.chunk_animation, "Chunk load-in animation")
                 .on_hover_text("New chunks settle into place with a smooth rise and a soft highlight. Near chunks rise and glint more, far chunks fade in gently, and chunks that stream out fade softly. Turn off for instant chunk placement. PNG export and autoplay reference checks stay static.")
                 .changed();
         });
         section_label(ui, "Sky and weather");
         card(ui, |ui| {
-            changed |= ui
-                .add(
+            changed |= with_focus_ring(ui.add(
                     egui::Slider::new(&mut self.time_of_day, 0.0..=1.0)
                         .text("time of day"),
-                )
-                .on_hover_text("Moves the jar sun and moon, stars, sky gradient and sunrise glow from the jar day.json timeline and dimension attributes.")
-                .changed();
+                ),
+                RADIUS_SMALL,
+            )
+            .on_hover_text("Moves the jar sun and moon, stars, sky gradient and sunrise glow from the jar day.json timeline and dimension attributes.")
+            .changed();
             hint(ui, "0 sunrise · 0.25 noon · 0.5 sunset · 0.75 midnight");
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 for (label, value) in [
                     ("Dawn", 0.0),
                     ("Noon", 0.25),
                     ("Sunset", 0.5),
                     ("Night", 0.75),
                 ] {
-                    if secondary_button(ui, label).clicked() {
+                    if compact_button(ui, label).clicked() {
                         self.time_of_day = value;
                         changed = true;
                     }
                 }
             });
-            changed |= ui
-                .checkbox(&mut self.time_cycle, "Run day/night cycle")
+            changed |= check_box(ui, &mut self.time_cycle, "Run day/night cycle")
                 .on_hover_text("Advances the jar timeline at 24000 ticks per 1200 seconds, the vanilla day length.")
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.weather, "Rain or snow particles")
+            changed |= check_box(ui, &mut self.weather, "Rain or snow particles")
                 .on_hover_text("Draws the jar rain or snow texture over the sky, picks snow from jar biome temperature and precipitation, and darkens the sky. No weather simulation is invented.")
                 .changed();
             hint(ui, &format!("Sky data: {}", self.environment_source));
         });
         section_label(ui, "Lighting and motion");
         card(ui, |ui| {
-            ui.horizontal(|ui| {
-                changed |= ui
-                    .selectable_value(&mut self.lighting_mode, LightingMode::Full15, "Full 15-level")
+            segmented(ui, |ui| {
+                if choice_button(ui, self.lighting_mode == LightingMode::Full15, "Full 15-level", 0.0)
                     .on_hover_text("Propagates 15-level sky light and block light across the 3x3 chunk neighbourhood. Sunlight enters through openings and caves fall dark; torches, lava, glowstone and lanterns glow. Smooth per-corner lighting is baked into vertices.")
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.lighting_mode, LightingMode::Simple, "Simple baked")
+                    .clicked()
+                {
+                    self.lighting_mode = LightingMode::Full15;
+                    changed = true;
+                }
+                if choice_button(ui, self.lighting_mode == LightingMode::Simple, "Simple baked", 0.0)
                     .on_hover_text("Cheaper preview: column sky exposure plus per-chunk emissive glow. Same blocks and textures, less accurate in caves and overhangs.")
-                    .changed();
+                    .clicked()
+                {
+                    self.lighting_mode = LightingMode::Simple;
+                    changed = true;
+                }
             });
-            changed |= ui
-                .checkbox(&mut self.continuous, "Continuous rendering")
+            changed |= check_box(ui, &mut self.continuous, "Continuous rendering")
                 .on_hover_text("Renders every frame for a steady frame rate. Turn off to save power while idle.")
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.show_fps, "Frame rate overlay")
+            changed |= check_box(ui, &mut self.show_fps, "Frame rate overlay")
                 .on_hover_text(
                     "Shows FPS, frame time, loaded chunks and triangles in the viewport.",
                 )
                 .changed();
-            changed |= ui
-                .checkbox(&mut self.show_player_marker, "Player position marker")
+            changed |= check_box(ui, &mut self.show_player_marker, "Player position marker")
                 .on_hover_text(
                     "Draws a marker at the current camera or player position in the viewport.",
                 )
@@ -338,59 +336,89 @@ impl McseedrApp {
         });
         section_label(ui, "Camera");
         card(ui, |ui| {
-            changed |= ui
-                .add(egui::Slider::new(&mut self.fov, 30.0..=100.0).text("field of view"))
-                .changed();
+            changed |= with_focus_ring(
+                ui.add(egui::Slider::new(&mut self.fov, 30.0..=100.0).text("field of view")),
+                RADIUS_SMALL,
+            )
+            .changed();
             let previous_iso = self.iso_enabled;
             let iso_focus = self.focus_block();
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Projection").color(c_muted()));
-                changed |= ui
-                    .selectable_value(&mut self.iso_enabled, false, "Perspective")
-                    .on_hover_text("Default perspective projection for Orbit, Fly and Walk.")
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.iso_enabled, true, "Isometric")
-                    .on_hover_text("Orthographic isometric camera with adjustable angle and scale. Perspective camera state is kept while isometric is on.")
-                    .changed();
+                segmented(ui, |ui| {
+                    if choice_button(ui, !self.iso_enabled, "Perspective", 0.0)
+                        .on_hover_text("Default perspective projection for Orbit, Fly and Walk.")
+                        .clicked()
+                    {
+                        self.iso_enabled = false;
+                        changed = true;
+                    }
+                    if choice_button(ui, self.iso_enabled, "Isometric", 0.0)
+                        .on_hover_text("Orthographic isometric camera with adjustable angle and scale. Perspective camera state is kept while isometric is on.")
+                        .clicked()
+                    {
+                        self.iso_enabled = true;
+                        changed = true;
+                    }
+                });
             });
             if self.iso_enabled != previous_iso && self.iso_enabled {
                 self.iso_target = iso_focus;
                 self.iso_goal_target = iso_focus;
             }
             if self.iso_enabled {
-                changed |= ui
-                    .add(
+                changed |= with_focus_ring(
+                    ui.add(
                         egui::Slider::new(&mut self.iso_goal_yaw, 0.0..=360.0)
                             .text("isometric yaw"),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
+                    ),
+                    RADIUS_SMALL,
+                )
+                .changed();
+                changed |= with_focus_ring(
+                    ui.add(
                         egui::Slider::new(&mut self.iso_goal_pitch, -89.0..=89.0)
                             .text("isometric pitch"),
-                    )
-                    .changed();
-                changed |= ui
-                    .add(
+                    ),
+                    RADIUS_SMALL,
+                )
+                .changed();
+                changed |= with_focus_ring(
+                    ui.add(
                         egui::Slider::new(&mut self.iso_goal_scale, 8.0..=160.0)
                             .text("ortho scale (half-height blocks)"),
-                    )
-                    .changed();
+                    ),
+                    RADIUS_SMALL,
+                )
+                .changed();
                 hint(
                     ui,
                     "Isometric: drag rotate · right-drag pan · wheel zoom · O toggles",
                 );
             }
             let previous_mode = self.camera_mode;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new("Mode").color(c_muted()));
-                ui.selectable_value(&mut self.camera_mode, CameraMode::Orbit, "Orbit")
-                    .on_hover_text("Drag to orbit around the focus point. Right-drag or Shift-drag to pan. Scroll to zoom.");
-                ui.selectable_value(&mut self.camera_mode, CameraMode::Fly, "Fly")
-                    .on_hover_text("Free camera with terrain collision, or turn on Fly no-clip to pass through blocks.");
-                ui.selectable_value(&mut self.camera_mode, CameraMode::Walk, "Walk")
-                    .on_hover_text("First-person walk with gravity, terrain collision and step-up.");
+                segmented(ui, |ui| {
+                    if choice_button(ui, self.camera_mode == CameraMode::Orbit, "Orbit", 0.0)
+                        .on_hover_text("Drag to orbit around the focus point. Right-drag or Shift-drag to pan. Scroll to zoom.")
+                        .clicked()
+                    {
+                        self.camera_mode = CameraMode::Orbit;
+                    }
+                    if choice_button(ui, self.camera_mode == CameraMode::Fly, "Fly", 0.0)
+                        .on_hover_text("Free camera with terrain collision, or turn on Fly no-clip to pass through blocks.")
+                        .clicked()
+                    {
+                        self.camera_mode = CameraMode::Fly;
+                    }
+                    if choice_button(ui, self.camera_mode == CameraMode::Walk, "Walk", 0.0)
+                        .on_hover_text("First-person walk with gravity, terrain collision and step-up.")
+                        .clicked()
+                    {
+                        self.camera_mode = CameraMode::Walk;
+                    }
+                });
             });
             if self.camera_mode != previous_mode {
                 match (previous_mode, self.camera_mode) {
@@ -404,13 +432,15 @@ impl McseedrApp {
                 }
             }
             if self.camera_mode == CameraMode::Fly {
-                changed |= ui
-                    .checkbox(&mut self.fly_no_clip, "Fly no-clip")
+                changed |= check_box(ui, &mut self.fly_no_clip, "Fly no-clip")
                     .on_hover_text(
                         "Off: the fly camera stops at terrain blocks. On: pass through everything.",
                     )
                     .changed();
-                ui.add(egui::Slider::new(&mut self.fly_speed, 4.0..=160.0).text("fly speed"));
+                with_focus_ring(
+                    ui.add(egui::Slider::new(&mut self.fly_speed, 4.0..=160.0).text("fly speed")),
+                    RADIUS_SMALL,
+                );
             }
             hint(
                 ui,
@@ -458,12 +488,12 @@ impl McseedrApp {
             .frame(
                 egui::Frame::new()
                     .fill(c_card())
-                    .stroke(egui::Stroke::new(1.0, c_border()))
-                    .corner_radius(egui::CornerRadius::same(4))
+                    .stroke(egui::Stroke::new(1.0, c_border_soft()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS))
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.set_width(460.0);
+                ui.set_width(460.0_f32.min(ctx.content_rect().width() - 48.0));
                 ui.label(
                     egui::RichText::new("MCSEEDR")
                         .size(22.0)
@@ -502,7 +532,8 @@ impl McseedrApp {
                 ui.add_space(8.0);
                 ui.separator();
                 section_label(ui, "Updates");
-                let launch = ui.checkbox(
+                let launch = check_box(
+                    ui,
                     &mut self.update_on_launch,
                     "Check for updates on launch",
                 );
@@ -514,11 +545,7 @@ impl McseedrApp {
                     self.start_update_check(false, ctx);
                 }
                 ui.horizontal(|ui| {
-                    if ui
-                        .add_enabled(
-                            !self.update_checking,
-                            egui::Button::new("Check for updates"),
-                        )
+                    if secondary_button_enabled(ui, "Check for updates", !self.update_checking)
                         .clicked()
                     {
                         self.start_update_check(false, ctx);
@@ -558,12 +585,12 @@ impl McseedrApp {
             .frame(
                 egui::Frame::new()
                     .fill(c_card())
-                    .stroke(egui::Stroke::new(1.0, c_border()))
-                    .corner_radius(egui::CornerRadius::same(4))
+                    .stroke(egui::Stroke::new(1.0, c_border_soft()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS))
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.set_width(360.0);
+                ui.set_width(360.0_f32.min(ctx.content_rect().width() - 48.0));
                 let rows = [
                     ("F", "Toggle Orbit and Fly camera"),
                     ("G", "Toggle Fly and Walk camera"),
@@ -617,13 +644,15 @@ impl McseedrApp {
             .frame(
                 egui::Frame::new()
                     .fill(c_card())
-                    .stroke(egui::Stroke::new(1.0, c_border()))
-                    .corner_radius(egui::CornerRadius::same(4))
+                    .stroke(egui::Stroke::new(1.0, c_border_soft()))
+                    .corner_radius(egui::CornerRadius::same(RADIUS))
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                self.goto_panel(ui, ctx);
+                ui.set_width(360.0_f32.min(ctx.content_rect().width() - 48.0));
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 110.0).max(180.0))
+                    .show(ui, |ui| self.goto_panel(ui, ctx));
             });
         if !open {
             self.panel_open = false;
@@ -640,22 +669,31 @@ impl McseedrApp {
         section_label(ui, "Block position");
         ui.horizontal(|ui| {
             ui.label("X");
-            ui.add(
-                egui::DragValue::new(&mut self.goto_x)
-                    .speed(1.0)
-                    .range(-30_000_000.0..=30_000_000.0),
+            with_focus_ring(
+                ui.add(
+                    egui::DragValue::new(&mut self.goto_x)
+                        .speed(1.0)
+                        .range(-30_000_000.0..=30_000_000.0),
+                ),
+                RADIUS_SMALL,
             );
             ui.label("Y");
-            ui.add(
-                egui::DragValue::new(&mut self.goto_y)
-                    .speed(1.0)
-                    .range(-64.0..=320.0),
+            with_focus_ring(
+                ui.add(
+                    egui::DragValue::new(&mut self.goto_y)
+                        .speed(1.0)
+                        .range(-64.0..=320.0),
+                ),
+                RADIUS_SMALL,
             );
             ui.label("Z");
-            ui.add(
-                egui::DragValue::new(&mut self.goto_z)
-                    .speed(1.0)
-                    .range(-30_000_000.0..=30_000_000.0),
+            with_focus_ring(
+                ui.add(
+                    egui::DragValue::new(&mut self.goto_z)
+                        .speed(1.0)
+                        .range(-30_000_000.0..=30_000_000.0),
+                ),
+                RADIUS_SMALL,
             );
         });
         if primary_button(ui, "Go to position", true).clicked() {
@@ -673,9 +711,15 @@ impl McseedrApp {
         section_label(ui, "Chunk position");
         ui.horizontal(|ui| {
             ui.label("Chunk X");
-            ui.add(egui::DragValue::new(&mut self.goto_cx).range(-100_000_000..=100_000_000));
+            with_focus_ring(
+                ui.add(egui::DragValue::new(&mut self.goto_cx).range(-100_000_000..=100_000_000)),
+                RADIUS_SMALL,
+            );
             ui.label("Chunk Z");
-            ui.add(egui::DragValue::new(&mut self.goto_cz).range(-100_000_000..=100_000_000));
+            with_focus_ring(
+                ui.add(egui::DragValue::new(&mut self.goto_cz).range(-100_000_000..=100_000_000)),
+                RADIUS_SMALL,
+            );
         });
         if secondary_button(ui, "Go to chunk").clicked() {
             self.goto_x = self.goto_cx as f64 * 16.0 + 8.5;
@@ -708,8 +752,7 @@ impl McseedrApp {
             let mut clear = false;
             for entry in history {
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("Jump")
+                    if compact_button(ui, "Jump")
                         .on_hover_text("Jump back to this position.")
                         .clicked()
                     {
@@ -852,17 +895,12 @@ impl McseedrApp {
         );
         section_label(ui, "Current view");
         card(ui, |ui| {
-            if ui
-                .add_enabled(
-                    self.world_active && !self.screenshot_busy,
-                    egui::Button::new(if self.screenshot_busy {
-                        "Saving screenshot..."
-                    } else {
-                        "Save current view PNG"
-                    })
-                    .fill(c_tab())
-                    .min_size(egui::vec2(0.0, 28.0)),
-                )
+            let shot_label = if self.screenshot_busy {
+                "Saving screenshot..."
+            } else {
+                "Save current view PNG"
+            };
+            if secondary_button_enabled(ui, shot_label, self.world_active && !self.screenshot_busy)
                 .on_hover_text("Saves the whole window as a PNG in the screenshots folder (F2).")
                 .clicked()
             {
@@ -874,10 +912,12 @@ impl McseedrApp {
         });
         ui.add_space(6.0);
         section_label(ui, "Seed");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.export_seed)
-                .desired_width(190.0)
-                .hint_text("Seed number or text"),
+        let export_field_w = (ui.available_width() - 8.0).clamp(120.0, 190.0);
+        text_field(
+            ui,
+            &mut self.export_seed,
+            export_field_w,
+            "Seed number or text",
         );
         ui.add_space(4.0);
         section_label(ui, "Version");
@@ -894,9 +934,9 @@ impl McseedrApp {
                 _ => format!("{id} (Unsupported)"),
             }
         };
-        egui::ComboBox::from_id_salt("export-version")
+        let export_combo = egui::ComboBox::from_id_salt("export-version")
             .selected_text(export_label_for(&self.export_version))
-            .width(340.0)
+            .width((ui.available_width() - 8.0).clamp(160.0, 340.0))
             .show_ui(ui, |ui| {
                 for entry in for_edition(Edition::Java) {
                     if entry.backend == "chunker-worldgen" {
@@ -920,6 +960,7 @@ impl McseedrApp {
                 }
                 ui.selectable_value(&mut self.export_version, "all".to_string(), "All versions");
             });
+        with_focus_ring(export_combo.response, RADIUS_SMALL);
         ui.label(
             egui::RichText::new(
                 format!("All versions exports {} textured Overworld terrain from the official server jars, plus a Cubiomes biome + approximate relief PNG for every other Java version, and skips Bedrock and unsupported selections in the summary. Approximate relief is a Cubiomes height estimate, not block terrain.", terrain_versions_text()),
@@ -929,29 +970,42 @@ impl McseedrApp {
         );
         ui.add_space(4.0);
         section_label(ui, "Dimension");
-        ui.horizontal(|ui| {
+        segmented(ui, |ui| {
             for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
-                ui.selectable_value(&mut self.export_dimension, dimension, dimension.label());
+                if choice_button(
+                    ui,
+                    self.export_dimension == dimension,
+                    dimension.label(),
+                    0.0,
+                )
+                .clicked()
+                {
+                    self.export_dimension = dimension;
+                }
             }
         });
         ui.add_space(4.0);
         section_label(ui, "Chunk size (N×N chunks)");
-        ui.add(
-            egui::DragValue::new(&mut self.export_chunksize)
-                .range(1..=512)
-                .speed(1.0)
-                .suffix(" chunks"),
+        with_focus_ring(
+            ui.add(
+                egui::DragValue::new(&mut self.export_chunksize)
+                    .range(1..=512)
+                    .speed(1.0)
+                    .suffix(" chunks"),
+            ),
+            RADIUS_SMALL,
         );
         ui.add_space(4.0);
         section_label(ui, "Position x,z (block coordinates)");
-        ui.add(
-            egui::TextEdit::singleline(&mut self.export_pos)
-                .desired_width(165.0)
-                .hint_text("0,0"),
-        );
+        text_field(ui, &mut self.export_pos, export_field_w, "0,0");
         ui.add_space(4.0);
         section_label(ui, "Output folder");
-        ui.add(egui::TextEdit::singleline(&mut self.export_out).desired_width(195.0));
+        text_field(
+            ui,
+            &mut self.export_out,
+            export_field_w,
+            "Default export folder",
+        );
         ui.add_space(4.0);
         let chunksize = self.export_chunksize.max(1);
         let blocks = chunksize * 16;
@@ -976,18 +1030,12 @@ impl McseedrApp {
         });
         ui.add_space(6.0);
         let mut start_clicked = false;
-        let button = egui::Button::new(
-            egui::RichText::new(if self.export_running {
-                "Exporting..."
-            } else {
-                "Export PNG"
-            })
-            .strong()
-            .color(c_accent_text()),
-        )
-        .fill(c_accent())
-        .stroke(egui::Stroke::NONE);
-        if ui.add_enabled(!self.export_running, button).clicked() {
+        let export_label = if self.export_running {
+            "Exporting..."
+        } else {
+            "Export PNG"
+        };
+        if primary_button(ui, export_label, !self.export_running).clicked() {
             start_clicked = true;
         }
         if start_clicked {
@@ -1066,7 +1114,7 @@ impl McseedrApp {
                                     .color(c_muted())
                                     .size(11.5),
                             );
-                            if ui.small_button("Open folder").clicked() {
+                            if compact_button(ui, "Open folder").clicked() {
                                 open_path = Some(file.path.clone());
                             }
                         }

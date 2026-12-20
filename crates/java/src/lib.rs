@@ -4,7 +4,8 @@ mod textures;
 
 pub use disk_cache::{
     CHUNK_CACHE_REVISION, ChunkCacheStats, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
-    StructureCacheRequest, chunk_cache_key, jar_fingerprint, structure_cache_key,
+    MESH_CACHE_REVISION, StructureCacheRequest, chunk_cache_key, jar_fingerprint,
+    structure_cache_key,
 };
 pub use environment::EnvironmentColors;
 pub use textures::{
@@ -571,7 +572,14 @@ fn describe_block(
         "campfire" | "soul_campfire" => 5,
         _ => 0,
     };
-    let (tint_kind, fixed_tint) = tint_info(path, &properties);
+    let (mut tint_kind, fixed_tint) = tint_info(path, &properties);
+    if tint_kind == 1
+        && properties
+            .iter()
+            .any(|(name, value)| *name == "snowy" && *value == "true")
+    {
+        tint_kind = 0;
+    }
     BlockEntry {
         state: state.id(),
         name: info.name.to_string(),
@@ -3100,6 +3108,79 @@ mod tests {
     }
 
     #[test]
+    fn cached_chunks_match_fresh_generation_block_for_block() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let cache_dir = std::env::temp_dir().join(format!(
+            "mcseedr-cache-correctness-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+        let disk = ChunkDiskCache::new(&cache_dir, 64 * 1024 * 1024);
+        let fingerprint = jar_fingerprint(&jar);
+        let samples = [
+            (-78, -109),
+            (-77, -109),
+            (-78, -108),
+            (-79, -110),
+            (-80, -111),
+            (-76, -107),
+        ];
+        let mut compared = 0usize;
+        for (chunk_x, chunk_z) in samples {
+            let fresh = generator.generate(chunk_x, chunk_z).unwrap();
+            let pos = ChunkPos::new(chunk_x, chunk_z);
+            let key = chunk_cache_key(
+                "26.3|correctness",
+                seed,
+                Dimension::Overworld,
+                pos,
+                CHUNK_CACHE_REVISION,
+                fingerprint,
+            );
+            disk.store(&key, &fresh);
+            let cached = disk.load(&key).expect("cached chunk decodes");
+            assert_eq!(cached.position, fresh.position);
+            assert_eq!(cached.dimension, fresh.dimension);
+            assert_eq!(cached.min_y, fresh.min_y);
+            assert_eq!(cached.height, fresh.height);
+            assert_eq!(cached.blocks, fresh.blocks);
+            assert_eq!(cached.block_palette, fresh.block_palette);
+            assert_eq!(cached.biome_quarts, fresh.biome_quarts);
+            assert_eq!(cached.biome_palette, fresh.biome_palette);
+            assert_eq!(cached.surface_heights, fresh.surface_heights);
+            assert_eq!(cached.models, fresh.models);
+            assert_eq!(cached.block_entities, fresh.block_entities);
+            assert_eq!(cached.entities, fresh.entities);
+            for y in fresh.min_y..fresh.min_y + fresh.height {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        assert_eq!(
+                            cached.block_at(x, y, z),
+                            fresh.block_at(x, y, z),
+                            "chunk ({chunk_x},{chunk_z}) block ({x},{y},{z})"
+                        );
+                    }
+                }
+            }
+            compared += 1;
+        }
+        assert_eq!(compared, samples.len());
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
+
+    #[test]
     fn disk_chunk_cache_round_trips_and_validates() {
         let cache_dir =
             std::env::temp_dir().join(format!("mcseedr-chunk-cache-test-{}", std::process::id()));
@@ -3994,7 +4075,7 @@ mod tests {
                 Dimension::Overworld,
                 -47,
                 312,
-                0xf154fe4836903805,
+                0xdfbbf8d8d644c8b9,
             ),
             (
                 "26.3",
@@ -4012,7 +4093,7 @@ mod tests {
                 Dimension::Overworld,
                 1,
                 12,
-                0x4f374c0c92b2087b,
+                0xc6b1086995f3e992,
             ),
             (
                 "26.3",
@@ -4021,7 +4102,7 @@ mod tests {
                 Dimension::Overworld,
                 8,
                 83,
-                0x09626554d541f7cb,
+                0x6ce43cd51a1cea87,
             ),
             (
                 "26.3",

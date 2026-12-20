@@ -199,12 +199,22 @@ pub fn report_with_cache_dir(cache_dir: &Path) -> CacheReport {
         false,
         "Generated chunk and structure cache. Old revisions prune on start.",
     );
+    add(
+        &mut categories,
+        "mesh-cache",
+        "Mesh cache",
+        cache_dir.join("mesh-cache"),
+        true,
+        false,
+        "Cached near chunk meshes. Old revisions prune on start.",
+    );
     let (version_files, version_bytes) = fs::read_dir(&cache_dir)
         .map(|entries| {
             let mut files = 0u64;
             let mut bytes = 0u64;
             for entry in entries.flatten() {
-                if entry.file_name() == "chunk-cache" || !entry.path().is_dir() {
+                let name = entry.file_name();
+                if name == "chunk-cache" || name == "mesh-cache" || !entry.path().is_dir() {
                     continue;
                 }
                 let (nested_files, nested_bytes) = directory_stat(&entry.path());
@@ -316,6 +326,9 @@ fn clean_version_cache(cache_dir: &Path) -> CacheCleanup {
 
 pub fn clear_safe() -> Result<CacheCleanup, String> {
     let mut total = clean_directory(&default_cache_dir().join("chunk-cache"));
+    let mesh = clean_directory(&default_cache_dir().join("mesh-cache"));
+    total.files += mesh.files;
+    total.bytes += mesh.bytes;
     let autoplay = clean_autoplay_temp();
     total.files += autoplay.files;
     total.bytes += autoplay.bytes;
@@ -327,6 +340,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
     match normalized.as_str() {
         "safe" | "default" => clear_safe(),
         "chunk-cache" => Ok(clean_directory(&default_cache_dir().join("chunk-cache"))),
+        "mesh-cache" => Ok(clean_directory(&default_cache_dir().join("mesh-cache"))),
         "autoplay-temp" => Ok(clean_autoplay_temp()),
         "version-cache" => Ok(clean_version_cache(&default_cache_dir())),
         "jars" => Ok(clean_directory(&default_jars_dir())),
@@ -335,6 +349,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
             let mut total = CacheCleanup::default();
             for id in [
                 "chunk-cache",
+                "mesh-cache",
                 "autoplay-temp",
                 "version-cache",
                 "jars",

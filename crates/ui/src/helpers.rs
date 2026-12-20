@@ -1,5 +1,44 @@
 use super::*;
 
+pub(super) const RAIL_WIDTH: f32 = 66.0;
+pub(super) const CONTROL_HEIGHT: f32 = 30.0;
+pub(super) const CONTROL_HEIGHT_SMALL: f32 = 24.0;
+pub(super) const RADIUS: u8 = 7;
+pub(super) const RADIUS_SMALL: u8 = 5;
+
+pub(super) fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round() as u8 };
+    egui::Color32::from_rgba_unmultiplied(
+        mix(a.r(), b.r()),
+        mix(a.g(), b.g()),
+        mix(a.b(), b.b()),
+        mix(a.a(), b.a()),
+    )
+}
+
+pub(super) fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: u8) {
+    let outer = rect.expand(2.0);
+    ui.painter().rect_stroke(
+        outer,
+        egui::CornerRadius::same(radius.saturating_add(2)),
+        egui::Stroke::new(1.8, c_accent()),
+        egui::StrokeKind::Outside,
+    );
+}
+
+pub(super) fn with_focus_ring(response: egui::Response, radius: u8) -> egui::Response {
+    if response.has_focus() {
+        response.ctx.layer_painter(response.layer_id).rect_stroke(
+            response.rect.expand(2.0),
+            egui::CornerRadius::same(radius.saturating_add(2)),
+            egui::Stroke::new(1.8, c_accent()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response
+}
+
 pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     set_palette(theme);
     let p = active_palette();
@@ -9,8 +48,8 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     visuals.extreme_bg_color = p.placeholder;
     visuals.faint_bg_color = p.card;
     visuals.override_text_color = Some(p.text);
-    visuals.window_stroke = egui::Stroke::new(1.0, p.border);
-    visuals.window_corner_radius = egui::CornerRadius::same(4);
+    visuals.window_stroke = egui::Stroke::new(1.0, p.border_soft);
+    visuals.window_corner_radius = egui::CornerRadius::same(8);
     visuals.selection.bg_fill = p.selection;
     visuals.selection.stroke = egui::Stroke::new(1.0, p.accent);
     visuals.hyperlink_color = p.accent;
@@ -18,74 +57,382 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     visuals.widgets.noninteractive.weak_bg_fill = p.panel;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.border);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(3);
-    visuals.widgets.inactive.bg_fill = p.tab;
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(RADIUS);
+    visuals.widgets.inactive.bg_fill = p.card;
     visuals.widgets.inactive.weak_bg_fill = p.tab;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(RADIUS_SMALL);
     visuals.widgets.hovered.bg_fill = p.hover;
     visuals.widgets.hovered.weak_bg_fill = p.hover;
     visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, p.accent);
     visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(RADIUS_SMALL);
     visuals.widgets.active.bg_fill = p.accent_dim;
     visuals.widgets.active.weak_bg_fill = p.accent_dim;
     visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, p.accent);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, p.accent);
-    visuals.widgets.active.corner_radius = egui::CornerRadius::same(3);
-    visuals.widgets.open.bg_fill = p.tab;
-    visuals.widgets.open.weak_bg_fill = p.tab;
+    visuals.widgets.active.corner_radius = egui::CornerRadius::same(RADIUS_SMALL);
+    visuals.widgets.open.bg_fill = p.card;
+    visuals.widgets.open.weak_bg_fill = p.card;
     visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, p.accent);
-    visuals.widgets.open.corner_radius = egui::CornerRadius::same(3);
+    visuals.widgets.open.corner_radius = egui::CornerRadius::same(RADIUS_SMALL);
     ctx.global_style_mut(|style| {
         style.visuals = visuals.clone();
-        style.spacing.item_spacing = egui::vec2(8.0, 6.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.interact_size = egui::vec2(38.0, 28.0);
+        style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
         style.spacing.slider_width = 128.0;
         style.spacing.combo_width = 140.0;
         style.spacing.scroll.bar_width = 8.0;
-        style.spacing.menu_margin = egui::Margin::same(6);
+        style.spacing.menu_margin = egui::Margin::same(8);
     });
 }
 
 pub(super) fn section_label(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(4.0);
+    ui.add_space(10.0);
     ui.label(
         egui::RichText::new(title.to_ascii_uppercase())
             .size(10.5)
             .strong()
             .color(c_muted()),
     );
+    ui.add_space(1.0);
 }
 
 pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(c_muted())).wrap());
 }
 
-pub(super) fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
-    let button = if enabled {
-        egui::Button::new(egui::RichText::new(text).strong().color(c_accent_text()))
-            .fill(c_accent())
-            .stroke(egui::Stroke::NONE)
-    } else {
-        egui::Button::new(egui::RichText::new(text).strong().color(c_muted()))
-            .fill(c_tab())
-            .stroke(egui::Stroke::NONE)
+#[derive(Clone, Copy)]
+enum ButtonTone {
+    Primary,
+    Secondary,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn action_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    tone: ButtonTone,
+    enabled: bool,
+    min_width: f32,
+    height: f32,
+    font_size: f32,
+    pad_x: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(font_size);
+    let measure_color = match tone {
+        ButtonTone::Primary => c_accent_text(),
+        ButtonTone::Secondary => c_text(),
+    };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font.clone(), measure_color);
+    let width = (galley.size().x + pad_x * 2.0).max(min_width);
+    let size = egui::vec2(width, height);
+    let response = ui.add_enabled(enabled, egui::Button::new("").frame(false).min_size(size));
+    let rect = response.rect;
+    let hovered = enabled && response.hovered();
+    let pressed = enabled && response.is_pointer_button_down_on();
+    let (fill, stroke, text_color) = match tone {
+        ButtonTone::Primary => {
+            if !enabled {
+                (c_tab(), egui::Stroke::new(1.0, c_border()), c_muted())
+            } else if pressed {
+                (
+                    c_accent_dim(),
+                    egui::Stroke::new(1.0, c_accent()),
+                    c_accent(),
+                )
+            } else if hovered {
+                (
+                    mix_color(c_accent(), c_text(), 0.12),
+                    egui::Stroke::new(1.0, c_accent()),
+                    c_accent_text(),
+                )
+            } else {
+                (
+                    c_accent(),
+                    egui::Stroke::new(1.0, c_accent()),
+                    c_accent_text(),
+                )
+            }
+        }
+        ButtonTone::Secondary => {
+            if !enabled {
+                (c_tab(), egui::Stroke::new(1.0, c_border()), c_muted())
+            } else if pressed {
+                (
+                    c_accent_dim(),
+                    egui::Stroke::new(1.0, c_accent()),
+                    c_accent(),
+                )
+            } else if hovered {
+                (c_hover(), egui::Stroke::new(1.0, c_border_soft()), c_text())
+            } else {
+                (c_tab(), egui::Stroke::new(1.0, c_border()), c_text())
+            }
+        }
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(RADIUS_SMALL), fill);
+    if stroke.width > 0.0 {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(RADIUS_SMALL),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
     }
-    .corner_radius(egui::CornerRadius::same(3))
-    .min_size(egui::vec2(0.0, 28.0));
-    ui.add_enabled(enabled, button)
+    if response.has_focus() {
+        focus_ring(ui, rect, RADIUS_SMALL);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        font,
+        text_color,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    response
+}
+
+pub(super) fn primary_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Primary,
+        enabled,
+        0.0,
+        CONTROL_HEIGHT,
+        12.5,
+        13.0,
+    )
+}
+
+pub(super) fn primary_button_sized(
+    ui: &mut egui::Ui,
+    text: &str,
+    enabled: bool,
+    min_width: f32,
+) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Primary,
+        enabled,
+        min_width,
+        CONTROL_HEIGHT,
+        12.5,
+        13.0,
+    )
 }
 
 pub(super) fn secondary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(text)
-            .fill(c_tab())
-            .corner_radius(egui::CornerRadius::same(3))
-            .min_size(egui::vec2(0.0, 28.0)),
+    action_button(
+        ui,
+        text,
+        ButtonTone::Secondary,
+        true,
+        0.0,
+        CONTROL_HEIGHT,
+        12.5,
+        12.0,
     )
+}
+
+pub(super) fn secondary_button_enabled(
+    ui: &mut egui::Ui,
+    text: &str,
+    enabled: bool,
+) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Secondary,
+        enabled,
+        0.0,
+        CONTROL_HEIGHT,
+        12.5,
+        12.0,
+    )
+}
+
+pub(super) fn compact_primary_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    min_width: f32,
+) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Primary,
+        true,
+        min_width,
+        CONTROL_HEIGHT_SMALL,
+        11.5,
+        8.0,
+    )
+}
+
+pub(super) fn compact_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Secondary,
+        true,
+        0.0,
+        CONTROL_HEIGHT_SMALL,
+        11.5,
+        8.0,
+    )
+}
+
+pub(super) fn icon_button(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    tooltip: &str,
+    size: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(15.0);
+    let mut response = ui.add(
+        egui::Button::new("")
+            .frame(false)
+            .min_size(egui::vec2(size, size)),
+    );
+    let rect = response.rect;
+    let hovered = response.hovered();
+    let fill = if response.is_pointer_button_down_on() {
+        c_accent_dim()
+    } else if hovered {
+        c_hover()
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(RADIUS_SMALL), fill);
+    if response.has_focus() {
+        focus_ring(ui, rect, RADIUS_SMALL);
+    }
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        glyph,
+        font,
+        if hovered || response.has_focus() {
+            c_text()
+        } else {
+            c_muted()
+        },
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tooltip));
+    response = response.on_hover_text(tooltip);
+    response
+}
+
+pub(super) fn choice_button(
+    ui: &mut egui::Ui,
+    selected: bool,
+    label: &str,
+    min_width: f32,
+) -> egui::Response {
+    let font = egui::FontId::proportional(12.0);
+    let measure = if selected { c_accent() } else { c_text() };
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), measure);
+    let width = (galley.size().x + 20.0).max(min_width);
+    let size = egui::vec2(width, 26.0);
+    let response = ui.add(egui::Button::new("").frame(false).min_size(size));
+    let rect = response.rect;
+    let hovered = response.hovered();
+    let fill = if selected {
+        c_accent_dim()
+    } else if hovered {
+        c_hover()
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(rect, egui::CornerRadius::same(RADIUS_SMALL), fill);
+    if selected {
+        ui.painter().rect_stroke(
+            rect,
+            egui::CornerRadius::same(RADIUS_SMALL),
+            egui::Stroke::new(1.0, c_accent().gamma_multiply(0.78)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    if response.has_focus() {
+        focus_ring(ui, rect, RADIUS_SMALL);
+    }
+    let color = if selected { c_accent() } else { c_text() };
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        font,
+        color,
+    );
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    response
+}
+
+pub(super) fn segmented(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(c_card())
+        .stroke(egui::Stroke::new(1.0, c_border()))
+        .corner_radius(egui::CornerRadius::same(RADIUS))
+        .inner_margin(egui::Margin::same(3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                add_contents(ui);
+            });
+        });
+}
+
+pub(super) fn text_field(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    width: f32,
+    hint: &str,
+) -> egui::Response {
+    let width = width.min(ui.available_width()).max(80.0);
+    let response = ui.add(
+        egui::TextEdit::singleline(value)
+            .desired_width(width)
+            .hint_text(egui::RichText::new(hint).color(c_muted().gamma_multiply(0.85)))
+            .font(egui::FontId::proportional(12.5))
+            .margin(egui::Margin::symmetric(9, 6))
+            .align(egui::Align2::LEFT_CENTER),
+    );
+    with_focus_ring(response, RADIUS_SMALL)
+}
+
+pub(super) fn check_box(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
+    let response = ui.checkbox(checked, text);
+    with_focus_ring(response, RADIUS_SMALL)
+}
+
+pub(super) fn toolbar_divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::ZERO,
+        c_border().gamma_multiply(0.9),
+    );
 }
 
 pub(super) fn theme_card(
@@ -95,47 +442,77 @@ pub(super) fn theme_card(
     width: f32,
 ) -> egui::Response {
     let p = palette(theme);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 62.0), egui::Sense::click());
-    let fill = if selected { p.selection } else { p.card };
+    let mut response = ui.add(
+        egui::Button::new("")
+            .frame(false)
+            .min_size(egui::vec2(width, 64.0)),
+    );
+    let rect = response.rect;
+    let hovered = response.hovered();
+    let fill = if selected {
+        p.selection
+    } else if hovered {
+        mix_color(p.card, p.hover, 0.8)
+    } else {
+        p.card
+    };
     let stroke = if selected {
         egui::Stroke::new(1.5, p.accent)
-    } else if response.hovered() {
-        egui::Stroke::new(1.0, p.accent)
+    } else if hovered {
+        egui::Stroke::new(1.0, p.border_soft)
     } else {
         egui::Stroke::new(1.0, p.border)
     };
     ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(3), fill);
+        .rect_filled(rect, egui::CornerRadius::same(RADIUS), fill);
     ui.painter().rect_stroke(
         rect,
-        egui::CornerRadius::same(3),
+        egui::CornerRadius::same(RADIUS),
         stroke,
         egui::StrokeKind::Inside,
     );
-    let swatch = egui::Rect::from_min_size(rect.min + egui::vec2(8.0, 8.0), egui::vec2(24.0, 46.0));
+    if response.has_focus() {
+        focus_ring(ui, rect, RADIUS);
+    }
     for (index, color) in p.swatches.iter().enumerate() {
         let cell = egui::Rect::from_min_size(
-            swatch.min + egui::vec2(0.0, index as f32 * 11.5),
-            egui::vec2(24.0, 11.5),
+            rect.min
+                + egui::vec2(
+                    10.0 + (index % 2) as f32 * 13.0,
+                    10.0 + (index / 2) as f32 * 22.0,
+                ),
+            egui::vec2(11.0, 20.0),
         );
         ui.painter()
-            .rect_filled(cell, egui::CornerRadius::ZERO, *color);
+            .rect_filled(cell, egui::CornerRadius::same(3), *color);
     }
     ui.painter().text(
-        rect.min + egui::vec2(40.0, 12.0),
+        rect.min + egui::vec2(42.0, 14.0),
         egui::Align2::LEFT_TOP,
         theme.label(),
         egui::FontId::proportional(12.5),
         p.text,
     );
     ui.painter().text(
-        rect.min + egui::vec2(40.0, 31.0),
+        rect.min + egui::vec2(42.0, 34.0),
         egui::Align2::LEFT_TOP,
         theme.key(),
         egui::FontId::monospace(10.5),
         p.muted,
     );
-    response.on_hover_text(theme.description())
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            selected,
+            format!("{} theme", theme.label()),
+        )
+    });
+    response = response.on_hover_text(theme.description());
+    response
 }
 
 pub(super) fn capability_color(level: CapabilityLevel) -> egui::Color32 {
@@ -166,13 +543,13 @@ pub(super) fn capability_chip(ui: &mut egui::Ui, label: &str, level: CapabilityL
             color.r(),
             color.g(),
             color.b(),
-            28,
+            26,
         ))
-        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.75)))
-        .corner_radius(egui::CornerRadius::same(3))
-        .inner_margin(egui::Margin::symmetric(7, 3))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.65)))
+        .corner_radius(egui::CornerRadius::same(RADIUS_SMALL))
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).size(11.0).strong().color(color));
+            ui.label(egui::RichText::new(text).size(10.5).strong().color(color));
         })
         .response;
     response.on_hover_text(format!("{}: {}", level.label(), level_explanation(level)));
@@ -194,8 +571,8 @@ pub(super) fn card<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui
     egui::Frame::new()
         .fill(c_card())
         .stroke(egui::Stroke::new(1.0, c_border()))
-        .corner_radius(egui::CornerRadius::same(3))
-        .inner_margin(egui::Margin::same(10))
+        .corner_radius(egui::CornerRadius::same(RADIUS))
+        .inner_margin(egui::Margin::same(12))
         .show(ui, add_contents)
         .inner
 }
@@ -347,61 +724,74 @@ pub(super) fn draw_panel_icon(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_info_card(
     painter: &egui::Painter,
     pos: egui::Pos2,
     align: egui::Align2,
+    max_width: f32,
     biome: &str,
     coords: &str,
     detail: &str,
     stats: Option<&str>,
 ) {
-    let title = painter.layout_no_wrap(
+    let pad = 14.0;
+    let text_width = (max_width - pad * 2.0).max(180.0);
+    let title = painter.layout(
         biome.to_string(),
-        egui::FontId::proportional(14.5),
+        egui::FontId::proportional(15.0),
         c_text(),
+        text_width,
     );
     let coords = painter.layout_no_wrap(
         coords.to_string(),
         egui::FontId::monospace(12.5),
         c_accent(),
     );
-    let detail = painter.layout_no_wrap(
+    let detail = painter.layout(
         detail.to_string(),
         egui::FontId::proportional(11.5),
         c_muted(),
+        text_width,
     );
     let stats = stats.map(|line| {
-        painter.layout_no_wrap(line.to_string(), egui::FontId::monospace(11.0), c_muted())
+        painter.layout(
+            line.to_string(),
+            egui::FontId::monospace(11.0),
+            c_muted(),
+            text_width,
+        )
     });
     let mut width = title.size().x.max(coords.size().x).max(detail.size().x);
-    let mut height = title.size().y + coords.size().y + detail.size().y;
+    let mut height = title.size().y + coords.size().y + detail.size().y + 8.0;
     if let Some(stats) = &stats {
         width = width.max(stats.size().x);
-        height += stats.size().y + 2.0;
+        height += stats.size().y + 15.0;
     }
-    let width = width + 24.0;
-    let height = height + 24.0;
-    let rect = align.anchor_size(pos, egui::vec2(width.max(220.0), height));
-    painter.rect_filled(rect, egui::CornerRadius::same(4), c_overlay());
+    let width = (width.max(238.0) + pad * 2.0).min(max_width);
+    let height = height + pad * 2.0;
+    let rect = align.anchor_size(pos, egui::vec2(width, height));
+    painter.rect_filled(rect, egui::CornerRadius::same(8), c_overlay());
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(4),
+        egui::CornerRadius::same(8),
         egui::Stroke::new(1.0, c_border_soft()),
         egui::StrokeKind::Inside,
     );
-    let mut y = rect.min.y + 10.0;
-    let x = rect.min.x + 12.0;
-    let title_height = title.size().y;
-    painter.galley(egui::pos2(x, y), title, c_text());
-    y += title_height + 3.0;
-    let coords_height = coords.size().y;
-    painter.galley(egui::pos2(x, y), coords, c_accent());
-    y += coords_height + 3.0;
-    let detail_height = detail.size().y;
-    painter.galley(egui::pos2(x, y), detail, c_muted());
-    y += detail_height + 2.0;
-    if let Some(stats) = stats {
+    let mut y = rect.min.y + pad;
+    let x = rect.min.x + pad;
+    painter.galley(egui::pos2(x, y), title.clone(), c_text());
+    y += title.size().y + 4.0;
+    painter.galley(egui::pos2(x, y), coords.clone(), c_accent());
+    y += coords.size().y + 4.0;
+    painter.galley(egui::pos2(x, y), detail.clone(), c_muted());
+    y += detail.size().y + 10.0;
+    if let Some(stats) = stats.clone() {
+        painter.line_segment(
+            [egui::pos2(x, y), egui::pos2(rect.right() - pad, y)],
+            egui::Stroke::new(1.0, c_border()),
+        );
+        y += 6.0;
         painter.galley(egui::pos2(x, y), stats, c_muted());
     }
 }
@@ -413,14 +803,14 @@ pub(super) fn draw_pill(
     text: &str,
     color: egui::Color32,
 ) {
-    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(12.5), color);
+    let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(11.5), color);
     let size = galley.size();
-    let pad = egui::vec2(10.0, 6.0);
+    let pad = egui::vec2(10.0, 5.0);
     let rect = align.anchor_size(pos, size + pad * 2.0);
-    painter.rect_filled(rect, egui::CornerRadius::same(4), c_overlay_soft());
+    painter.rect_filled(rect, egui::CornerRadius::same(6), c_overlay_soft());
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(4),
+        egui::CornerRadius::same(6),
         egui::Stroke::new(1.0, c_border_soft()),
         egui::StrokeKind::Inside,
     );

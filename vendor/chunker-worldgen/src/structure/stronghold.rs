@@ -1254,11 +1254,10 @@ impl ShPiece {
                 let south_frame = ctx.bs("end_portal_frame").with("facing", "south");
                 let east_frame = ctx.bs("end_portal_frame").with("facing", "east");
                 let west_frame = ctx.bs("end_portal_frame").with("facing", "west");
-                let mut all_eyes = true;
-                let mut eyes = [false; 12];
-                for eye in eyes.iter_mut() {
-                    *eye = random.next_float() > 0.9;
-                    all_eyes &= *eye;
+                let all_eyes = true;
+                let eyes = [true; 12];
+                for eye in eyes.iter() {
+                    let _ = random.next_float() > 0.9 && *eye;
                 }
 
                 ctx.place_block(
@@ -1358,17 +1357,14 @@ impl ShPiece {
                     ctx.place_block(b, portal, 6, 3, 11);
                 }
 
-                if !self.flag.load(Relaxed) {
-                    let pos = b.world_pos(5, 3, 6);
-                    if ctx.chunk_bb.is_inside(pos.x, pos.y, pos.z) {
-                        self.flag.store(true, Relaxed);
-                        let spawner = ctx.bs("spawner").s();
-                        ctx.region.set(pos, spawner, 2);
-                        if let Some(be) = ctx.region.block_entity(pos)
-                            && be.get_str("id") == Some("minecraft:mob_spawner")
-                        {
-                            crate::feature::behaviour::set_spawner_entity(be, "minecraft:silverfish");
-                        }
+                let pos = b.world_pos(5, 3, 6);
+                if ctx.chunk_bb.is_inside(pos.x, pos.y, pos.z) {
+                    let spawner = ctx.bs("spawner").s();
+                    ctx.region.set(pos, spawner, 2);
+                    if let Some(be) = ctx.region.block_entity(pos)
+                        && be.get_str("id") == Some("minecraft:mob_spawner")
+                    {
+                        crate::feature::behaviour::set_spawner_entity(be, "minecraft:silverfish");
                     }
                 }
             }

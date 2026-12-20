@@ -27,21 +27,18 @@ pub(super) fn environment_texture_path(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn texture_keeps_alpha(name: &str) -> bool {
-    matches!(
-        name,
-        "ice" | "frosted_ice" | "slime" | "slime_block" | "honey" | "honey_block"
-    )
+    matches!(name, "slime" | "slime_block" | "honey" | "honey_block")
 }
 
 #[test]
-pub(super) fn translucent_texture_alpha_is_preserved_for_ice() {
-    assert!(texture_keeps_alpha("ice"));
-    assert!(texture_keeps_alpha("frosted_ice"));
+pub(super) fn opaque_ice_texture_alpha_is_forced_opaque() {
+    assert!(!texture_keeps_alpha("ice"));
+    assert!(!texture_keeps_alpha("frosted_ice"));
     assert!(texture_keeps_alpha("slime"));
     assert!(!texture_keeps_alpha("sand"));
     let mut ice = [200u8, 220, 255, 190].repeat(16);
-    normalize_texture_alpha(&mut ice, false, true);
-    assert!(ice.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 190));
+    normalize_texture_alpha(&mut ice, false, texture_keeps_alpha("ice"));
+    assert!(ice.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));
     let mut sand = [219u8, 207, 163, 255].repeat(16);
     normalize_texture_alpha(&mut sand, false, false);
     assert!(sand.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255));

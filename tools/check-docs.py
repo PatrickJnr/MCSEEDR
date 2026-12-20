@@ -61,7 +61,7 @@ def check_ui_duplication():
         'button("Share coordinates")': "Share coordinates",
         'button("About")': "About",
         'button("Keys")': "Keys",
-        'small_button("Copy")': "seed Copy button",
+        'secondary_button(ui, "Copy")': "seed Copy button",
     }
     for needle, label in checks.items():
         if top.count(needle) != 1:
@@ -121,7 +121,7 @@ def check_generated_icon():
     icon = ROOT / "assets" / "icon" / "mcseedr.ico"
     if not icon.is_file():
         failures.append("missing assets/icon/mcseedr.ico")
-    for size in [16, 24, 32, 48, 64, 128, 256]:
+    for size in [16, 32, 48, 64, 128, 256, 512, 1024]:
         if not (ROOT / "assets" / "icon" / f"mcseedr-{size}.png").is_file():
             failures.append(f"missing icon size {size}")
     if not (ROOT / "docs" / "logo.png").is_file():

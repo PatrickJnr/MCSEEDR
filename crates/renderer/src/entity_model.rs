@@ -8,6 +8,8 @@ pub(crate) struct TexturedPart {
     pub translucent: bool,
     pub rot: [f32; 3],
     pub pivot: [f32; 3],
+    pub anim: f32,
+    pub mirror: bool,
 }
 
 impl TexturedPart {
@@ -71,6 +73,8 @@ impl TexturedPart {
             translucent: false,
             rot: [-b.rx, b.ry, -b.rz],
             pivot: [b.px * s, (24.0 - b.py) * s, b.pz * s],
+            anim: 0.0,
+            mirror: b.mirror,
         }
     }
 }
@@ -97,6 +101,8 @@ fn part(min: [f32; 3], max: [f32; 3], uv: [f32; 5], tex_w: f32, tex_h: f32) -> T
         translucent: false,
         rot: [0.0; 3],
         pivot: [0.0; 3],
+        anim: 0.0,
+        mirror: false,
     }
 }
 
@@ -114,6 +120,8 @@ fn stick(min: [f32; 3], max: [f32; 3], tex_w: f32, tex_h: f32) -> TexturedPart {
         translucent: false,
         rot: [0.0; 3],
         pivot: [0.0; 3],
+        anim: 0.0,
+        mirror: false,
     }
 }
 
@@ -262,6 +270,8 @@ fn flying_old(tw: f32, th: f32, span: f32) -> Vec<TexturedPart> {
         translucent: false,
         rot: [0.0; 3],
         pivot: [0.0; 3],
+        anim: 0.0,
+        mirror: false,
     };
     parts.push(wing([-span, 12.0, -3.0], [-3.0, 20.0, 3.0]));
     parts.push(wing([3.0, 12.0, -3.0], [span, 20.0, 3.0]));
@@ -427,6 +437,9 @@ pub(crate) fn variant_model(
     version: Option<&str>,
 ) -> Option<Vec<TexturedPart>> {
     if slot == 57 && variant == 1 {
+        if let Some(parts) = crate::extracted_models::parts("tropical_fish_b") {
+            return Some(parts);
+        }
         let tw = 32.0;
         let th = 32.0;
         return Some(tropical_fish_b(tw, th));
@@ -489,23 +502,76 @@ fn blob(tw: f32, th: f32, scale: f32) -> Vec<TexturedPart> {
     ]
 }
 
+fn ghast_model(th: f32) -> Vec<TexturedPart> {
+    let scale = 4.5f32;
+    let s = scale / 16.0;
+    let tw = 64.0f32;
+    let mut parts = Vec::new();
+    let body_uv = box_uv(0.0, 0.0, 16.0, 16.0, 16.0, tw, th);
+    parts.push(TexturedPart {
+        min: [-8.0 * s, (24.0 - (17.6 - 8.0 + 16.0)) * s, -8.0 * s],
+        max: [8.0 * s, (24.0 - (17.6 - 8.0)) * s, 8.0 * s],
+        uv: body_uv,
+        translucent: false,
+        rot: [0.0; 3],
+        pivot: [0.0, (24.0 - 17.6) * s, 0.0],
+        anim: 0.0,
+        mirror: false,
+    });
+    let heights = [8.0f32, 13.0, 9.0, 11.0, 11.0, 10.0, 12.0, 9.0, 12.0];
+    for (i, height) in heights.iter().enumerate() {
+        let fi = i as f32;
+        let px = ((fi % 3.0) - ((fi / 3.0).floor() % 2.0) * 0.5 + 0.25) / 2.0 * 2.0 - 1.0;
+        let pz = ((fi / 3.0).floor() / 2.0) * 2.0 - 1.0;
+        let (ox, oz) = (px * 5.0, pz * 5.0);
+        let uv = box_uv(0.0, 0.0, 2.0, *height, 2.0, tw, th);
+        parts.push(TexturedPart {
+            min: [
+                (ox - 1.0) * s,
+                (24.0 - (24.6 + *height)) * s,
+                (oz - 1.0) * s,
+            ],
+            max: [(ox + 1.0) * s, (24.0 - 24.6) * s, (oz + 1.0) * s],
+            uv,
+            translucent: false,
+            rot: [0.0; 3],
+            pivot: [ox * s, (24.0 - 24.6) * s, oz * s],
+            anim: 27.0 + i as f32,
+            mirror: false,
+        });
+    }
+    parts
+}
+
 pub(crate) fn model(slot: u32, tall: bool, version: Option<&str>) -> Option<Vec<TexturedPart>> {
-    if !tall && let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize) {
-        if let Some(version) = version
-            && let Some(mut parts) = crate::extracted_versions::version_model(version, kind)
-        {
-            if matches!(
-                *kind,
-                "slime" | "magma_cube" | "ghast" | "happy_ghast" | "phantom"
-            ) {
+    if let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize) {
+        if *kind == "ghast" {
+            return Some(ghast_model(32.0));
+        }
+        if *kind == "happy_ghast" {
+            return Some(ghast_model(64.0));
+        }
+        let finish = |kind: &str, mut parts: Vec<TexturedPart>| {
+            if matches!(kind, "phantom") {
+                let anims = [0.0, 26.4, 26.5, 26.0, 26.1, 26.2, 26.3, 0.0];
+                for (index, part) in parts.iter_mut().enumerate() {
+                    part.anim = anims.get(index).copied().unwrap_or(0.0);
+                }
+            }
+            if matches!(kind, "slime" | "allay" | "vex" | "sulfur_cube") {
                 for part in &mut parts {
                     part.translucent = true;
                 }
             }
-            return Some(parts);
+            parts
+        };
+        if let Some(version) = version
+            && let Some(parts) = crate::extracted_versions::version_model(version, kind)
+        {
+            return Some(finish(kind, parts));
         }
         if let Some(parts) = crate::extracted_models::parts(kind) {
-            return Some(parts);
+            return Some(finish(kind, parts));
         }
     }
     let mut th = match slot {
@@ -1608,6 +1674,7 @@ pub(crate) fn face_uvs(
     slot: u32,
     rect: [f32; 4],
     face_index: usize,
+    mirror: bool,
 ) -> [[f32; 2]; 4] {
     let [u0, v0, u1, v1] = rect;
     let sheet = match face_index {
@@ -1615,7 +1682,10 @@ pub(crate) fn face_uvs(
         1 | 2 | 4 => [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
         _ => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
     };
-    sheet.map(|[u, v]| mapping.entity_uv(slot, u, v))
+    sheet.map(|[u, v]| {
+        let u = if mirror { u0 + u1 - u } else { u };
+        mapping.entity_uv(slot, u, v)
+    })
 }
 
 #[cfg(test)]
@@ -1623,20 +1693,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mooshroom_uses_tall_texture_layout_only_when_requested() {
+    fn mooshroom_model_uses_extracted_boxes_with_bounded_uvs() {
         let old = model(69, false, None).expect("mooshroom model");
         let tall = model(69, true, None).expect("mooshroom model");
         assert_eq!(old.len(), tall.len());
-        let tall_max_y = tall
+        assert_eq!(old.len(), 10);
+        let max_y = old
             .iter()
             .flat_map(|part| part.uv.iter())
             .map(|rect| rect[3])
             .fold(0.0_f32, f32::max);
-        assert!(tall_max_y <= 1.0);
-        let old_body = old[0].uv[0];
-        let tall_body = tall[0].uv[0];
-        assert!((old_body[3] - tall_body[3]).abs() > 0.1);
-        assert!(tall_body[3] <= 1.0);
+        assert!(max_y <= 1.0);
+        assert!(old.iter().all(|part| part.min[1] < part.max[1]));
     }
 
     #[test]

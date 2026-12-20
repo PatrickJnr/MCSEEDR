@@ -2862,6 +2862,8 @@ fn cmd_entities(
             label: variant.label,
             pixels: variant.pixels,
             tall: variant.tall,
+            model: variant.model.map(|name| name.to_string()),
+            overlays: variant.overlays,
         })
         .collect::<Vec<_>>();
     let gallery = render_entity_gallery(&textures.atlas, &variants, cell);

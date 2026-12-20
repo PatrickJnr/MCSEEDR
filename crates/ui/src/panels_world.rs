@@ -1,206 +1,294 @@
 use super::*;
 
 impl McseedrApp {
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn top_bar_brand(ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui.label(
                 egui::RichText::new("MCSEEDR")
-                    .size(19.0)
+                    .size(17.0)
                     .strong()
                     .color(c_accent()),
             );
-            ui.add_space(2.0);
-            ui.label(egui::RichText::new("World Explorer").size(12.0).color(c_muted()));
-            ui.add_space(10.0);
-            let previous_edition = self.edition;
-            ui.selectable_value(&mut self.edition, Edition::Java, "Java")
+            ui.label(
+                egui::RichText::new("World Explorer")
+                    .size(11.5)
+                    .color(c_muted()),
+            );
+        });
+    }
+
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let width = ui.available_width();
+        let wide = width >= 1240.0;
+        let compact = width < 900.0;
+        if wide {
+            ui.horizontal(|ui| {
+                Self::top_bar_brand(ui);
+                toolbar_divider(ui);
+                let field_w = if width >= 1500.0 { 240.0 } else { 190.0 };
+                self.seed_controls(ui, ctx, field_w);
+                toolbar_divider(ui);
+                self.edition_version_controls(ui, ctx, 190.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.menu_controls(ui, ctx);
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                self.dimension_controls(ui, ctx);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.capability_controls(ui, true);
+                });
+            });
+        } else if !compact {
+            ui.horizontal(|ui| {
+                Self::top_bar_brand(ui);
+                toolbar_divider(ui);
+                self.edition_version_controls(ui, ctx, 184.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.menu_controls(ui, ctx);
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let field_w = (width - 520.0).clamp(170.0, 300.0);
+                self.seed_controls(ui, ctx, field_w);
+                let gap = (ui.available_width() - 196.0).max(8.0);
+                ui.add_space(gap);
+                self.dimension_controls(ui, ctx);
+            });
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                self.capability_controls(ui, false);
+            });
+        } else {
+            ui.horizontal(|ui| {
+                Self::top_bar_brand(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    self.menu_controls(ui, ctx);
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let field_w = (width - 308.0).clamp(150.0, 420.0);
+                self.seed_controls(ui, ctx, field_w);
+            });
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                self.edition_version_controls(ui, ctx, 176.0);
+                ui.add_space(4.0);
+                self.dimension_controls(ui, ctx);
+            });
+            ui.add_space(5.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                self.capability_controls(ui, false);
+            });
+        }
+    }
+
+    fn seed_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, field_width: f32) {
+        ui.label(egui::RichText::new("Seed").size(11.5).color(c_muted()));
+        let seed_response = text_field(ui, &mut self.seed_text, field_width, "Seed number or text");
+        self.seed_focused = seed_response.has_focus();
+        let enter_pressed =
+            seed_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+        if enter_pressed {
+            self.start_load(ctx, true);
+        }
+        let busy = self.downloading || self.textures_loading();
+        let load_label = if busy { "Loading..." } else { "Load" };
+        if primary_button_sized(ui, load_label, !busy, 84.0)
+            .on_hover_text("Load this seed with the selected version and dimension. Enter in the seed box does the same.")
+            .clicked()
+        {
+            self.start_load(ctx, true);
+        }
+        if secondary_button(ui, "Copy")
+            .on_hover_text("Copy the seed text to the clipboard.")
+            .clicked()
+        {
+            ui.ctx().copy_text(self.seed_text.clone());
+            self.copy_message = "Seed copied".to_string();
+        }
+        if secondary_button(ui, "Save seed")
+            .on_hover_text("Save this seed with its version, dimension and position to the saved seeds list in the World panel.")
+            .clicked()
+        {
+            self.save_current_seed();
+        }
+    }
+
+    fn edition_version_controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        combo_width: f32,
+    ) {
+        let previous_edition = self.edition;
+        segmented(ui, |ui| {
+            if choice_button(ui, self.edition == Edition::Java, "Java", 50.0)
                 .on_hover_text(format!(
                     "Java Edition. Cubiomes maps for supported versions and real Java {} terrain.",
                     terrain_versions_text()
-                ));
-            ui.selectable_value(&mut self.edition, Edition::Bedrock, "Bedrock")
-                .on_hover_text("Bedrock Edition. Overworld biome maps for Bedrock 1.18 to 1.21 use the shared Java biome model from 1.18.30, and slime chunks use the fixed seed-independent Bedrock pattern; terrain, structures and features stay Unsupported.");
-            if self.edition != previous_edition {
-                self.version_key = match self.edition {
-                    Edition::Java => "26.3".to_string(),
-                    Edition::Bedrock => "1.21".to_string(),
-                };
-                self.apply_world_change(ctx, false);
-            }
-            ui.add_space(6.0);
-            let edition = self.edition;
-            let selected_label = for_edition(edition)
-                .find(|entry| entry.id == self.version_key)
-                .map(|entry| format!("{}  ·  {}", entry.id, entry.backend))
-                .unwrap_or_else(|| self.version_key.clone());
-            let mut new_version: Option<String> = None;
-            egui::ComboBox::from_id_salt("version-combo")
-                .selected_text(selected_label)
-                .width(168.0)
-                .show_ui(ui, |ui| {
-                    let mut groups: Vec<(&'static str, Vec<&'static VersionEntry>)> = Vec::new();
-                    for entry in for_edition(edition) {
-                        let group = version_group(entry);
-                        if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| *name == group)
-                        {
-                            entries.push(entry);
-                        } else {
-                            groups.push((group, vec![entry]));
-                        }
-                    }
-                    groups.sort_by_key(|(group, _)| match *group {
-                        "Real terrain" => 0,
-                        "Biome and relief maps" => 1,
-                        "Biome maps" => 2,
-                        _ => 3,
-                    });
-                    for (index, (group, entries)) in groups.into_iter().enumerate() {
-                        if index > 0 {
-                            ui.separator();
-                        }
-                        ui.label(egui::RichText::new(group).strong().color(c_muted()).size(11.5));
-                        for entry in entries {
-                            let label = format!("{}  ·  {}", entry.id, entry.backend);
-                            let selected = entry.id == self.version_key;
-                            let response = ui
-                                .selectable_label(selected, label)
-                                .on_hover_text(format!(
-                                    "Biomes: {} | Terrain: {} | Structures: {} | Features: {}\n{}",
-                                    entry.capability(Aspect::Biomes).label(),
-                                    entry.capability(Aspect::Terrain).label(),
-                                    entry.capability(Aspect::Structures).label(),
-                                    entry.capability(Aspect::Features).label(),
-                                    entry.notes
-                                ));
-                            if response.clicked() {
-                                new_version = Some(entry.id.to_string());
-                            }
-                        }
-                    }
-                });
-            if let Some(version) = new_version
-                && version != self.version_key
-            {
-                let was_terrain = self.is_terrain_version();
-                self.version_key = version;
-                let now_terrain = self.is_terrain_version();
-                self.apply_world_change(ctx, !was_terrain || !now_terrain);
-            }
-            ui.add_space(8.0);
-            ui.label(egui::RichText::new("Seed").color(c_muted()));
-            let seed_response = ui.add(
-                egui::TextEdit::singleline(&mut self.seed_text)
-                    .desired_width(165.0)
-                    .hint_text("Seed number or text"),
-            );
-            self.seed_focused = seed_response.has_focus();
-            let enter_pressed =
-                seed_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-            if enter_pressed {
-                self.start_load(ctx, true);
-            }
-            let busy_label = self.downloading || self.textures_loading();
-            let load_label = if busy_label { "Loading..." } else { "Load" };
-            let load_button = egui::Button::new(
-                egui::RichText::new(load_label)
-                    .strong()
-                    .color(c_accent_text()),
-            )
-            .fill(c_accent())
-            .stroke(egui::Stroke::NONE)
-            .corner_radius(egui::CornerRadius::same(3))
-            .min_size(egui::vec2(76.0, 28.0));
-            if ui
-                .add_enabled(!busy_label, load_button)
-                .on_hover_text("Load this seed with the selected version and dimension. Enter in the seed box does the same.")
+                ))
                 .clicked()
             {
-                self.start_load(ctx, true);
+                self.edition = Edition::Java;
             }
-            if ui
-                .small_button("Copy")
-                .on_hover_text("Copy the seed text to the clipboard.")
+            if choice_button(ui, self.edition == Edition::Bedrock, "Bedrock", 62.0)
+                .on_hover_text("Bedrock Edition. Overworld biome maps for Bedrock 1.18 to 1.21 use the shared Java biome model from 1.18.30, and slime chunks use the fixed seed-independent Bedrock pattern; terrain, structures and features stay Unsupported.")
                 .clicked()
             {
-                ui.ctx().copy_text(self.seed_text.clone());
-                self.copy_message = "Seed copied".to_string();
-            }
-            if secondary_button(ui, "Save seed")
-                .on_hover_text("Save this seed with its version, dimension and position to the saved seeds list in the World panel.")
-                .clicked()
-            {
-                self.save_current_seed();
-            }
-            let mut picked_theme: Option<Theme> = None;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.menu_button("Menu", |ui| {
-                    if ui
-                        .button("Share coordinates")
-                        .on_hover_text("Copy the seed, dimension and hovered or focused block coordinates.")
-                        .clicked()
-                    {
-                        let (x, y, z) = if let Some(hover) = &self.hover {
-                            (hover.x, hover.y, hover.z)
-                        } else {
-                            let focus = self.focus_block();
-                            (
-                                focus[0].floor() as i64,
-                                focus[1].floor() as i64,
-                                focus[2].floor() as i64,
-                            )
-                        };
-                        let text = format!(
-                            "MCSEEDR seed {} at X {} Y {} Z {} ({}) · https://github.com/PatrickJnr/MCSEEDR",
-                            self.seed_text.trim(),
-                            x,
-                            y,
-                            z,
-                            self.dimension.label()
-                        );
-                        ui.ctx().copy_text(text);
-                        self.copy_message = "Coordinates copied".to_string();
-                        ui.close();
-                    }
-                    if ui
-                        .button("About")
-                        .on_hover_text("App version, credits, links and update check.")
-                        .clicked()
-                    {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                    if ui
-                        .button("Keys")
-                        .on_hover_text("Keyboard shortcut help (F1).")
-                        .clicked()
-                    {
-                        self.shortcuts_open = true;
-                        ui.close();
-                    }
-                    ui.separator();
-                    ui.menu_button("Theme", |ui| {
-                        for theme in Theme::ALL {
-                            if ui
-                                .selectable_label(self.theme == theme, theme.label())
-                                .on_hover_text(theme.description())
-                                .clicked()
-                            {
-                                picked_theme = Some(theme);
-                                ui.close();
-                            }
-                        }
-                    });
-                })
-                .response
-                .on_hover_text("Share coordinates, About, Keys and Theme");
-            });
-            if let Some(theme) = picked_theme {
-                self.select_theme(theme, ctx);
+                self.edition = Edition::Bedrock;
             }
         });
+        if self.edition != previous_edition {
+            self.version_key = match self.edition {
+                Edition::Java => "26.3".to_string(),
+                Edition::Bedrock => "1.21".to_string(),
+            };
+            self.apply_world_change(ctx, false);
+        }
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let previous_dimension = self.dimension;
+        let edition = self.edition;
+        let selected_label = for_edition(edition)
+            .find(|entry| entry.id == self.version_key)
+            .map(|entry| format!("{}  ·  {}", entry.id, entry.backend))
+            .unwrap_or_else(|| self.version_key.clone());
+        let mut new_version: Option<String> = None;
+        let combo = egui::ComboBox::from_id_salt("version-combo")
+            .selected_text(selected_label)
+            .width(combo_width)
+            .show_ui(ui, |ui| {
+                let mut groups: Vec<(&'static str, Vec<&'static VersionEntry>)> = Vec::new();
+                for entry in for_edition(edition) {
+                    let group = version_group(entry);
+                    if let Some((_, entries)) = groups.iter_mut().find(|(name, _)| *name == group) {
+                        entries.push(entry);
+                    } else {
+                        groups.push((group, vec![entry]));
+                    }
+                }
+                groups.sort_by_key(|(group, _)| match *group {
+                    "Real terrain" => 0,
+                    "Biome and relief maps" => 1,
+                    "Biome maps" => 2,
+                    _ => 3,
+                });
+                for (index, (group, entries)) in groups.into_iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    ui.label(
+                        egui::RichText::new(group)
+                            .strong()
+                            .color(c_muted())
+                            .size(11.0),
+                    );
+                    for entry in entries {
+                        let label = format!("{}  ·  {}", entry.id, entry.backend);
+                        let selected = entry.id == self.version_key;
+                        let response = ui.selectable_label(selected, label).on_hover_text(format!(
+                            "Biomes: {} | Terrain: {} | Structures: {} | Features: {}\n{}",
+                            entry.capability(Aspect::Biomes).label(),
+                            entry.capability(Aspect::Terrain).label(),
+                            entry.capability(Aspect::Structures).label(),
+                            entry.capability(Aspect::Features).label(),
+                            entry.notes
+                        ));
+                        if response.clicked() {
+                            new_version = Some(entry.id.to_string());
+                        }
+                    }
+                }
+            });
+        with_focus_ring(combo.response, RADIUS_SMALL);
+        if let Some(version) = new_version
+            && version != self.version_key
+        {
+            let was_terrain = self.is_terrain_version();
+            self.version_key = version;
+            let now_terrain = self.is_terrain_version();
+            self.apply_world_change(ctx, !was_terrain || !now_terrain);
+        }
+    }
+
+    fn menu_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let mut picked_theme: Option<Theme> = None;
+        let menu = ui.menu_button(egui::RichText::new("Menu").strong(), |ui| {
+            ui.set_min_width(188.0);
+            if ui
+                .button("Share coordinates")
+                .on_hover_text("Copy the seed, dimension and hovered or focused block coordinates.")
+                .clicked()
+            {
+                let (x, y, z) = if let Some(hover) = &self.hover {
+                    (hover.x, hover.y, hover.z)
+                } else {
+                    let focus = self.focus_block();
+                    (
+                        focus[0].floor() as i64,
+                        focus[1].floor() as i64,
+                        focus[2].floor() as i64,
+                    )
+                };
+                let text = format!(
+                    "MCSEEDR seed {} at X {} Y {} Z {} ({}) · https://github.com/PatrickJnr/MCSEEDR",
+                    self.seed_text.trim(),
+                    x,
+                    y,
+                    z,
+                    self.dimension.label()
+                );
+                ui.ctx().copy_text(text);
+                self.copy_message = "Coordinates copied".to_string();
+                ui.close();
+            }
+            if ui
+                .button("About")
+                .on_hover_text("App version, credits, links and update check.")
+                .clicked()
+            {
+                self.about_open = true;
+                ui.close();
+            }
+            if ui
+                .button("Keys")
+                .on_hover_text("Keyboard shortcut help (F1).")
+                .clicked()
+            {
+                self.shortcuts_open = true;
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Theme", |ui| {
+                for theme in Theme::ALL {
+                    if ui
+                        .selectable_label(self.theme == theme, theme.label())
+                        .on_hover_text(theme.description())
+                        .clicked()
+                    {
+                        picked_theme = Some(theme);
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let response = menu
+            .response
+            .on_hover_text("Share coordinates, About, Keys and Theme");
+        with_focus_ring(response, RADIUS_SMALL);
+        if let Some(theme) = picked_theme {
+            self.select_theme(theme, ctx);
+        }
+    }
+
+    fn dimension_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let previous_dimension = self.dimension;
+        segmented(ui, |ui| {
             for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
                 let cap_aspect = match dimension {
                     Dimension::Overworld => Aspect::Overworld,
@@ -212,76 +300,97 @@ impl McseedrApp {
                     .map(|entry| entry.capability(cap_aspect))
                     .unwrap_or(CapabilityLevel::Unsupported);
                 let selected = self.dimension == dimension;
-                let label = if selected {
-                    egui::RichText::new(dimension.label())
-                        .strong()
-                        .color(c_accent())
-                } else {
-                    egui::RichText::new(dimension.label())
-                };
-                ui.selectable_value(&mut self.dimension, dimension, label)
+                if choice_button(ui, selected, dimension.label(), 64.0)
                     .on_hover_text(format!(
                         "{}: {}. {}",
                         dimension.label(),
                         level.label(),
                         level_explanation(level)
-                    ));
-            }
-            if self.dimension != previous_dimension {
-                self.apply_world_change(ctx, true);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(entry) = self.current_entry() {
-                    capability_chip(ui, "Blocks", entry.capability(Aspect::BlockRendering));
-                    capability_chip(ui, "Features", entry.capability(Aspect::Features));
-                    capability_chip(ui, "Structures", entry.capability(Aspect::Structures));
-                    capability_chip(ui, "Terrain", entry.capability(Aspect::Terrain));
-                    capability_chip(ui, "Biomes", entry.capability(Aspect::Biomes));
+                    ))
+                    .clicked()
+                {
+                    self.dimension = dimension;
                 }
-            });
+            }
         });
+        if self.dimension != previous_dimension {
+            self.apply_world_change(ctx, true);
+        }
+    }
+
+    fn capability_controls(&self, ui: &mut egui::Ui, reverse: bool) {
+        let Some(entry) = self.current_entry() else {
+            return;
+        };
+        let items = [
+            ("Biomes", Aspect::Biomes),
+            ("Terrain", Aspect::Terrain),
+            ("Structures", Aspect::Structures),
+            ("Features", Aspect::Features),
+            ("Blocks", Aspect::BlockRendering),
+        ];
+        if reverse {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (label, aspect) in items.iter().rev() {
+                capability_chip(ui, label, entry.capability(*aspect));
+            }
+        } else {
+            for (label, aspect) in items {
+                capability_chip(ui, label, entry.capability(aspect));
+            }
+        }
     }
 
     pub(super) fn status_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             if let Some(error) = &self.load_error {
-                ui.label(egui::RichText::new("Error").color(c_error()).strong());
-                ui.label(egui::RichText::new(error).color(c_error()).size(12.0));
+                ui.label(
+                    egui::RichText::new("Error")
+                        .color(c_error())
+                        .strong()
+                        .size(11.5),
+                );
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error).color(c_error()).size(11.5))
+                        .truncate(),
+                )
+                .on_hover_text(error);
             } else if self.textures_loading() {
                 ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                 ui.label(
                     egui::RichText::new("Loading block textures and models...")
                         .color(c_accent())
-                        .size(12.0),
+                        .size(11.5),
                 );
             } else if let Some(message) = &self.download_message {
-                ui.label(egui::RichText::new(message).color(c_warn()).size(12.0));
+                ui.label(egui::RichText::new(message).color(c_warn()).size(11.5));
             } else if self.map.loading {
                 ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                 ui.label(
                     egui::RichText::new("Generating biome map...")
                         .color(c_accent())
-                        .size(12.0),
+                        .size(11.5),
                 );
             } else if self.search_loading {
                 ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                 ui.label(
                     egui::RichText::new("Searching structures...")
                         .color(c_accent())
-                        .size(12.0),
+                        .size(11.5),
                 );
             } else if self.export_running {
                 ui.label(
                     egui::RichText::new(format!("Exporting: {}", self.export_stage))
                         .color(c_accent())
-                        .size(12.0),
+                        .size(11.5),
                 );
             } else if self.jars_downloading {
                 ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                 ui.label(
                     egui::RichText::new("Downloading official jars...")
                         .color(c_accent())
-                        .size(12.0),
+                        .size(11.5),
                 );
             }
             if self.world_active {
@@ -289,8 +398,8 @@ impl McseedrApp {
                     ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                     ui.add(
                         egui::ProgressBar::new(self.load_progress_fraction())
-                            .desired_width(120.0)
-                            .show_percentage(),
+                            .desired_width(112.0)
+                            .desired_height(8.0),
                     )
                     .on_hover_text("Near chunks stream first, then far LOD chunks.");
                 }
@@ -319,61 +428,110 @@ impl McseedrApp {
     }
 
     pub(super) fn icon_rail(&mut self, ui: &mut egui::Ui) {
+        let available_h = ui.available_height();
+        let item_h = if available_h >= 560.0 {
+            46.0
+        } else if available_h >= 470.0 {
+            40.0
+        } else {
+            34.0
+        };
+        let show_labels = item_h >= 38.0;
         ui.vertical_centered(|ui| {
-            ui.add_space(8.0);
-            for (panel, label) in PANELS {
-                let selected = self.panel == panel && self.panel_open;
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(6.0);
+            let item_w = (ui.available_width() - 2.0).max(46.0);
+            for (index, (panel, label)) in PANELS.iter().enumerate() {
+                if matches!(index, 3 | 6 | 9) {
+                    ui.add_space(2.0);
+                    let (divider, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 1.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(divider, egui::CornerRadius::ZERO, c_border());
+                    ui.add_space(3.0);
+                }
+                let selected = self.panel == *panel && self.panel_open;
                 let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(40.0, 40.0), egui::Sense::click());
+                    ui.allocate_exact_size(egui::vec2(item_w, item_h), egui::Sense::click());
+                let focused = response.has_focus();
+                let hovered = response.hovered();
                 let fill = if selected {
                     c_accent_dim()
-                } else if response.hovered() || response.has_focus() {
+                } else if hovered || focused {
                     c_hover()
                 } else {
                     egui::Color32::TRANSPARENT
                 };
                 ui.painter()
-                    .rect_filled(rect, egui::CornerRadius::same(3), fill);
+                    .rect_filled(rect, egui::CornerRadius::same(6), fill);
                 if selected {
                     ui.painter().rect_stroke(
                         rect,
-                        egui::CornerRadius::same(3),
-                        egui::Stroke::new(1.0, c_accent()),
+                        egui::CornerRadius::same(6),
+                        egui::Stroke::new(1.0, c_accent().gamma_multiply(0.75)),
                         egui::StrokeKind::Inside,
                     );
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(
-                            rect.min + egui::vec2(0.0, 8.0),
-                            egui::vec2(2.0, rect.height() - 16.0),
+                            rect.min + egui::vec2(2.0, 9.0),
+                            egui::vec2(3.0, (rect.height() - 18.0).max(8.0)),
                         ),
-                        egui::CornerRadius::ZERO,
+                        egui::CornerRadius::same(2),
                         c_accent(),
                     );
-                } else if response.has_focus() {
-                    ui.painter().rect_stroke(
-                        rect,
-                        egui::CornerRadius::same(3),
-                        egui::Stroke::new(1.0, c_accent()),
-                        egui::StrokeKind::Inside,
-                    );
+                }
+                if focused {
+                    focus_ring(ui, rect.shrink(2.0), 5);
                 }
                 let color = if selected {
                     c_accent()
-                } else if response.hovered() || response.has_focus() {
+                } else if hovered || focused {
                     c_text()
                 } else {
                     c_muted()
                 };
-                draw_panel_icon(ui.painter(), rect, panel, color);
-                if response.on_hover_text(label).clicked() {
-                    self.toggle_panel(panel);
+                let icon_center = if show_labels {
+                    egui::pos2(rect.center().x, rect.top() + 15.0)
+                } else {
+                    rect.center()
+                };
+                let icon_rect = egui::Rect::from_center_size(icon_center, egui::vec2(22.0, 22.0));
+                draw_panel_icon(ui.painter(), icon_rect, *panel, color);
+                if show_labels {
+                    let label_size = if item_h >= 44.0 { 8.8 } else { 8.2 };
+                    ui.painter().text(
+                        egui::pos2(rect.center().x, rect.bottom() - 7.5),
+                        egui::Align2::CENTER_CENTER,
+                        *label,
+                        egui::FontId::proportional(label_size),
+                        color,
+                    );
                 }
-                ui.add_space(5.0);
+                if hovered {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        true,
+                        selected,
+                        format!("{label} panel"),
+                    )
+                });
+                if response.on_hover_text(format!("{label} panel")).clicked() {
+                    self.toggle_panel(*panel);
+                }
+                ui.add_space(3.0);
             }
         });
     }
 
-    pub(super) fn side_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn side_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        max_height: Option<f32>,
+    ) {
         let (title, subtitle) = match self.panel {
             PanelKind::World => ("World", "Version, saved seeds and live data sources"),
             PanelKind::Biomes => ("Biomes", "Biome map, shading and slime chunks"),
@@ -387,7 +545,7 @@ impl McseedrApp {
             PanelKind::Help => ("Help", "Controls, labels and data notes"),
             PanelKind::GoTo => ("Go to", "Jump to coordinates"),
         };
-        egui::Frame::new()
+        let header = egui::Frame::new()
             .inner_margin(egui::Margin {
                 left: 0,
                 right: 0,
@@ -397,42 +555,48 @@ impl McseedrApp {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 36.0).max(120.0));
                         ui.label(
                             egui::RichText::new(title)
-                                .size(17.0)
+                                .size(16.0)
                                 .strong()
                                 .color(c_text()),
                         );
-                        ui.label(egui::RichText::new(subtitle).size(11.5).color(c_muted()));
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(subtitle).size(11.5).color(c_muted()),
+                            )
+                            .wrap(),
+                        );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
-                        let close =
-                            egui::Button::new(egui::RichText::new("×").size(17.0).color(c_muted()))
-                                .frame(false)
-                                .min_size(egui::vec2(28.0, 28.0));
-                        if ui.add(close).on_hover_text("Close panel").clicked() {
+                        if icon_button(ui, "×", "Close panel", 28.0).clicked() {
                             self.panel_open = false;
                         }
                     });
                 });
-            });
+            })
+            .response;
         ui.separator();
-        ui.add_space(6.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| match self.panel {
-                PanelKind::World => self.world_panel(ui, ctx),
-                PanelKind::Biomes => self.biomes_panel(ui, ctx),
-                PanelKind::Structures => self.structures_panel(ui, ctx, false),
-                PanelKind::Find => self.structures_panel(ui, ctx, true),
-                PanelKind::Compare => self.compare_panel(ui, ctx),
-                PanelKind::Pins => self.pins_panel(ui, ctx),
-                PanelKind::Display => self.display_panel(ui, ctx),
-                PanelKind::GoTo => {}
-                PanelKind::Export => self.export_panel(ui, ctx),
-                PanelKind::Cache => self.cache_panel(ui),
-                PanelKind::Help => self.help_panel(ui),
-            });
+        ui.add_space(4.0);
+        let remaining = max_height.map(|height| (height - header.rect.height() - 20.0).max(120.0));
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(height) = remaining {
+            scroll = scroll.max_height(height);
+        }
+        scroll.show(ui, |ui| match self.panel {
+            PanelKind::World => self.world_panel(ui, ctx),
+            PanelKind::Biomes => self.biomes_panel(ui, ctx),
+            PanelKind::Structures => self.structures_panel(ui, ctx, false),
+            PanelKind::Find => self.structures_panel(ui, ctx, true),
+            PanelKind::Compare => self.compare_panel(ui, ctx),
+            PanelKind::Pins => self.pins_panel(ui, ctx),
+            PanelKind::Display => self.display_panel(ui, ctx),
+            PanelKind::GoTo => {}
+            PanelKind::Export => self.export_panel(ui, ctx),
+            PanelKind::Cache => self.cache_panel(ui),
+            PanelKind::Help => self.help_panel(ui),
+        });
     }
 
     pub(super) fn world_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -471,38 +635,29 @@ impl McseedrApp {
                         && *edit_index == index
                     {
                         ui.horizontal(|ui| {
-                            let response =
-                                ui.add(egui::TextEdit::singleline(edit_text).desired_width(150.0));
+                            let response = text_field(
+                                ui,
+                                edit_text,
+                                (ui.available_width() - 124.0).clamp(80.0, 150.0),
+                                "Name",
+                            );
                             if response.lost_focus()
                                 && ui.input(|input| input.key_pressed(egui::Key::Enter))
                             {
                                 finish_rename = Some(index);
                             }
-                            if ui.small_button("Save").clicked() {
+                            if compact_button(ui, "Save").clicked() {
                                 finish_rename = Some(index);
                             }
-                            if ui.small_button("Cancel").clicked() {
+                            if compact_button(ui, "Cancel").clicked() {
                                 cancel_rename = true;
                             }
                         });
                     } else {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(&entry.name).strong().size(12.5));
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.small_button("Remove").clicked() {
-                                        remove_seed = Some(index);
-                                    }
-                                    if ui.small_button("Rename").clicked() {
-                                        start_rename = Some(index);
-                                    }
-                                    if ui.small_button("Load").clicked() {
-                                        load_seed = Some(index);
-                                    }
-                                },
-                            );
-                        });
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&entry.name).strong().size(12.5))
+                                .truncate(),
+                        );
                         ui.label(
                             egui::RichText::new(format!(
                                 "Seed {} · {} {} · {}",
@@ -524,6 +679,24 @@ impl McseedrApp {
                                 .size(11.5),
                             );
                         }
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            if compact_primary_button(ui, "Load", 48.0)
+                                .on_hover_text(
+                                    "Load this saved seed, version, dimension and camera position.",
+                                )
+                                .clicked()
+                            {
+                                load_seed = Some(index);
+                            }
+                            if compact_button(ui, "Rename").clicked() {
+                                start_rename = Some(index);
+                            }
+                            if compact_button(ui, "Remove").clicked() {
+                                remove_seed = Some(index);
+                            }
+                        });
                     }
                 });
             }
@@ -578,22 +751,16 @@ impl McseedrApp {
             let mut export_clicked = false;
             let mut import_clicked = false;
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut io_path)
-                        .desired_width(165.0)
-                        .hint_text("saved-seeds.json path"),
-                );
+                text_field(ui, &mut io_path, 165.0, "saved-seeds.json path");
             });
             ui.horizontal(|ui| {
-                if ui
-                    .small_button("Export JSON")
+                if compact_button(ui, "Export JSON")
                     .on_hover_text("Write the saved seeds list to the JSON file above.")
                     .clicked()
                 {
                     export_clicked = true;
                 }
-                if ui
-                    .small_button("Import JSON")
+                if compact_button(ui, "Import JSON")
                     .on_hover_text("Merge saved seeds from the JSON file above into this list.")
                     .clicked()
                 {
@@ -629,24 +796,16 @@ impl McseedrApp {
             section_label(ui, "Batch export");
             let mut batch_out = self.saved_export_out.clone();
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut batch_out)
-                        .desired_width(165.0)
-                        .hint_text("PNG + structure output folder"),
-                )
-                .on_hover_text("Folder for the batch PNGs, per-seed structure JSON files and batch-manifest.json. Empty uses the default export folder.");
+                text_field(ui, &mut batch_out, 165.0, "PNG + structure output folder")
+                    .on_hover_text("Folder for the batch PNGs, per-seed structure JSON files and batch-manifest.json. Empty uses the default export folder.");
             });
             self.saved_export_out = batch_out;
-            let batch_clicked = ui
-                .add_enabled(
-                    !self.saved_export_running,
-                    egui::Button::new(if self.saved_export_running {
-                        "Exporting..."
-                    } else {
-                        "Export all PNGs"
-                    })
-                    .small(),
-                )
+            let batch_label = if self.saved_export_running {
+                "Exporting..."
+            } else {
+                "Export all PNGs"
+            };
+            let batch_clicked = secondary_button_enabled(ui, batch_label, !self.saved_export_running)
                 .on_hover_text("Export a PNG and a structure list for every Java saved seed using its stored seed, version, dimension and position. Bedrock entries are skipped.")
                 .clicked();
             if batch_clicked {
@@ -702,15 +861,18 @@ impl McseedrApp {
                 ui.add_space(3.0);
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(seed).strong().size(12.5));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
-                                remove_recent = Some(index);
-                            }
-                            if ui.small_button("Load").clicked() {
-                                load_recent = Some(seed.clone());
-                            }
-                        });
+                        let label_width = (ui.available_width() - 112.0).max(60.0);
+                        ui.add_sized(
+                            [label_width, 20.0],
+                            egui::Label::new(egui::RichText::new(seed).strong().size(12.5))
+                                .truncate(),
+                        );
+                        if compact_button(ui, "Remove").clicked() {
+                            remove_recent = Some(index);
+                        }
+                        if compact_button(ui, "Load").clicked() {
+                            load_recent = Some(seed.clone());
+                        }
                     });
                 });
             }
@@ -867,9 +1029,14 @@ impl McseedrApp {
                 stats.bytes as f64 / mib,
                 DEFAULT_CHUNK_CACHE_BYTES as f64 / mib
             ));
+            ui.label(
+                egui::RichText::new("Includes chunk data and cached near chunk meshes.")
+                    .color(c_muted())
+                    .size(11.5),
+            );
             ui.horizontal(|ui| {
                 if secondary_button(ui, "Clear chunk cache")
-                    .on_hover_text("Delete cached chunks and structure results. Saved seeds, waypoints and jars are not touched.")
+                    .on_hover_text("Delete cached chunks, meshes and structure results. Saved seeds, waypoints and jars are not touched.")
                     .clicked()
                 {
                     let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
@@ -885,6 +1052,7 @@ impl McseedrApp {
                     .clicked()
                 {
                     let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
+                    let _ = cache.prune_stale();
                     let trimmed = cache.trim();
                     self.copy_message = format!(
                         "Chunk cache trimmed to {} files · {:.1} MiB",
@@ -1002,8 +1170,7 @@ impl McseedrApp {
                 .size(12.0),
         );
         if entry.is_some_and(|entry| entry.backend == "cubiomes") {
-            let changed = ui
-                .checkbox(&mut self.map_relief, "Approximate relief shading")
+            let changed = check_box(ui, &mut self.map_relief, "Approximate relief shading")
                 .on_hover_text(
                     "Shades Cubiomes biome colours by an approximate surface-height estimate. This is not block terrain and it omits caves, features and structures.",
                 )
@@ -1012,8 +1179,7 @@ impl McseedrApp {
                 self.refresh_map_key(ctx);
             }
         }
-        let slime_changed = ui
-            .checkbox(&mut self.map_slime, "Slime chunk overlay")
+        let slime_changed = check_box(ui, &mut self.map_slime, "Slime chunk overlay")
             .on_hover_text(if self.edition == Edition::Bedrock {
                 "Marks the fixed seed-independent Bedrock slime chunks in green. Bedrock does not mix the world seed into slime chunk placement."
             } else {
@@ -1144,34 +1310,47 @@ impl McseedrApp {
             &mut self.struct_radius
         };
         ui.add_space(4.0);
-        ui.add(egui::Slider::new(radius_ref, 256.0..=8192.0).text("radius (blocks)"));
+        with_focus_ring(
+            ui.add(egui::Slider::new(radius_ref, 256.0..=8192.0).text("radius (blocks)")),
+            RADIUS_SMALL,
+        );
         let min_ref = if find_mode {
             &mut self.find_min_distance
         } else {
             &mut self.struct_min_distance
         };
-        ui.add(egui::Slider::new(min_ref, 0.0..=8192.0).text("minimum distance (blocks)"));
+        with_focus_ring(
+            ui.add(egui::Slider::new(min_ref, 0.0..=8192.0).text("minimum distance (blocks)")),
+            RADIUS_SMALL,
+        );
         let limit_ref = if find_mode {
             &mut self.find_limit
         } else {
             &mut self.struct_limit
         };
-        ui.add(egui::Slider::new(limit_ref, 1..=200).text("max results"));
+        with_focus_ring(
+            ui.add(egui::Slider::new(limit_ref, 1..=200).text("max results")),
+            RADIUS_SMALL,
+        );
         let sort_ref = if find_mode {
             &mut self.find_sort
         } else {
             &mut self.struct_sort
         };
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Sort").color(c_muted()));
-            for mode in [
-                SortMode::Nearest,
-                SortMode::Farthest,
-                SortMode::X,
-                SortMode::Z,
-            ] {
-                ui.selectable_value(sort_ref, mode, mode.label());
-            }
+            segmented(ui, |ui| {
+                for mode in [
+                    SortMode::Nearest,
+                    SortMode::Farthest,
+                    SortMode::X,
+                    SortMode::Z,
+                ] {
+                    if choice_button(ui, *sort_ref == mode, mode.label(), 0.0).clicked() {
+                        *sort_ref = mode;
+                    }
+                }
+            });
         });
         if find_mode {
             ui.label(
@@ -1278,8 +1457,7 @@ impl McseedrApp {
         if !export_rows.is_empty() {
             ui.horizontal(|ui| {
                 for format in ["CSV", "JSON"] {
-                    if ui
-                        .small_button(format!("Export {format}"))
+                    if compact_button(ui, &format!("Export {format}"))
                         .on_hover_text(
                             "Save the visible structure list to the structures export folder.",
                         )
@@ -1325,15 +1503,7 @@ impl McseedrApp {
                             .size(12.0),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("Jump").strong().color(c_accent_text()),
-                                )
-                                .fill(c_accent())
-                                .small()
-                                .min_size(egui::vec2(50.0, 22.0)),
-                            )
+                        if compact_primary_button(ui, "Jump", 50.0)
                             .on_hover_text(
                                 "Move the camera to this position and switch to its dimension.",
                             )
@@ -1341,13 +1511,7 @@ impl McseedrApp {
                         {
                             jump = Some(row.clone());
                         }
-                        if ui
-                            .add(
-                                egui::Button::new("Waypoint")
-                                    .fill(c_tab())
-                                    .small()
-                                    .min_size(egui::vec2(68.0, 22.0)),
-                            )
+                        if compact_button(ui, "Waypoint")
                             .on_hover_text("Save this structure as a labelled waypoint.")
                             .clicked()
                         {
@@ -1446,23 +1610,15 @@ impl McseedrApp {
         let current_seed = self.seed_text.trim().to_string();
         ui.label(egui::RichText::new("Seed A").color(c_muted()));
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.compare_seed_a)
-                    .desired_width(170.0)
-                    .hint_text("First seed"),
-            );
-            if ui.small_button("Use current").clicked() {
+            text_field(ui, &mut self.compare_seed_a, 140.0, "First seed");
+            if compact_button(ui, "Use current").clicked() {
                 self.compare_seed_a = current_seed.clone();
             }
         });
         ui.label(egui::RichText::new("Seed B").color(c_muted()));
         ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.compare_seed_b)
-                    .desired_width(170.0)
-                    .hint_text("Second seed"),
-            );
-            if ui.small_button("Use current").clicked() {
+            text_field(ui, &mut self.compare_seed_b, 140.0, "Second seed");
+            if compact_button(ui, "Use current").clicked() {
                 self.compare_seed_b = current_seed.clone();
             }
         });
@@ -1478,8 +1634,16 @@ impl McseedrApp {
                 }
             });
         ui.add_space(4.0);
-        ui.add(egui::Slider::new(&mut self.compare_radius, 256.0..=8192.0).text("radius (blocks)"));
-        ui.add(egui::Slider::new(&mut self.compare_limit, 1..=50).text("max results per seed"));
+        with_focus_ring(
+            ui.add(
+                egui::Slider::new(&mut self.compare_radius, 256.0..=8192.0).text("radius (blocks)"),
+            ),
+            RADIUS_SMALL,
+        );
+        with_focus_ring(
+            ui.add(egui::Slider::new(&mut self.compare_limit, 1..=50).text("max results per seed")),
+            RADIUS_SMALL,
+        );
         let can_compare = !self.compare_loading
             && !self.compare_seed_a.trim().is_empty()
             && !self.compare_seed_b.trim().is_empty();
@@ -1492,30 +1656,26 @@ impl McseedrApp {
             self.execute_compare();
         }
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(
-                    !self.compare_loading && (self.compare_a.is_some() || self.compare_b.is_some()),
-                    egui::Button::new("Swap sides")
-                        .fill(c_tab())
-                        .min_size(egui::vec2(0.0, 28.0)),
-                )
-                .clicked()
+            if secondary_button_enabled(
+                ui,
+                "Swap sides",
+                !self.compare_loading && (self.compare_a.is_some() || self.compare_b.is_some()),
+            )
+            .clicked()
             {
                 std::mem::swap(&mut self.compare_seed_a, &mut self.compare_seed_b);
                 std::mem::swap(&mut self.compare_a, &mut self.compare_b);
             }
-            if ui
-                .add_enabled(
-                    !self.compare_loading
-                        && (self.compare_a.is_some()
-                            || self.compare_b.is_some()
-                            || !self.compare_seed_a.is_empty()
-                            || !self.compare_seed_b.is_empty()),
-                    egui::Button::new("Clear")
-                        .fill(c_tab())
-                        .min_size(egui::vec2(0.0, 28.0)),
-                )
-                .clicked()
+            if secondary_button_enabled(
+                ui,
+                "Clear",
+                !self.compare_loading
+                    && (self.compare_a.is_some()
+                        || self.compare_b.is_some()
+                        || !self.compare_seed_a.is_empty()
+                        || !self.compare_seed_b.is_empty()),
+            )
+            .clicked()
             {
                 self.compare_a = None;
                 self.compare_b = None;
@@ -1614,7 +1774,7 @@ impl McseedrApp {
                                     ))
                                     .size(11.0),
                                 );
-                                if ui.small_button("Go").clicked() {
+                                if compact_button(ui, "Go").clicked() {
                                     jump = Some((row.dimension, row.x, row.z));
                                 }
                             });

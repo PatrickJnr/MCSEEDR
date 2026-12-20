@@ -14,7 +14,8 @@ const CHUNK_RISE_SECONDS: f32 = 0.6;
 const CHUNK_LEAVE_SECONDS: f32 = 0.22;
 const INITIAL_CHUNK_SLOTS: usize = 512;
 const MSAA_SAMPLES: u32 = 4;
-const MAX_UPLOADS_PER_FRAME: usize = 4;
+const MAX_UPLOADS_PER_FRAME: usize = 256;
+const UPLOAD_FRAME_BUDGET: Duration = Duration::from_millis(8);
 const RESORT_MOVE_DISTANCE: f64 = 0.25;
 const RESORT_ROTATE_COS: f64 = 0.9986;
 const RESORT_INTERVAL: Duration = Duration::from_millis(120);
@@ -111,6 +112,20 @@ struct VoxelOut {
     @location(8) near: f32,
 };
 
+fn rotate_x_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
+    let d = p - pivot;
+    let s = sin(a);
+    let c = cos(a);
+    return pivot + vec3<f32>(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
+}
+
+fn rotate_z_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
+    let d = p - pivot;
+    let s = sin(a);
+    let c = cos(a);
+    return pivot + vec3<f32>(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
+}
+
 @vertex
 fn vs_voxel(
     @location(0) position: vec3<f32>,
@@ -119,6 +134,8 @@ fn vs_voxel(
     @location(3) anim: f32,
     @location(4) light: f32,
     @location(5) glow: f32,
+    @location(6) anim_pivot: vec3<f32>,
+    @location(7) anim_parent: vec3<f32>,
 ) -> VoxelOut {
     var world = chunk.offset.xyz + position;
     let settle = clamp(chunk.anim.x, 0.0, 1.0);
@@ -134,6 +151,29 @@ fn vs_voxel(
     let animate = globals.params.w > 0.5;
     if (animate) {
         let t = globals.params.z;
+        let age = t * 20.0;
+        let pivot = anim_pivot + chunk.offset.xyz;
+        let parent = anim_parent + chunk.offset.xyz;
+        if (anim > 26.9 && anim < 35.5) {
+            let idx = anim - 27.0;
+            let a = -(0.2 * sin(age * 0.3 + idx) + 0.4);
+            world = rotate_x_pivot(world, pivot, a);
+        } else if (anim > 25.5 && anim < 26.35) {
+            let f = age * 7.448451 * 0.017453292;
+            let a = select(-1.0, 1.0, anim >= 26.2) * cos(f) * 16.0 * 0.017453292;
+            let is_tip = abs(anim - 26.1) < 0.05 || abs(anim - 26.3) < 0.05;
+            if (is_tip) {
+                world = rotate_z_pivot(world, parent, a);
+            }
+            world = rotate_z_pivot(world, pivot, a);
+        } else if (anim > 26.35 && anim < 26.6) {
+            let f = age * 7.448451 * 0.017453292;
+            let a = (5.0 + cos(f * 2.0) * 5.0) * 0.017453292;
+            if (anim > 26.45) {
+                world = rotate_x_pivot(world, parent, a);
+            }
+            world = rotate_x_pivot(world, pivot, a);
+        }
         let top = fract(position.y);
         if (anim > 0.5 && anim < 1.5) {
             world.x += sin(t * 1.7 + world.x * 0.45 + world.z * 0.3) * 0.075 * top;
@@ -593,13 +633,15 @@ fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Unorm8x4,
     2 => Float32x2,
     3 => Float32,
     4 => Float32,
-    5 => Float32
+    5 => Float32,
+    6 => Float32x3,
+    7 => Float32x3
 ];
 
 #[derive(Clone, Debug)]
@@ -684,6 +726,8 @@ pub struct FrameStats {
     pub animating_chunks: usize,
     pub leaving_chunks: usize,
     pub min_settle: f32,
+    pub upload_ms: f32,
+    pub uploaded_total: usize,
 }
 
 struct GpuChunk {
@@ -755,6 +799,8 @@ pub struct VoxelRenderer {
     sort_camera: Option<Camera>,
     last_resort: Instant,
     resort_count: u64,
+    last_upload_ms: f32,
+    uploaded_total: usize,
 }
 
 fn upload_index_buffer(
@@ -1395,6 +1441,8 @@ impl VoxelRenderer {
             sort_camera: None,
             last_resort: Instant::now(),
             resort_count: 0,
+            last_upload_ms: 0.0,
+            uploaded_total: 0,
         }
     }
 
@@ -1543,7 +1591,11 @@ impl VoxelRenderer {
             self.upload_queue.push_back(chunk.clone());
         }
         let mut uploaded = 0;
+        let upload_started = Instant::now();
         while uploaded < MAX_UPLOADS_PER_FRAME {
+            if uploaded >= 4 && upload_started.elapsed() >= UPLOAD_FRAME_BUDGET {
+                break;
+            }
             let Some(chunk) = self.upload_queue.pop_front() else {
                 break;
             };
@@ -1626,6 +1678,9 @@ impl VoxelRenderer {
             );
             uploaded += 1;
         }
+        let upload_ms = upload_started.elapsed().as_secs_f32() * 1000.0;
+        self.last_upload_ms = upload_ms;
+        self.uploaded_total = self.uploaded_total.saturating_add(uploaded);
         uploaded
     }
 
@@ -2272,6 +2327,8 @@ impl VoxelRenderer {
             animating_chunks,
             leaving_chunks: leaving_drawn,
             min_settle,
+            upload_ms: self.last_upload_ms,
+            uploaded_total: self.uploaded_total,
         }
     }
 

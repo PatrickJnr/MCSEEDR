@@ -324,8 +324,33 @@ fn ui_settings_round_trip_and_sanitize() {
     wild.fov = 900.0;
     wild.time_of_day = f32::NAN;
     wild.sanitize();
-    assert_eq!(wild.view_distance, 7);
+    assert_eq!(wild.view_distance, 8);
     assert_eq!(wild.fov, 100.0);
     assert_eq!(wild.time_of_day, 0.25);
     let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn ui_settings_defaults_max_graphics() {
+    let defaults = UiSettings::default();
+    assert_eq!(defaults.view_distance, 8);
+    assert!(defaults.lod_enabled);
+    assert!(defaults.fog_enabled);
+    assert!(defaults.animations);
+    assert!(defaults.chunk_animation);
+    assert!(defaults.lighting_full);
+    assert!(defaults.weather);
+    assert!(defaults.continuous);
+    assert!(defaults.show_fps);
+    assert_eq!(defaults.time_of_day, 0.25);
+    assert!(!defaults.time_cycle);
+    assert!(!defaults.show_player_marker);
+    assert_eq!(defaults.fov, 62.0);
+    assert!(!defaults.iso_enabled);
+    let mut high = UiSettings {
+        view_distance: 2,
+        ..UiSettings::default()
+    };
+    high.sanitize();
+    assert_eq!(high.view_distance, 2);
 }

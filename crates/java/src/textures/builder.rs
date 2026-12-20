@@ -916,13 +916,38 @@ impl Builder {
         let size = ENTITY_ATLAS_SIZE as usize;
         let mut mask = 0u128;
         let mut tall_mask = 0u128;
+        let overlays: [(usize, &str); 10] = [
+            (7, "villager/type/plains.png"),
+            (12, "enderman/enderman_eyes.png"),
+            (13, "spider/spider_eyes.png"),
+            (49, "zombie/drowned_outer_layer.png"),
+            (51, "skeleton/stray_overlay.png"),
+            (54, "wither/wither_armor.png"),
+            (62, "warden/warden_bioluminescent_layer.png"),
+            (66, "equipment/llama_body/trader_llama.png"),
+            (74, "zombie_villager/type/plains.png"),
+            (89, "skeleton/bogged_overlay.png"),
+        ];
         for (slot, paths) in ENTITY_PATHS.iter().enumerate() {
             let Some(bytes) = paths.iter().find_map(|path| self.read_entity_png(path)) else {
                 continue;
             };
-            let Some((pixels, _, height)) = decode_png_fit(&bytes, size) else {
+            let Some((mut pixels, _, height)) = decode_png_fit(&bytes, size) else {
                 continue;
             };
+            for (overlay_slot, overlay_path) in overlays {
+                if overlay_slot != slot {
+                    continue;
+                }
+                if let Some(overlay_bytes) = self.read_entity_png(overlay_path)
+                    && let Some((overlay, _, _)) = decode_png_fit(&overlay_bytes, size)
+                {
+                    pixels = composite_overlay(&pixels, &overlay);
+                }
+            }
+            if slot == 57 {
+                pixels = tropical_composite(&pixels, None, [235, 130, 45], [245, 245, 245]);
+            }
             let origin_x = (slot % 32) * size;
             let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
             for y in 0..size {

@@ -66,6 +66,9 @@ pub struct GpuStats {
     pub min_settle: f32,
     pub rendered_frames: u64,
     pub last_render_us: f32,
+    pub upload_ms_last: f32,
+    pub upload_ms_total: f32,
+    pub uploaded_total: usize,
 }
 
 pub struct ViewportCallback {
@@ -190,6 +193,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             stats.min_settle = frame.min_settle;
             stats.rendered_frames += 1;
             stats.last_render_us = started.elapsed().as_secs_f32() * 1_000_000.0;
+            stats.upload_ms_last = frame.upload_ms;
+            if frame.uploaded_this_frame > 0 {
+                stats.upload_ms_total += frame.upload_ms;
+            }
+            stats.uploaded_total = frame.uploaded_total;
         }
         Vec::new()
     }

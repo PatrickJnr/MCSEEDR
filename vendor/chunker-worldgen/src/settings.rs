@@ -127,7 +127,12 @@ fn value_has_beardifier(value: &Value) -> bool {
     match value {
         Value::String(s) => s == "minecraft:beardifier" || s == "beardifier",
         Value::Array(items) => items.iter().any(value_has_beardifier),
-        Value::Object(map) => map.values().any(value_has_beardifier),
+        Value::Object(map) => {
+            matches!(
+                map.get("type").and_then(Value::as_str),
+                Some("minecraft:beardifier" | "beardifier")
+            ) || map.values().any(value_has_beardifier)
+        }
         _ => false,
     }
 }
@@ -193,7 +198,17 @@ impl WorldgenRegistries {
         };
         let final_density_raw = field(r, "final_density")?;
         let final_density = df("final_density")?;
-        let final_density = if value_has_beardifier(final_density_raw) {
+        let mut has_beardifier = value_has_beardifier(final_density_raw);
+        if !has_beardifier
+            && let Some(id) = final_density_raw.as_str()
+            && let Some(id) = Identifier::parse(id)
+            && let Ok(json) = self
+                .packs
+                .require_json("worldgen/density_function", &id)
+        {
+            has_beardifier = value_has_beardifier(&json);
+        }
+        let final_density = if has_beardifier {
             final_density
         } else {
             Arc::new(crate::density::DensityFunction::Binary(

@@ -322,7 +322,7 @@ impl Default for UiSettings {
     fn default() -> Self {
         Self {
             theme: Theme::Navy,
-            view_distance: 4,
+            view_distance: 8,
             lod_enabled: true,
             fog_enabled: true,
             animations: true,
@@ -330,7 +330,7 @@ impl Default for UiSettings {
             lighting_full: true,
             time_of_day: 0.25,
             time_cycle: false,
-            weather: false,
+            weather: true,
             continuous: true,
             show_fps: true,
             show_player_marker: false,
@@ -361,7 +361,7 @@ impl UiSettings {
     }
 
     pub fn sanitize(&mut self) {
-        self.view_distance = self.view_distance.clamp(2, 7);
+        self.view_distance = self.view_distance.clamp(2, 8);
         if !self.time_of_day.is_finite() {
             self.time_of_day = 0.25;
         }

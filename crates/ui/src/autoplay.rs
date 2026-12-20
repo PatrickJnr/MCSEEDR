@@ -87,7 +87,7 @@ impl McseedrApp {
                 },
                 SimpleEntity {
                     kind: "ghast".to_string(),
-                    x: 10.5,
+                    x: 1.5,
                     y: 120.0,
                     z: 8.5,
                     yaw: 0.0,
@@ -434,13 +434,13 @@ impl McseedrApp {
                     self.dimension = Dimension::Overworld;
                     self.view_mode = ViewMode::Surface;
                     self.applied_cut = None;
-                    self.animations = true;
+                    self.animations = false;
                     self.orbit_target = [8.5, 120.8, 8.5];
                     self.orbit_goal_target = [8.5, 120.8, 8.5];
                     self.orbit_yaw = 145.0;
                     self.orbit_goal_yaw = 145.0;
-                    self.orbit_pitch = 12.0;
-                    self.orbit_goal_pitch = 12.0;
+                    self.orbit_pitch = 8.0;
+                    self.orbit_goal_pitch = 8.0;
                     self.orbit_distance = 8.0;
                     self.orbit_goal_distance = 8.0;
                     self.autoplay_entities = true;
@@ -526,7 +526,7 @@ impl McseedrApp {
                     self.dimension = Dimension::Overworld;
                     self.view_mode = ViewMode::Surface;
                     self.applied_cut = None;
-                    self.animations = true;
+                    self.animations = false;
                     self.orbit_target = [8.5, 120.8, 8.5];
                     self.orbit_goal_target = [8.5, 120.8, 8.5];
                     self.orbit_yaw = 145.0;
@@ -780,14 +780,14 @@ impl McseedrApp {
                     self.apply_world_change(ctx, true);
                     self.time_of_day = 0.4;
                     self.weather = false;
-                    self.orbit_target = [35.0, 66.0, 159.0];
-                    self.orbit_goal_target = [35.0, 66.0, 159.0];
-                    self.orbit_yaw = 35.0;
-                    self.orbit_goal_yaw = 35.0;
-                    self.orbit_pitch = 20.0;
-                    self.orbit_goal_pitch = 20.0;
-                    self.orbit_distance = 26.0;
-                    self.orbit_goal_distance = 26.0;
+                    self.orbit_target = [45.0, 64.5, 163.5];
+                    self.orbit_goal_target = [45.0, 64.5, 163.5];
+                    self.orbit_yaw = 25.0;
+                    self.orbit_goal_yaw = 25.0;
+                    self.orbit_pitch = 24.0;
+                    self.orbit_goal_pitch = 24.0;
+                    self.orbit_distance = 11.0;
+                    self.orbit_goal_distance = 11.0;
                     self.pending_auto_y = false;
                     self.reset_visual_stage();
                 }
@@ -984,6 +984,92 @@ impl McseedrApp {
                         autoplay.chunk_on_ms = 0.0;
                         autoplay.chunk_off_ms = 0.0;
                     }
+                }
+                48 | 49 => {
+                    self.panel_open = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.time_of_day = 0.25;
+                    let (target, distance, pitch) = if stage == 48 {
+                        ([8.5, 120.8, 8.5], 4.5, 12.0)
+                    } else {
+                        ([1.5, 120.2, 8.5], 13.0, -16.0)
+                    };
+                    self.orbit_target = target;
+                    self.orbit_goal_target = target;
+                    self.orbit_yaw = 145.0;
+                    self.orbit_goal_yaw = 145.0;
+                    self.orbit_pitch = pitch;
+                    self.orbit_goal_pitch = pitch;
+                    self.orbit_distance = distance;
+                    self.orbit_goal_distance = distance;
+                    self.pending_auto_y = false;
+                    self.autoplay_entities = true;
+                    self.autoplay_entity_chunk = self.build_autoplay_entity_chunk();
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.motion_step = 0;
+                        autoplay.motion_timer = 0.0;
+                        autoplay.motion_frames = 0;
+                        autoplay.motion_ok = 0;
+                    }
+                }
+                50 => {
+                    if std::env::var_os("MCSEEDR_UI_PANEL").is_none() {
+                        self.panel_open = false;
+                    }
+                    self.clear_autoplay_world();
+                    self.view_distance = 8;
+                    self.camera_mode = CameraMode::Fly;
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.time_of_day = 0.25;
+                    self.weather = true;
+                    self.fly_no_clip = true;
+                    self.fly_pos = [-1272.5, 150.0, -1784.5];
+                    self.fly_yaw = 35.0;
+                    self.fly_pitch = -12.0;
+                    self.pending_auto_y = false;
+                    self.reset_visual_stage();
+                    if std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() && !self.world_active {
+                        self.start_load(ctx, false);
+                        self.camera_mode = CameraMode::Fly;
+                        self.fly_no_clip = true;
+                        self.fly_pos = [-1272.5, 150.0, -1784.5];
+                        self.fly_yaw = 35.0;
+                        self.fly_pitch = -12.0;
+                        self.pending_auto_y = false;
+                    }
+                }
+                51 => {
+                    self.panel_open = false;
+                    self.clear_autoplay_world();
+                    self.view_distance = 8;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.dimension = Dimension::Overworld;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.time_of_day = 0.25;
+                    self.weather = true;
+                    self.orbit_target = [45.0, 64.5, 163.5];
+                    self.orbit_goal_target = [45.0, 64.5, 163.5];
+                    self.orbit_yaw = 25.0;
+                    self.orbit_goal_yaw = 25.0;
+                    self.orbit_pitch = 18.0;
+                    self.orbit_goal_pitch = 18.0;
+                    self.orbit_distance = 115.0;
+                    self.orbit_goal_distance = 115.0;
+                    self.pending_auto_y = false;
+                    self.reset_visual_stage();
                 }
                 30 => {
                     self.dimension = Dimension::End;
@@ -1611,7 +1697,7 @@ impl McseedrApp {
                         self.dimension = Dimension::Overworld;
                         self.view_mode = ViewMode::Surface;
                         self.applied_cut = None;
-                        self.animations = true;
+                        self.animations = false;
                         self.orbit_target = [8.5, 120.8, 8.5];
                         self.orbit_goal_target = [8.5, 120.8, 8.5];
                         self.orbit_yaw = 145.0;
@@ -2071,13 +2157,34 @@ impl McseedrApp {
                 autoplay.goto_timer = timer;
             }
         }
-        if (20..=45).contains(&stage) {
+        if (20..=45).contains(&stage) || matches!(stage, 50 | 51) {
             let name = AUTOPLAY_STAGES[stage].0;
+            if stage == 50 {
+                self.view_distance = 8;
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [-1272.5, 150.0, -1784.5];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -12.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 51 {
+                self.view_distance = 8;
+                self.orbit_target = [45.0, 64.5, 163.5];
+                self.orbit_goal_target = [45.0, 64.5, 163.5];
+                self.orbit_yaw = 25.0;
+                self.orbit_goal_yaw = 25.0;
+                self.orbit_pitch = 18.0;
+                self.orbit_goal_pitch = 18.0;
+                self.orbit_distance = 115.0;
+                self.orbit_goal_distance = 115.0;
+                self.pending_auto_y = false;
+            }
             if stage == 31 {
-                let target = [35.0, 66.0, 159.0];
-                let yaw = 35.0;
-                let pitch = 20.0;
-                let distance = 20.0;
+                let target = [45.0, 64.5, 163.5];
+                let yaw = 25.0;
+                let pitch = 24.0;
+                let distance = 11.0;
                 self.orbit_target = target;
                 self.orbit_goal_target = target;
                 self.orbit_yaw = yaw;
@@ -2100,12 +2207,19 @@ impl McseedrApp {
                 .map(|autoplay| autoplay.visual_timer)
                 .unwrap_or(0.0);
             timer += dt;
+            if stage == 50 && std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() {
+                timer = 0.0;
+            }
             let settled = self.stream_status.near_loaded > 0
                 && self.stream_status.near_loaded >= self.stream_status.near_total
                 && self.stream_status.lod_loaded >= self.stream_status.lod_total;
             let ready = settled
                 || timer
-                    >= if matches!(stage, 37..=45) {
+                    >= if stage == 50 {
+                        45.0
+                    } else if stage == 51 {
+                        22.0
+                    } else if matches!(stage, 37..=45) {
                         18.0
                     } else if matches!(stage, 27 | 28 | 36) {
                         14.0
@@ -2129,12 +2243,19 @@ impl McseedrApp {
             if step == 1 && timer >= 0.4 && self.screenshot_rx.is_none() && !self.screenshot_busy {
                 let message = self.screenshot_message.clone().unwrap_or_default();
                 let pass = message.starts_with("Screenshot saved:");
+                if matches!(stage, 50 | 51)
+                    && pass
+                    && let Some(autoplay) = &mut self.autoplay
+                {
+                    autoplay.frames.clear();
+                }
                 eprintln!(
-                    "AUTOPLAY VIEW name={} dim={:?} time={:.2} weather={} near={}/{} lod={}/{} target={:?} yaw={:.0} pitch={:.0} screenshot={:?} check={}",
+                    "AUTOPLAY VIEW name={} dim={:?} time={:.2} weather={} view_distance={} near={}/{} lod={}/{} target={:?} yaw={:.0} pitch={:.0} screenshot={:?} check={}",
                     name,
                     self.dimension,
                     self.time_of_day,
                     self.weather,
+                    self.view_distance,
                     self.stream_status.near_loaded,
                     self.stream_status.near_total,
                     self.stream_status.lod_loaded,
@@ -2575,6 +2696,90 @@ impl McseedrApp {
                 autoplay.chunk_off_ms = off_ms;
             }
         }
+        if stage == 48 || stage == 49 {
+            let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
+            let (mut step, mut timer, mut frames, mut ok) = self
+                .autoplay
+                .as_ref()
+                .map(|autoplay| {
+                    (
+                        autoplay.motion_step,
+                        autoplay.motion_timer,
+                        autoplay.motion_frames,
+                        autoplay.motion_ok,
+                    )
+                })
+                .unwrap_or((9, 0.0, 0, 0));
+            timer += dt;
+            let label = if stage == 48 { "phantom" } else { "ghast" };
+            match step {
+                0 => {
+                    if self.autoplay_entity_chunk.is_none() && self.textures_ready() {
+                        self.autoplay_entity_chunk = self.build_autoplay_entity_chunk();
+                    }
+                    if timer >= 3.0 && self.textures_ready() && self.autoplay_entity_chunk.is_some()
+                    {
+                        self.request_view_screenshot(ctx);
+                        eprintln!(
+                            "AUTOPLAY MOTION entity={} frame={} requested=true time={:.3}",
+                            label, frames, self.time_of_day
+                        );
+                        step = 1;
+                        timer = 0.0;
+                    }
+                }
+                1 => {
+                    if self.screenshot_rx.is_none() && !self.screenshot_busy && timer >= 0.05 {
+                        let message = self.screenshot_message.clone().unwrap_or_default();
+                        let saved = message.starts_with("Screenshot saved:");
+                        if saved {
+                            ok |= 1 << frames.min(3);
+                        }
+                        eprintln!(
+                            "AUTOPLAY MOTION entity={} frame={} saved={} message={:?}",
+                            label, frames, saved, message
+                        );
+                        frames += 1;
+                        if frames >= 4 {
+                            let pass = ok == 15;
+                            eprintln!(
+                                "AUTOPLAY MOTION entity={} frames={} result=sequence check={}",
+                                label,
+                                frames,
+                                if pass { "PASS" } else { "FAIL" }
+                            );
+                            step = 3;
+                        } else {
+                            step = 2;
+                        }
+                        timer = 0.0;
+                    } else if timer >= 4.0 {
+                        eprintln!(
+                            "AUTOPLAY MOTION entity={} frame={} error=screenshot_timeout check=FAIL",
+                            label, frames
+                        );
+                        step = 3;
+                        timer = 0.0;
+                    }
+                }
+                2 if timer >= 0.25 => {
+                    self.request_view_screenshot(ctx);
+                    eprintln!(
+                        "AUTOPLAY MOTION entity={} frame={} requested=true",
+                        label, frames
+                    );
+                    step = 1;
+                    timer = 0.0;
+                }
+                _ => {}
+            }
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.motion_step = step;
+                autoplay.motion_timer = timer;
+                autoplay.motion_frames = frames;
+                autoplay.motion_ok = ok;
+            }
+        }
         let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1) as f64;
         match stage {
             8 => {
@@ -2685,6 +2890,8 @@ pub(super) fn compare_gpu_reference(
         cull_back: true,
         sort_translucent: false,
         underwater: false,
+        exposure: 1.0,
+        lift: 0.0,
     };
     let mut options_a = options.clone();
     options_a.background = [0, 0, 255];

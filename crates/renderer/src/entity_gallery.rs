@@ -1,7 +1,10 @@
 use crate::camera::Camera;
 use crate::entity_model;
 use crate::raster::{RenderOptions, RenderResult, render_gpu_meshes};
-use crate::voxel::{GpuChunkMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk};
+use crate::voxel::{
+    GalleryEntityLayer, GpuChunkMesh, GpuMeshOptions, LightingMode, gallery_entity_mesh,
+    mesh_gpu_chunk,
+};
 use mcseedr_core::{
     AtlasImage, AtlasMapping, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE, ENTITY_KINDS, SimpleEntity,
     VoxelBlock, VoxelSource, entity_slot,
@@ -17,6 +20,8 @@ pub struct EntityVariantTexture {
     pub label: String,
     pub pixels: Vec<u8>,
     pub tall: bool,
+    pub model: Option<String>,
+    pub overlays: Vec<(u32, Vec<u8>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -163,7 +168,14 @@ fn expected_aspect(camera: &Camera, mesh: &GpuChunkMesh, cell: usize) -> f32 {
     ((max_x - min_x) / (max_y - min_y)).max(0.01) as f32
 }
 
-fn entity_mesh(mapping: AtlasMapping, kind: &str, x: f32, z: f32, variant: u8) -> GpuChunkMesh {
+fn entity_mesh(
+    mapping: AtlasMapping,
+    kind: &str,
+    x: f32,
+    z: f32,
+    variant: u8,
+    version: Option<&'static str>,
+) -> GpuChunkMesh {
     let source = EntitySource {
         entities: vec![SimpleEntity {
             kind: kind.to_string(),
@@ -194,7 +206,7 @@ fn entity_mesh(mapping: AtlasMapping, kind: &str, x: f32, z: f32, variant: u8) -
             mapping: Some(mapping),
             lighting: LightingMode::Simple,
             entity_variant: variant,
-            model_version: None,
+            model_version: version,
         },
     )
 }
@@ -207,15 +219,20 @@ fn reverse_translucent(mesh: &GpuChunkMesh) -> GpuChunkMesh {
     reversed
 }
 
-fn entity_camera(bounds_min: [f32; 3], bounds_max: [f32; 3]) -> Camera {
+fn entity_camera(bounds_min: [f32; 3], bounds_max: [f32; 3], kind: &str) -> Camera {
     let center_y = (bounds_min[1] + bounds_max[1]) * 0.5;
-    let extent = (bounds_max[0] - bounds_min[0])
-        .max(bounds_max[1] - bounds_min[1])
-        .max(bounds_max[2] - bounds_min[2])
-        .max(0.25);
-    let distance = extent as f64 * 1.9 + 0.8;
+    let dx = (bounds_max[0] - bounds_min[0]) as f64;
+    let dy = (bounds_max[1] - bounds_min[1]) as f64;
+    let dz = (bounds_max[2] - bounds_min[2]) as f64;
+    let radius = ((dx * dx + dy * dy + dz * dz).sqrt() * 0.5).max(0.1);
+    let distance = radius * 2.95;
     let yaw = 145.0_f64.to_radians();
-    let pitch = 20.0_f64.to_radians();
+    let pitch = if kind == "ender_dragon" {
+        42.0_f64
+    } else {
+        20.0_f64
+    }
+    .to_radians();
     let target = [8.5, center_y as f64, 8.5];
     let eye = [
         target[0] + yaw.sin() * pitch.cos() * distance,
@@ -244,6 +261,8 @@ fn render_cell(
         cull_back: false,
         sort_translucent: true,
         underwater: false,
+        exposure: 1.18,
+        lift: 0.06,
     };
     let image = render_gpu_meshes(
         std::slice::from_ref(mesh),
@@ -383,9 +402,9 @@ fn fill_cell(
 
 fn cell_background(row: usize, column: usize) -> [u8; 3] {
     if (row + column).is_multiple_of(2) {
-        [26, 30, 40]
+        [116, 122, 134]
     } else {
-        [34, 38, 50]
+        [132, 138, 150]
     }
 }
 
@@ -447,6 +466,19 @@ pub fn is_pose_kind(kind: &str) -> bool {
     ) || kind.starts_with("villager_")
 }
 
+fn gallery_variant_slot(kind: &str) -> Option<u32> {
+    entity_slot(kind).or_else(|| match kind {
+        "cave_spider" => entity_slot("spider"),
+        "illusioner" => entity_slot("evoker"),
+        "armor_stand" => entity_slot("player"),
+        "zombified_piglin" | "piglin_brute" => entity_slot("piglin"),
+        "zoglin" => entity_slot("hoglin"),
+        "zombie_nautilus" | "zombie_nautilus_coral" => entity_slot("nautilus"),
+        "giant" => entity_slot("zombie"),
+        _ => None,
+    })
+}
+
 pub fn render_entity_gallery(
     atlas: &AtlasImage,
     variants: &[EntityVariantTexture],
@@ -470,7 +502,8 @@ pub fn render_entity_gallery(
         let column = index % columns;
         let background = cell_background(row, column);
         let mut flags = Vec::new();
-        let parts = entity_model::model(slot, mapping.has_tall_entity(slot), None);
+        let version = None;
+        let mut parts = entity_model::model(slot, mapping.has_tall_entity(slot), version);
         let (bounds_min, bounds_max) = match &parts {
             Some(parts) if !parts.is_empty() => model_bounds(parts),
             _ => {
@@ -507,6 +540,14 @@ pub fn render_entity_gallery(
             flags.push("missing texture");
         }
         let (semi_alpha_pixels, transparent_pixels) = cell_alpha_stats(atlas, slot);
+        if semi_alpha_pixels > 1
+            && matches!(*kind, "allay" | "vex" | "sulfur_cube")
+            && let Some(parts) = parts.as_mut()
+        {
+            for part in parts {
+                part.translucent = true;
+            }
+        }
         let mut coverage = 0.0;
         let mut foreground_pixels = 0;
         let mut distinct_colors = 0;
@@ -521,8 +562,8 @@ pub fn render_entity_gallery(
         let mut cutout_background_pixels = 0;
         let mut pose_frames = 0;
         if parts.is_some() && mapping.has_entity(slot) {
-            let mesh = entity_mesh(mapping, kind, 8.5, 8.5, 0);
-            let camera = entity_camera(bounds_min, bounds_max);
+            let mesh = entity_mesh(mapping, kind, 8.5, 8.5, 0, version);
+            let camera = entity_camera(bounds_min, bounds_max, kind);
             expected = expected_aspect(&camera, &mesh, cell);
             let first = render_cell(&mesh, &camera, atlas, cell, background, 0.0, false);
             let second = render_cell(
@@ -694,7 +735,7 @@ pub fn render_entity_gallery(
         let column = index % columns;
         let background = cell_background(row, column);
         let mut flags = Vec::new();
-        let slot = entity_slot(&variant.kind);
+        let slot = gallery_variant_slot(&variant.kind);
         let mut foreground_pixels = 0;
         let mut distinct_colors = 0;
         let mut differs_from_base = false;
@@ -723,56 +764,103 @@ pub fn render_entity_gallery(
             }
             let mut variant_atlas = atlas.clone();
             if apply_variant(&mut variant_atlas, slot, &variant.pixels, variant.tall) {
-                let variant_mapping = variant_atlas.mapping();
                 let variant_code = if variant.label.starts_with("tropical_fish:b") {
                     1
                 } else {
                     0
                 };
-                let parts = entity_model::variant_model(slot, variant.tall, variant_code, None);
+                let model_kind = variant.model.as_deref().unwrap_or(variant.kind.as_str());
+                let parts = crate::extracted_models::parts(model_kind).or_else(|| {
+                    entity_model::variant_model(slot, variant.tall, variant_code, None)
+                });
                 if let Some(parts) = parts.filter(|parts| !parts.is_empty()) {
-                    let (bounds_min, bounds_max) = model_bounds(&parts);
-                    let mesh = entity_mesh(variant_mapping, &variant.kind, 8.5, 8.5, variant_code);
-                    let camera = entity_camera(bounds_min, bounds_max);
-                    let expected = expected_aspect(&camera, &mesh, cell);
-                    let rendered =
-                        render_cell(&mesh, &camera, &variant_atlas, cell, background, 0.0, false);
-                    foreground_pixels = rendered.foreground_pixels;
-                    distinct_colors = rendered.distinct_colors;
-                    let opaque_triangles = rendered.image.opaque_triangles;
-                    let translucent_triangles = rendered.image.translucent_triangles;
-                    if opaque_triangles + translucent_triangles == 0
-                        || foreground_pixels < cell * cell / 200
-                    {
-                        flags.push("empty render");
-                    } else if distinct_colors <= 2 {
-                        flags.push("flat render");
+                    let mut layer_parts: Vec<(String, Vec<entity_model::TexturedPart>, u32)> =
+                        vec![(model_kind.to_string(), parts.clone(), slot)];
+                    let mut overlays_ok = true;
+                    for (overlay_slot, overlay_pixels) in &variant.overlays {
+                        if overlay_slot != &118 {
+                            overlays_ok = false;
+                            break;
+                        }
+                        if !apply_variant(
+                            &mut variant_atlas,
+                            *overlay_slot,
+                            overlay_pixels,
+                            variant.tall,
+                        ) {
+                            overlays_ok = false;
+                            break;
+                        }
+                        if let Some(wool) = entity_model::overlay_model("sheep_wool", None) {
+                            layer_parts.push(("sheep".to_string(), wool, *overlay_slot));
+                        }
                     }
-                    if rendered.max_x > rendered.min_x
-                        && rendered.max_y > rendered.min_y
-                        && (rendered_aspect_value(&rendered) / expected)
-                            .max(expected / rendered_aspect_value(&rendered))
-                            > 2.0
-                    {
-                        flags.push("wrong aspect");
-                    }
-                    if let Some(base) = base_renders
-                        .get(slot as usize)
-                        .and_then(|value| value.as_ref())
-                    {
-                        let base_bg =
-                            cell_background(slot as usize / columns, slot as usize % columns);
-                        rendered_differs_from_base = base
-                            .as_chunks::<3>()
-                            .0
+                    if !overlays_ok {
+                        flags.push("missing overlay");
+                        fill_cell(&mut sheet, width, row, column, cell, background);
+                    } else {
+                        let variant_mapping = variant_atlas.mapping();
+                        let layers: Vec<GalleryEntityLayer<'_>> = layer_parts
                             .iter()
-                            .zip(rendered.image.rgb.as_chunks::<3>().0.iter())
-                            .any(|(base_pixel, rendered_pixel)| {
-                                base_pixel != rendered_pixel
-                                    && !(*base_pixel == base_bg && *rendered_pixel == background)
-                            });
+                            .map(|(kind, parts, layer_slot)| GalleryEntityLayer {
+                                kind,
+                                parts,
+                                slot: *layer_slot,
+                                tint: [255, 255, 255],
+                            })
+                            .collect();
+                        let mesh =
+                            gallery_entity_mesh(variant_mapping, &variant.kind, 8.5, 8.5, &layers);
+                        let (bounds_min, bounds_max) = model_bounds(&parts);
+                        let camera = entity_camera(bounds_min, bounds_max, &variant.kind);
+                        let expected = expected_aspect(&camera, &mesh, cell);
+                        let rendered = render_cell(
+                            &mesh,
+                            &camera,
+                            &variant_atlas,
+                            cell,
+                            background,
+                            0.0,
+                            false,
+                        );
+                        foreground_pixels = rendered.foreground_pixels;
+                        distinct_colors = rendered.distinct_colors;
+                        let opaque_triangles = rendered.image.opaque_triangles;
+                        let translucent_triangles = rendered.image.translucent_triangles;
+                        if opaque_triangles + translucent_triangles == 0
+                            || foreground_pixels < cell * cell / 200
+                        {
+                            flags.push("empty render");
+                        } else if distinct_colors <= 2 {
+                            flags.push("flat render");
+                        }
+                        if rendered.max_x > rendered.min_x
+                            && rendered.max_y > rendered.min_y
+                            && (rendered_aspect_value(&rendered) / expected)
+                                .max(expected / rendered_aspect_value(&rendered))
+                                > 2.0
+                        {
+                            flags.push("wrong aspect");
+                        }
+                        if let Some(base) = base_renders
+                            .get(slot as usize)
+                            .and_then(|value| value.as_ref())
+                        {
+                            let base_bg =
+                                cell_background(slot as usize / columns, slot as usize % columns);
+                            rendered_differs_from_base = base
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .zip(rendered.image.rgb.as_chunks::<3>().0.iter())
+                                .any(|(base_pixel, rendered_pixel)| {
+                                    base_pixel != rendered_pixel
+                                        && !(*base_pixel == base_bg
+                                            && *rendered_pixel == background)
+                                });
+                        }
+                        write_cell(&mut sheet, width, row, column, cell, &rendered.image.rgb);
                     }
-                    write_cell(&mut sheet, width, row, column, cell, &rendered.image.rgb);
                 } else {
                     flags.push("missing model");
                     fill_cell(&mut sheet, width, row, column, cell, background);
@@ -1050,24 +1138,32 @@ mod tests {
                 label: "rabbit:white".to_string(),
                 pixels: variant_pixels(2),
                 tall: true,
+                model: None,
+                overlays: Vec::new(),
             },
             EntityVariantTexture {
                 kind: "tropical_fish".to_string(),
                 label: "tropical_fish:b_pattern_1".to_string(),
                 pixels: variant_pixels(3),
                 tall: false,
+                model: None,
+                overlays: Vec::new(),
             },
             EntityVariantTexture {
                 kind: "villager".to_string(),
                 label: "villager:farmer".to_string(),
                 pixels: variant_pixels(4),
                 tall: false,
+                model: None,
+                overlays: Vec::new(),
             },
             EntityVariantTexture {
                 kind: "rabbit".to_string(),
                 label: "rabbit:missing".to_string(),
                 pixels: Vec::new(),
                 tall: false,
+                model: None,
+                overlays: Vec::new(),
             },
         ];
         let gallery = render_entity_gallery(&atlas, &variants, 64);

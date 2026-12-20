@@ -75,7 +75,7 @@ const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 48] = [
+const AUTOPLAY_STAGES: [(&str, f32); 52] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -124,6 +124,10 @@ const AUTOPLAY_STAGES: [(&str, f32); 48] = [
     ("biome-end-highlands", 20.0),
     ("chunk-load-animation", 28.0),
     ("chunk-load-frame-check", 16.0),
+    ("phantom-motion-sequence", 12.0),
+    ("ghast-motion-sequence", 12.0),
+    ("default-high-vista", 65.0),
+    ("default-village-far", 26.0),
 ];
 
 const PANELS: [(PanelKind, &str); 11] = [
@@ -329,6 +333,10 @@ struct Autoplay {
     chunk_samples: Vec<f32>,
     chunk_on_ms: f32,
     chunk_off_ms: f32,
+    motion_step: u8,
+    motion_timer: f32,
+    motion_frames: u8,
+    motion_ok: u8,
 }
 
 struct SearchDone {
@@ -540,6 +548,10 @@ struct McseedrApp {
     cache_report: Option<cache_data::CacheReport>,
     cache_confirm: bool,
     cache_message: String,
+    trace_draw_logged: bool,
+    trace_full_logged: bool,
+    trace_upload_base: usize,
+    bench_reloaded: bool,
 }
 
 fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
@@ -631,6 +643,10 @@ impl McseedrApp {
         };
         let panel_open = env_panel.is_some();
         let autoplay_mode = std::env::var_os("MCSEEDR_AUTOPLAY").is_some();
+        if autoplay_mode {
+            prefs.view_distance = 4;
+            prefs.weather = false;
+        }
         let iso_enabled = if camera_env.is_empty() {
             prefs.iso_enabled
         } else {
@@ -685,6 +701,10 @@ impl McseedrApp {
             chunk_samples: Vec::new(),
             chunk_on_ms: 0.0,
             chunk_off_ms: 0.0,
+            motion_step: 0,
+            motion_timer: 0.0,
+            motion_frames: 0,
+            motion_ok: 0,
         });
         Self {
             autoplay,
@@ -883,6 +903,10 @@ impl McseedrApp {
             cache_report: None,
             cache_confirm: false,
             cache_message: String::new(),
+            trace_draw_logged: false,
+            trace_full_logged: false,
+            trace_upload_base: 0,
+            bench_reloaded: false,
         }
     }
 }
@@ -900,6 +924,7 @@ impl eframe::App for McseedrApp {
         }
         self.frame_tick(&ctx);
         self.autoplay_step(&ctx);
+        self.cache_trace_tick(&ctx);
         if ui.input(|input| input.key_pressed(egui::Key::F1)) {
             self.shortcuts_open = !self.shortcuts_open;
         }
@@ -924,44 +949,70 @@ impl eframe::App for McseedrApp {
             self.chunk_cache_stats = cache.stats();
             self.chunk_cache_checked = Some(Instant::now());
         }
-        egui::Panel::top("top-bar")
+        let screen_width = ctx.content_rect().width();
+        let compact_layout = screen_width < 900.0;
+        let top_height = egui::Panel::top("top-bar")
             .frame(
                 egui::Frame::new()
                     .fill(c_panel())
-                    .inner_margin(egui::Margin::symmetric(12, 8))
+                    .inner_margin(egui::Margin::symmetric(14, 8))
                     .stroke(egui::Stroke::new(1.0, c_border())),
             )
-            .show(ui, |ui| self.top_bar(ui, &ctx));
+            .show(ui, |ui| self.top_bar(ui, &ctx))
+            .response
+            .rect
+            .height();
         egui::Panel::left("icon-rail")
-            .default_size(54.0)
-            .min_size(54.0)
-            .max_size(54.0)
+            .default_size(RAIL_WIDTH)
+            .min_size(RAIL_WIDTH)
+            .max_size(RAIL_WIDTH)
             .resizable(false)
             .frame(
                 egui::Frame::new()
                     .fill(c_panel())
-                    .inner_margin(egui::Margin::symmetric(7, 0))
+                    .inner_margin(egui::Margin::symmetric(5, 0))
                     .stroke(egui::Stroke::new(1.0, c_border())),
             )
             .show(ui, |ui| self.icon_rail(ui));
         if self.panel_open && self.panel != PanelKind::GoTo {
-            egui::Panel::left("side-panel")
-                .default_size(310.0)
-                .min_size(250.0)
-                .max_size(380.0)
-                .resizable(true)
-                .frame(
-                    egui::Frame::new()
-                        .fill(c_panel())
-                        .inner_margin(egui::Margin::same(12)),
-                )
-                .show(ui, |ui| self.side_panel(ui, &ctx));
+            if compact_layout {
+                let panel_width = (screen_width - RAIL_WIDTH - 20.0).clamp(270.0, 340.0);
+                let panel_height = (ctx.content_rect().height() - top_height - 44.0).max(180.0);
+                egui::Area::new(egui::Id::unique("side-panel-overlay"))
+                    .order(egui::Order::Middle)
+                    .fixed_pos(egui::pos2(RAIL_WIDTH + 8.0, top_height + 8.0))
+                    .constrain_to(ctx.content_rect())
+                    .show(&ctx, |ui| {
+                        egui::Frame::new()
+                            .fill(c_panel())
+                            .stroke(egui::Stroke::new(1.0, c_border_soft()))
+                            .corner_radius(egui::CornerRadius::same(RADIUS))
+                            .inner_margin(egui::Margin::same(14))
+                            .show(ui, |ui| {
+                                ui.set_width(panel_width - 28.0);
+                                ui.set_max_height(panel_height - 28.0);
+                                self.side_panel(ui, &ctx, Some(panel_height - 28.0));
+                            });
+                    });
+            } else {
+                egui::Panel::left("side-panel")
+                    .default_size(if screen_width < 1120.0 { 300.0 } else { 318.0 })
+                    .min_size(260.0)
+                    .max_size(380.0)
+                    .resizable(true)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(c_panel())
+                            .inner_margin(egui::Margin::same(14)),
+                    )
+                    .show(ui, |ui| self.side_panel(ui, &ctx, None));
+            }
         }
         egui::Panel::bottom("status-bar")
             .frame(
                 egui::Frame::new()
                     .fill(c_panel())
-                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .inner_margin(egui::Margin::symmetric(14, 5))
                     .stroke(egui::Stroke::new(1.0, c_border())),
             )
             .show(ui, |ui| self.status_bar(ui));
@@ -998,10 +1049,23 @@ impl eframe::App for McseedrApp {
 fn main() -> eframe::Result {
     let shared_stats = Arc::new(Mutex::new(GpuStats::default()));
     let creation_stats = shared_stats.clone();
+    let window_size = std::env::var("MCSEEDR_WINDOW_SIZE")
+        .ok()
+        .and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            let width = width.trim().parse::<f32>().ok()?;
+            let height = height.trim().parse::<f32>().ok()?;
+            if width.is_finite() && height.is_finite() {
+                Some([width.clamp(760.0, 4096.0), height.clamp(600.0, 2160.0)])
+            } else {
+                None
+            }
+        })
+        .unwrap_or([1440.0, 900.0]);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MCSEEDR · World Explorer")
-        .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([1100.0, 700.0]);
+        .with_inner_size(window_size)
+        .with_min_inner_size([760.0, 600.0]);
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }

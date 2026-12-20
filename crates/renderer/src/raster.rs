@@ -18,6 +18,8 @@ pub struct RenderOptions {
     pub cull_back: bool,
     pub sort_translucent: bool,
     pub underwater: bool,
+    pub exposure: f32,
+    pub lift: f32,
 }
 
 impl Default for RenderOptions {
@@ -32,6 +34,8 @@ impl Default for RenderOptions {
             cull_back: false,
             sort_translucent: true,
             underwater: false,
+            exposure: 1.0,
+            lift: 0.0,
         }
     }
 }
@@ -150,10 +154,12 @@ impl Target<'_> {
         let glow = glow.clamp(0.0, 1.0);
         let ambient = 0.16 + 0.84 * sky;
         let warm = glow * glow * 0.16;
+        let exposure = self.options.exposure.max(0.0);
+        let lift = self.options.lift.max(0.0);
         let lit = [
-            (base[0] * (ambient + glow * 0.6) + warm).min(1.0),
-            (base[1] * (ambient + glow * 0.6) + 0.72 * warm).min(1.0),
-            (base[2] * (ambient + glow * 0.6) + 0.42 * warm).min(1.0),
+            ((base[0] * (ambient + glow * 0.6) + warm) * exposure + lift).min(1.0),
+            ((base[1] * (ambient + glow * 0.6) + 0.72 * warm) * exposure + lift).min(1.0),
+            ((base[2] * (ambient + glow * 0.6) + 0.42 * warm) * exposure + lift).min(1.0),
         ];
         Some([
             (lit[0] * 255.0).round() as u8,
@@ -732,6 +738,8 @@ mod tests {
             anim: 0.0,
             light: 0.0,
             glow: 1.0,
+            anim_pivot: [0.0; 3],
+            anim_parent: [0.0; 3],
         };
         let mesh = GpuChunkMesh {
             origin: [0.0, 0.0, 0.0],

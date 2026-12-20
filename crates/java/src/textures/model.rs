@@ -4,7 +4,7 @@ use super::*;
 pub(super) struct ModelRef {
     pub(super) name: String,
     pub(super) x: i32,
-    pub(super) y: u8,
+    pub(super) y: i32,
     pub(super) uvlock: bool,
 }
 
@@ -22,7 +22,7 @@ pub(super) fn pick_model_ref(value: &Value) -> Option<ModelRef> {
                 .get("y")
                 .and_then(Value::as_f64)
                 .unwrap_or(0.0)
-                .rem_euclid(360.0) as u8;
+                .rem_euclid(360.0) as i32;
             let uvlock = map.get("uvlock").and_then(Value::as_bool).unwrap_or(false);
             Some(ModelRef {
                 name: model.to_string(),
@@ -294,9 +294,7 @@ pub(super) fn direction_from_normal(normal: [f32; 3]) -> usize {
 }
 
 pub(super) fn is_translucent_block(block_path: &str) -> bool {
-    block_path == "ice"
-        || block_path == "frosted_ice"
-        || block_path == "glass"
+    block_path == "glass"
         || block_path == "tinted_glass"
         || block_path == "glass_pane"
         || block_path == "slime_block"
@@ -310,7 +308,7 @@ pub(super) fn append_element_quads(
     element: &Value,
     tiles: &HashMap<String, u16>,
     variant_x: i32,
-    variant_y: u8,
+    variant_y: i32,
     uvlock: bool,
     translucent: bool,
     quads: &mut Vec<ModelQuad>,
@@ -422,7 +420,7 @@ pub(super) fn append_element_quads(
             (u, v) = rotate_uv(u, v, face_rotation);
             if uvlock && explicit_uv.is_some() {
                 if variant_y != 0 {
-                    (u, v) = rotate_uv(u, v, -(variant_y as i32));
+                    (u, v) = rotate_uv(u, v, -variant_y);
                 }
                 if variant_x != 0 {
                     (u, v) = rotate_uv(u, v, -variant_x);

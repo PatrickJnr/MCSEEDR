@@ -315,6 +315,8 @@ fn push_quad_lit(
             anim,
             light: lights[index],
             glow: glows[index],
+            anim_pivot: [0.0; 3],
+            anim_parent: [0.0; 3],
         });
     }
     if flip {
@@ -660,7 +662,28 @@ fn push_entity_parts(
     glow: [f32; 4],
 ) {
     for part in parts {
-        let part_anim = entity_part_anim_for(kind, part);
+        let part_anim = if part.anim > 24.5 {
+            part.anim
+        } else {
+            entity_part_anim_for(kind, part)
+        };
+        let parent_pivot = match part.anim {
+            a if (26.05..26.15).contains(&a) => parts.get(3).map_or(part.pivot, |p| p.pivot),
+            a if (26.25..26.35).contains(&a) => parts.get(5).map_or(part.pivot, |p| p.pivot),
+            a if a > 26.45 => parts.get(1).map_or(part.pivot, |p| p.pivot),
+            _ => part.pivot,
+        };
+        let pivot_world = [
+            entity.x + part.pivot[0] * cos - part.pivot[2] * sin,
+            entity.y + part.pivot[1],
+            entity.z + part.pivot[0] * sin + part.pivot[2] * cos,
+        ];
+        let parent_world = [
+            entity.x + parent_pivot[0] * cos - parent_pivot[2] * sin,
+            entity.y + parent_pivot[1],
+            entity.z + parent_pivot[0] * sin + parent_pivot[2] * cos,
+        ];
+        let part_rot = if part.anim > 24.5 { [0.0; 3] } else { part.rot };
         for (face_index, face) in FACES.iter().enumerate() {
             let mut corners = [[0.0f32; 3]; 4];
             for index in 0..4 {
@@ -680,7 +703,7 @@ fn push_entity_parts(
                 } else {
                     part.min[2]
                 };
-                let local = rotate_part_point([lx, ly, lz], part.pivot, part.rot);
+                let local = rotate_part_point([lx, ly, lz], part.pivot, part_rot);
                 corners[index] = [
                     entity.x + local[0] * cos - local[2] * sin,
                     entity.y + local[1],
@@ -695,17 +718,71 @@ fn push_entity_parts(
                 }
             }
             let color = shaded(tint, face.shade, 255);
-            let uvs = entity_model::face_uvs(map, slot, part.uv[face_index], face_index);
+            let uvs =
+                entity_model::face_uvs(map, slot, part.uv[face_index], face_index, part.mirror);
             let target = if part.translucent {
                 &mut mesh.translucent
             } else {
                 &mut mesh.opaque
             };
+            let start = target.vertices.len();
             push_quad_lit(
                 target, corners, [color; 4], uvs, false, part_anim, light, glow,
             );
+            for vertex in &mut target.vertices[start..] {
+                vertex.anim = part_anim;
+                vertex.anim_pivot = pivot_world;
+                vertex.anim_parent = parent_world;
+            }
         }
     }
+}
+
+pub(crate) struct GalleryEntityLayer<'a> {
+    pub kind: &'a str,
+    pub parts: &'a [entity_model::TexturedPart],
+    pub slot: u32,
+    pub tint: [u8; 3],
+}
+
+pub(crate) fn gallery_entity_mesh(
+    mapping: AtlasMapping,
+    entity_kind: &str,
+    x: f32,
+    z: f32,
+    layers: &[GalleryEntityLayer<'_>],
+) -> GpuChunkMesh {
+    let mut mesh = GpuChunkMesh {
+        bounds_min: [f32::INFINITY; 3],
+        bounds_max: [f32::NEG_INFINITY; 3],
+        has_entities: true,
+        ..GpuChunkMesh::default()
+    };
+    let entity = mcseedr_core::SimpleEntity {
+        kind: entity_kind.to_string(),
+        x,
+        y: 0.0,
+        z,
+        yaw: 0.0,
+        biome: 255,
+        collar: 255,
+    };
+    for layer in layers {
+        push_entity_parts(
+            &mut mesh,
+            &entity,
+            layer.kind,
+            layer.slot,
+            &mapping,
+            layer.parts,
+            layer.tint,
+            1.0,
+            0.0,
+            [1.0; 4],
+            [0.0; 4],
+        );
+    }
+    mesh
 }
 
 fn entity_part_anim_for(kind: &str, part: &entity_model::TexturedPart) -> f32 {
@@ -3055,6 +3132,8 @@ mod tests {
             translucent: false,
             rot: [0.0; 3],
             pivot: [0.0; 3],
+            anim: 0.0,
+            mirror: false,
         };
         let spider_leg = entity_part_anim_for(
             "spider",
@@ -3102,6 +3181,8 @@ mod tests {
             anim: 0.0,
             light: 1.0,
             glow: 0.0,
+            anim_pivot: [0.0; 3],
+            anim_parent: [0.0; 3],
         };
         let mesh = GpuMesh {
             vertices: vec![

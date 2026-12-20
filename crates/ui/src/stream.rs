@@ -2,12 +2,12 @@ use chunker_data::McVersion;
 use mcseedr_core::{AtlasMapping, ChunkPos, Dimension, Seed, VoxelSource};
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
-    DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, chunk_cache_key,
-    jar_fingerprint,
+    DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, MESH_CACHE_REVISION,
+    chunk_cache_key, jar_fingerprint,
 };
 use mcseedr_renderer::{
-    GpuChunkMesh, GpuMeshOptions, LightingMode, RenderChunk, mesh_gpu_chunk, mesh_gpu_lod_with,
-    model_version_key,
+    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RenderChunk, Vertex, mesh_gpu_chunk,
+    mesh_gpu_lod_with, model_version_key,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -45,6 +45,72 @@ impl MeshKey {
     }
 }
 
+fn mapping_fingerprint(mapping: Option<AtlasMapping>) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut bytes = |value: &[u8]| {
+        for byte in value {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    };
+    let Some(mapping) = mapping else {
+        bytes(b"none");
+        return hash;
+    };
+    bytes(b"atlas");
+    bytes(&mapping.width.to_le_bytes());
+    bytes(&mapping.height.to_le_bytes());
+    bytes(&mapping.tile_size.to_le_bytes());
+    bytes(&mapping.cell_size.to_le_bytes());
+    bytes(&mapping.pad.to_le_bytes());
+    bytes(&mapping.white_uv[0].to_bits().to_le_bytes());
+    bytes(&mapping.white_uv[1].to_bits().to_le_bytes());
+    bytes(&mapping.entity_mask.to_le_bytes());
+    bytes(&mapping.entity_tall_mask.to_le_bytes());
+    hash
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_cache_key(
+    version_id: &str,
+    seed: Seed,
+    dimension: Dimension,
+    pos: ChunkPos,
+    max_y: Option<i32>,
+    lighting: LightingMode,
+    mapping: Option<AtlasMapping>,
+    jar_fp: u64,
+    model_version: Option<&str>,
+    lod: bool,
+) -> String {
+    let y_tag = match max_y {
+        Some(value) => value.to_string(),
+        None => "all".to_string(),
+    };
+    let light_tag = match lighting {
+        LightingMode::Full15 => "full",
+        LightingMode::Simple => "simple",
+    };
+    let version_tag = format!(
+        "mesh|{}|{}|{:016x}|{}|{}|{}|{:016x}",
+        version_id,
+        model_version.unwrap_or("none"),
+        mapping_fingerprint(mapping),
+        y_tag,
+        light_tag,
+        lod,
+        jar_fp
+    );
+    chunk_cache_key(
+        &version_tag,
+        seed,
+        dimension,
+        pos,
+        MESH_CACHE_REVISION,
+        jar_fp,
+    )
+}
+
 #[derive(Clone)]
 struct GenConfig {
     seed: Seed,
@@ -55,6 +121,7 @@ struct GenConfig {
     textures: Option<Arc<BlockTextures>>,
     chunk_cache: ChunkDiskCache,
     jar_fp: u64,
+    map_fp: u64,
 }
 
 enum Job {
@@ -75,6 +142,8 @@ enum Job {
         mesh_key: MeshKey,
         neighbors: [Option<Arc<ChunkData>>; 9],
         options: GpuMeshOptions,
+        cache: ChunkDiskCache,
+        cache_key: String,
     },
     MeshLod {
         epoch: u64,
@@ -91,18 +160,29 @@ enum JobResult {
         keys: [DataKey; 4],
         chunks: Vec<ChunkData>,
         gen_ms: f32,
+        hits: u32,
+        load_ms: f32,
+        generate_ms: f32,
+        store_ms: f32,
+        jar_ms: f32,
     },
     GeneratedLod {
         epoch: u64,
         key: DataKey,
         data: ChunkData,
         gen_ms: f32,
+        hit: bool,
+        load_ms: f32,
+        generate_ms: f32,
+        store_ms: f32,
+        jar_ms: f32,
     },
     Meshed {
         epoch: u64,
         mesh_key: MeshKey,
         mesh: GpuChunkMesh,
         mesh_ms: f32,
+        cached: bool,
     },
     Failed {
         epoch: u64,
@@ -258,6 +338,7 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 config_id,
                 keys,
             } => {
+                let jar_started = Instant::now();
                 let generator = match ensure_generator(&mut local, &config, config_id) {
                     Ok(generator) => generator,
                     Err(message) => {
@@ -272,10 +353,12 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         continue;
                     }
                 };
+                let jar_ms = jar_started.elapsed().as_secs_f32() * 1000.0;
                 let started = Instant::now();
+                let cache_version = format!("{}|map={:016x}", config.version_id, config.map_fp);
                 let cache_key = |key: &DataKey| {
                     chunk_cache_key(
-                        &config.version_id,
+                        &cache_version,
                         config.seed,
                         config.dimension,
                         key.pos,
@@ -283,21 +366,31 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         config.jar_fp,
                     )
                 };
+                let load_started = Instant::now();
                 let mut by_pos: HashMap<(i64, i64), ChunkData> = HashMap::new();
                 for key in &keys {
                     if let Some(data) = config.chunk_cache.load(&cache_key(key)) {
                         by_pos.insert((key.pos.x, key.pos.z), data);
                     }
                 }
-                if by_pos.len() < keys.len() {
+                let load_ms = load_started.elapsed().as_secs_f32() * 1000.0;
+                let all_hits = by_pos.len() == keys.len();
+                let hits = if all_hits { keys.len() as u32 } else { 0 };
+                let mut generate_ms = 0.0f32;
+                let mut store_ms = 0.0f32;
+                if !all_hits {
                     let tile_x = keys[0].pos.x.div_euclid(2);
                     let tile_z = keys[0].pos.z.div_euclid(2);
+                    let generate_started = Instant::now();
                     match generator.generate_tile(tile_x, tile_z) {
                         Ok(chunks) => {
+                            generate_ms = generate_started.elapsed().as_secs_f32() * 1000.0;
+                            let store_started = Instant::now();
                             for (key, chunk) in keys.iter().zip(chunks) {
                                 config.chunk_cache.store(&cache_key(key), &chunk);
                                 by_pos.insert((key.pos.x, key.pos.z), chunk);
                             }
+                            store_ms = store_started.elapsed().as_secs_f32() * 1000.0;
                         }
                         Err(err) => {
                             let message = format!("{err:#}");
@@ -326,6 +419,11 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                             keys,
                             chunks,
                             gen_ms: per_chunk,
+                            hits,
+                            load_ms,
+                            generate_ms,
+                            store_ms,
+                            jar_ms,
                         });
                     }
                 } else {
@@ -346,6 +444,7 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 config_id,
                 key,
             } => {
+                let jar_started = Instant::now();
                 let generator = match ensure_generator(&mut local, &config, config_id) {
                     Ok(generator) => generator,
                     Err(message) => {
@@ -358,8 +457,10 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         continue;
                     }
                 };
+                let jar_ms = jar_started.elapsed().as_secs_f32() * 1000.0;
                 let started = Instant::now();
-                let lod_version = format!("{}|terrain", config.version_id);
+                let lod_version =
+                    format!("{}|terrain|map={:016x}", config.version_id, config.map_fp);
                 let cache_key = chunk_cache_key(
                     &lod_version,
                     config.seed,
@@ -368,20 +469,33 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                     CHUNK_CACHE_REVISION,
                     config.jar_fp,
                 );
-                if let Some(data) = config.chunk_cache.load(&cache_key) {
+                let load_started = Instant::now();
+                let loaded = config.chunk_cache.load(&cache_key);
+                let load_ms = load_started.elapsed().as_secs_f32() * 1000.0;
+                if let Some(data) = loaded {
                     if queue.epoch.load(Ordering::Relaxed) == epoch {
                         let _ = results.send(JobResult::GeneratedLod {
                             epoch,
                             key,
                             data,
                             gen_ms: started.elapsed().as_secs_f32() * 1000.0,
+                            hit: true,
+                            load_ms,
+                            generate_ms: 0.0,
+                            store_ms: 0.0,
+                            jar_ms,
                         });
                     }
                     continue;
                 }
-                match generator.generate_terrain_only(key.pos.x, key.pos.z) {
+                let generate_started = Instant::now();
+                let generated = generator.generate_terrain_only(key.pos.x, key.pos.z);
+                let generate_ms = generate_started.elapsed().as_secs_f32() * 1000.0;
+                match generated {
                     Ok(data) => {
+                        let store_started = Instant::now();
                         config.chunk_cache.store(&cache_key, &data);
+                        let store_ms = store_started.elapsed().as_secs_f32() * 1000.0;
                         let gen_ms = started.elapsed().as_secs_f32() * 1000.0;
                         if queue.epoch.load(Ordering::Relaxed) == epoch {
                             let _ = results.send(JobResult::GeneratedLod {
@@ -389,6 +503,11 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                                 key,
                                 data,
                                 gen_ms,
+                                hit: false,
+                                load_ms,
+                                generate_ms,
+                                store_ms,
+                                jar_ms,
                             });
                         }
                     }
@@ -407,8 +526,25 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 mesh_key,
                 neighbors,
                 options,
+                cache,
+                cache_key,
             } => {
                 if queue.epoch.load(Ordering::Relaxed) != epoch {
+                    continue;
+                }
+                let cached_started = Instant::now();
+                if let Some(payload) = cache.load_mesh(&cache_key)
+                    && let Some(mesh) = decode_mesh(&payload)
+                {
+                    if queue.epoch.load(Ordering::Relaxed) == epoch {
+                        let _ = results.send(JobResult::Meshed {
+                            epoch,
+                            mesh_key,
+                            mesh,
+                            mesh_ms: cached_started.elapsed().as_secs_f32() * 1000.0,
+                            cached: true,
+                        });
+                    }
                     continue;
                 }
                 let started = Instant::now();
@@ -418,12 +554,16 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         .map(|chunk| chunk as &dyn VoxelSource)
                 });
                 let mesh = mesh_gpu_chunk(&refs, &options);
+                let mesh_ms = started.elapsed().as_secs_f32() * 1000.0;
+                let payload = encode_mesh(&mesh);
+                cache.store_mesh(&cache_key, &payload);
                 if queue.epoch.load(Ordering::Relaxed) == epoch {
                     let _ = results.send(JobResult::Meshed {
                         epoch,
                         mesh_key,
                         mesh,
-                        mesh_ms: started.elapsed().as_secs_f32() * 1000.0,
+                        mesh_ms,
+                        cached: false,
                     });
                 }
             }
@@ -450,6 +590,7 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         mesh_key,
                         mesh,
                         mesh_ms: started.elapsed().as_secs_f32() * 1000.0,
+                        cached: false,
                     });
                 }
             }
@@ -491,6 +632,7 @@ struct ActiveConfig {
     textures: Option<Arc<BlockTextures>>,
     chunk_cache: ChunkDiskCache,
     jar_fp: u64,
+    map_fp: u64,
 }
 
 struct Wanted {
@@ -532,6 +674,22 @@ pub struct ChunkStreamer {
     mesh_samples: u64,
     last_error: Option<String>,
     failed_keys: HashSet<DataKey>,
+    trace_enabled: bool,
+    trace_started: Instant,
+    trace_logged: bool,
+    trace_first_data_ms: Option<f32>,
+    trace_first_mesh_ms: Option<f32>,
+    trace_hits: u64,
+    trace_regenerated: u64,
+    trace_load_ms: f64,
+    trace_generate_ms: f64,
+    trace_store_ms: f64,
+    trace_jar_ms: f64,
+    trace_mesh_near_ms: f64,
+    trace_mesh_lod_ms: f64,
+    trace_mesh_cache_ms: f64,
+    trace_mesh_hits: u64,
+    trace_mesh_regenerated: u64,
 }
 
 impl ChunkStreamer {
@@ -539,7 +697,7 @@ impl ChunkStreamer {
         let workers = thread::available_parallelism()
             .map(|value| value.get())
             .unwrap_or(4)
-            .clamp(2, 6);
+            .clamp(2, 8);
         let queue = Arc::new(Queue {
             jobs: Mutex::new(JobQueue {
                 high: VecDeque::new(),
@@ -595,6 +753,22 @@ impl ChunkStreamer {
             mesh_samples: 0,
             last_error: None,
             failed_keys: HashSet::new(),
+            trace_enabled: std::env::var_os("MCSEEDR_CACHE_TRACE").is_some(),
+            trace_started: Instant::now(),
+            trace_logged: false,
+            trace_first_data_ms: None,
+            trace_first_mesh_ms: None,
+            trace_hits: 0,
+            trace_regenerated: 0,
+            trace_load_ms: 0.0,
+            trace_generate_ms: 0.0,
+            trace_store_ms: 0.0,
+            trace_jar_ms: 0.0,
+            trace_mesh_near_ms: 0.0,
+            trace_mesh_lod_ms: 0.0,
+            trace_mesh_cache_ms: 0.0,
+            trace_mesh_hits: 0,
+            trace_mesh_regenerated: 0,
         }
     }
 
@@ -610,6 +784,7 @@ impl ChunkStreamer {
         self.config_id += 1;
         let chunk_cache = ChunkDiskCache::new(&cache_dir, DEFAULT_CHUNK_CACHE_BYTES);
         let jar_fp = jar_fingerprint(&jar_path);
+        let map_fp = mapping_fingerprint(textures.as_ref().map(|value| value.atlas.mapping()));
         self.config = Some(ActiveConfig {
             seed,
             dimension,
@@ -619,6 +794,7 @@ impl ChunkStreamer {
             textures,
             chunk_cache,
             jar_fp,
+            map_fp,
         });
         self.bump_epoch();
         self.data.clear();
@@ -642,6 +818,21 @@ impl ChunkStreamer {
         self.gen_samples = 0;
         self.mesh_samples = 0;
         self.last_error = None;
+        self.trace_started = Instant::now();
+        self.trace_logged = false;
+        self.trace_first_data_ms = None;
+        self.trace_first_mesh_ms = None;
+        self.trace_hits = 0;
+        self.trace_regenerated = 0;
+        self.trace_load_ms = 0.0;
+        self.trace_generate_ms = 0.0;
+        self.trace_store_ms = 0.0;
+        self.trace_jar_ms = 0.0;
+        self.trace_mesh_near_ms = 0.0;
+        self.trace_mesh_lod_ms = 0.0;
+        self.trace_mesh_cache_ms = 0.0;
+        self.trace_mesh_hits = 0;
+        self.trace_mesh_regenerated = 0;
     }
 
     pub fn invalidate_meshes(&mut self) {
@@ -783,9 +974,14 @@ impl ChunkStreamer {
                 .max((center.z - min_z).abs())
                 .max((max_z - center.z).abs());
             let extent = reach + radius as i64 + 1;
+            let ring_reach = (radius as f64 * 2.0 + 4.0) * 1.2;
+            let ring_reach_sq = ring_reach * ring_reach;
             let mut samples: Vec<(i64, i64)> = Vec::new();
             for dz in -extent..=extent {
                 for dx in -extent..=extent {
+                    if (dx * dx + dz * dz) as f64 > ring_reach_sq {
+                        continue;
+                    }
                     let cx = center.x + dx;
                     let cz = center.z + dz;
                     if cx >= min_x && cx <= max_x && cz >= min_z && cz <= max_z {
@@ -832,9 +1028,14 @@ impl ChunkStreamer {
             textures: config.textures.clone(),
             chunk_cache: config.chunk_cache.clone(),
             jar_fp: config.jar_fp,
+            map_fp: config.map_fp,
         };
         let config_id = self.config_id;
         let radius = radius.clamp(1, 8);
+        self.bump_epoch();
+        self.inflight_data.clear();
+        self.inflight_tiles.clear();
+        self.inflight_mesh.clear();
         let wanted = self.compute_wanted(center, radius, lod, max_y);
         let (min_x, max_x, min_z, max_z) = near_bounds(center, radius);
         let reach = (center.x - min_x)
@@ -979,10 +1180,25 @@ impl ChunkStreamer {
                     keys,
                     chunks,
                     gen_ms,
+                    hits,
+                    load_ms,
+                    generate_ms,
+                    store_ms,
+                    jar_ms,
                 } => {
                     let tile = (keys[0].pos.x.div_euclid(2), keys[0].pos.z.div_euclid(2));
                     self.inflight_tiles.remove(&tile);
                     self.record_gen(gen_ms);
+                    self.trace_hits += u64::from(hits);
+                    self.trace_regenerated += u64::from(keys.len() as u32 - hits);
+                    self.trace_load_ms += load_ms as f64;
+                    self.trace_generate_ms += generate_ms as f64;
+                    self.trace_store_ms += store_ms as f64;
+                    self.trace_jar_ms += jar_ms as f64;
+                    if self.trace_first_data_ms.is_none() {
+                        self.trace_first_data_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
                     for (key, data) in keys.into_iter().zip(chunks) {
                         self.inflight_data.remove(&key);
                         self.insert_data(key, Arc::new(data));
@@ -994,9 +1210,27 @@ impl ChunkStreamer {
                     key,
                     data,
                     gen_ms,
+                    hit,
+                    load_ms,
+                    generate_ms,
+                    store_ms,
+                    jar_ms,
                 } => {
                     self.inflight_data.remove(&key);
                     self.record_gen(gen_ms);
+                    if hit {
+                        self.trace_hits += 1;
+                    } else {
+                        self.trace_regenerated += 1;
+                    }
+                    self.trace_load_ms += load_ms as f64;
+                    self.trace_generate_ms += generate_ms as f64;
+                    self.trace_store_ms += store_ms as f64;
+                    self.trace_jar_ms += jar_ms as f64;
+                    if self.trace_first_data_ms.is_none() {
+                        self.trace_first_data_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
                     self.generated += 1;
                     self.insert_data(key, Arc::new(data));
                 }
@@ -1005,9 +1239,25 @@ impl ChunkStreamer {
                     mesh_key,
                     mesh,
                     mesh_ms,
+                    cached,
                 } => {
                     self.inflight_mesh.remove(&mesh_key);
-                    self.record_mesh(mesh_ms);
+                    if cached {
+                        self.trace_mesh_hits += 1;
+                        self.trace_mesh_cache_ms += mesh_ms as f64;
+                    } else {
+                        self.trace_mesh_regenerated += 1;
+                        self.record_mesh(mesh_ms);
+                        if mesh_key.lod {
+                            self.trace_mesh_lod_ms += mesh_ms as f64;
+                        } else {
+                            self.trace_mesh_near_ms += mesh_ms as f64;
+                        }
+                    }
+                    if self.trace_first_mesh_ms.is_none() {
+                        self.trace_first_mesh_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
                     self.meshed += 1;
                     self.insert_mesh(mesh_key, Arc::new(mesh));
                 }
@@ -1098,6 +1348,10 @@ impl ChunkStreamer {
         let dimension = config.dimension;
         let epoch = self.epoch;
         let mapping = self.atlas_mapping();
+        let model_version = model_version_key(&config.version_id);
+        let jar_fp = config.jar_fp;
+        let version_id = config.version_id.clone();
+        let cache = config.chunk_cache.clone();
         for mesh_key in self.wanted_near_render.clone() {
             if self.meshes.contains_key(&mesh_key) || self.inflight_mesh.contains(&mesh_key) {
                 continue;
@@ -1138,6 +1392,18 @@ impl ChunkStreamer {
             }
             if self.inflight_mesh.insert(mesh_key.clone()) {
                 let lighting = mesh_key.lighting;
+                let cache_key = mesh_cache_key(
+                    &version_id,
+                    Seed::from_bits(seed),
+                    dimension,
+                    mesh_key.data.pos,
+                    max_y,
+                    lighting,
+                    mapping,
+                    jar_fp,
+                    model_version,
+                    false,
+                );
                 self.queue.push(Job::MeshNear {
                     epoch,
                     mesh_key,
@@ -1148,8 +1414,10 @@ impl ChunkStreamer {
                         mapping,
                         lighting,
                         entity_variant: 0,
-                        model_version: model_version_key(&config.version_id),
+                        model_version,
                     },
+                    cache: cache.clone(),
+                    cache_key,
                 });
             }
         }
@@ -1256,6 +1524,37 @@ impl ChunkStreamer {
             })
             .count();
         let busy = near_pending > 0 || lod_pending > 0 || queued_jobs > 0 || inflight > 0;
+        if self.trace_enabled
+            && !busy
+            && !self.trace_logged
+            && near_loaded >= near_total
+            && lod_loaded >= lod_total
+            && (near_loaded > 0 || lod_loaded > 0)
+        {
+            self.trace_logged = true;
+            eprintln!(
+                "CACHE TRACE load=1 total_ms={:.1} first_data_ms={:.1} first_mesh_ms={:.1} near={}/{} lod={}/{} hits={} regenerated={} meshes={} mesh_hits={} mesh_regenerated={} cache_load_ms={:.1} worldgen_ms={:.1} cache_store_ms={:.1} jar_ms={:.1} mesh_near_ms={:.1} mesh_lod_ms={:.1} mesh_cache_ms={:.1}",
+                self.trace_started.elapsed().as_secs_f32() * 1000.0,
+                self.trace_first_data_ms.unwrap_or(-1.0),
+                self.trace_first_mesh_ms.unwrap_or(-1.0),
+                near_loaded,
+                near_total,
+                lod_loaded,
+                lod_total,
+                self.trace_hits,
+                self.trace_regenerated,
+                self.meshed,
+                self.trace_mesh_hits,
+                self.trace_mesh_regenerated,
+                self.trace_load_ms,
+                self.trace_generate_ms,
+                self.trace_store_ms,
+                self.trace_jar_ms,
+                self.trace_mesh_near_ms,
+                self.trace_mesh_lod_ms,
+                self.trace_mesh_cache_ms
+            );
+        }
         StreamStatus {
             busy,
             near_loaded,
@@ -1331,6 +1630,14 @@ impl ChunkStreamer {
                 .then_with(|| a.origin[2].total_cmp(&b.origin[2]))
         });
         out
+    }
+
+    pub fn trace_enabled(&self) -> bool {
+        self.trace_enabled
+    }
+
+    pub fn load_elapsed_ms(&self) -> f32 {
+        self.trace_started.elapsed().as_secs_f32() * 1000.0
     }
 
     pub fn chunk_data(&self, key: &DataKey) -> Option<&Arc<ChunkData>> {
@@ -1483,6 +1790,146 @@ impl Drop for ChunkStreamer {
             let _ = handle.join();
         }
     }
+}
+
+fn encode_mesh(mesh: &GpuChunkMesh) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        64 + (mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) * 60,
+    );
+    for value in mesh.origin {
+        out.extend_from_slice(&value.to_bits().to_le_bytes());
+    }
+    for value in mesh.bounds_min.iter().chain(mesh.bounds_max.iter()) {
+        out.extend_from_slice(&value.to_bits().to_le_bytes());
+    }
+    out.push(u8::from(mesh.has_entities));
+    encode_mesh_part(&mut out, &mesh.opaque);
+    encode_mesh_part(&mut out, &mesh.translucent);
+    out
+}
+
+fn encode_mesh_part(out: &mut Vec<u8>, part: &GpuMesh) {
+    out.extend_from_slice(&(part.vertices.len() as u32).to_le_bytes());
+    for vertex in &part.vertices {
+        for value in vertex.position {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&vertex.color);
+        for value in vertex.uv {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        for value in [vertex.anim, vertex.light, vertex.glow] {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        for value in vertex.anim_pivot.iter().chain(vertex.anim_parent.iter()) {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+    }
+    out.extend_from_slice(&(part.indices.len() as u32).to_le_bytes());
+    for index in &part.indices {
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+}
+
+struct MeshReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+}
+
+impl<'a> MeshReader<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, offset: 0 }
+    }
+
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let end = self.offset.checked_add(len)?;
+        let value = self.bytes.get(self.offset..end)?;
+        self.offset = end;
+        Some(value)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(*self.take(1)?.first()?)
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        let mut bytes = [0u8; 4];
+        bytes.copy_from_slice(self.take(4)?);
+        Some(u32::from_le_bytes(bytes))
+    }
+
+    fn f32(&mut self) -> Option<f32> {
+        Some(f32::from_bits(self.u32()?))
+    }
+
+    fn f64(&mut self) -> Option<f64> {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(self.take(8)?);
+        Some(f64::from_le_bytes(bytes))
+    }
+}
+
+fn decode_mesh(bytes: &[u8]) -> Option<GpuChunkMesh> {
+    let mut reader = MeshReader::new(bytes);
+    let origin = [reader.f64()?, reader.f64()?, reader.f64()?];
+    let bounds_min = [reader.f32()?, reader.f32()?, reader.f32()?];
+    let bounds_max = [reader.f32()?, reader.f32()?, reader.f32()?];
+    let has_entities = reader.u8()? != 0;
+    let opaque = decode_mesh_part(&mut reader)?;
+    let translucent = decode_mesh_part(&mut reader)?;
+    if reader.offset != bytes.len() {
+        return None;
+    }
+    Some(GpuChunkMesh {
+        origin,
+        bounds_min,
+        bounds_max,
+        opaque,
+        translucent,
+        has_entities,
+    })
+}
+
+fn decode_mesh_part(reader: &mut MeshReader<'_>) -> Option<GpuMesh> {
+    let vertex_count = reader.u32()? as usize;
+    if vertex_count > reader.bytes.len().saturating_sub(reader.offset) / 60 {
+        return None;
+    }
+    let mut vertices = Vec::with_capacity(vertex_count);
+    for _ in 0..vertex_count {
+        let position = [reader.f32()?, reader.f32()?, reader.f32()?];
+        let mut color = [0u8; 4];
+        color.copy_from_slice(reader.take(4)?);
+        let uv = [reader.f32()?, reader.f32()?];
+        let anim = reader.f32()?;
+        let light = reader.f32()?;
+        let glow = reader.f32()?;
+        let anim_pivot = [reader.f32()?, reader.f32()?, reader.f32()?];
+        let anim_parent = [reader.f32()?, reader.f32()?, reader.f32()?];
+        vertices.push(Vertex {
+            position,
+            color,
+            uv,
+            anim,
+            light,
+            glow,
+            anim_pivot,
+            anim_parent,
+        });
+    }
+    let index_count = reader.u32()? as usize;
+    if index_count > reader.bytes.len().saturating_sub(reader.offset) / 4 {
+        return None;
+    }
+    let mut indices = Vec::with_capacity(index_count);
+    for _ in 0..index_count {
+        let index = reader.u32()?;
+        if index as usize >= vertices.len() {
+            return None;
+        }
+        indices.push(index);
+    }
+    Some(GpuMesh { vertices, indices })
 }
 
 fn tile_keys(tile_x: i64, tile_z: i64, seed: u64, dimension: Dimension) -> [DataKey; 4] {

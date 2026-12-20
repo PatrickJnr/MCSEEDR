@@ -30,14 +30,16 @@ mod legacy;
 mod model;
 #[cfg(test)]
 mod tests;
+mod variants;
 
 use assets::*;
 use builder::*;
 use entities::*;
-pub use entities::{EntityVariantTexture, load_entity_variants};
 pub use legacy::legacy_block_name;
 use legacy::legacy_spec;
 use model::*;
+use variants::*;
+pub use variants::{EntityVariantTexture, load_entity_variants};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockAppearance {
@@ -214,7 +216,8 @@ impl BlockTextures {
                 let Some(elements) = raw.elements.as_ref() else {
                     continue;
                 };
-                let translucent = raw.translucent || is_translucent_block(block_path);
+                let translucent = (raw.translucent && !matches!(block_path, "ice" | "frosted_ice"))
+                    || is_translucent_block(block_path);
                 for element in elements {
                     append_element_quads(
                         raw,

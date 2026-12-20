@@ -10,6 +10,8 @@ pub struct Vertex {
     pub anim: f32,
     pub light: f32,
     pub glow: f32,
+    pub anim_pivot: [f32; 3],
+    pub anim_parent: [f32; 3],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,6 +139,8 @@ fn emit_face(
         anim: 0.0,
         light: 1.0,
         glow: 0.0,
+        anim_pivot: [0.0; 3],
+        anim_parent: [0.0; 3],
     };
     let a = point(&face.corners[0]);
     let b = point(&face.corners[1]);

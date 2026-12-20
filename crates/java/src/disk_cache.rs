@@ -2,14 +2,17 @@ use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, Stru
 use mcseedr_core::{BlockModel, ChunkPos, Dimension, ModelQuad, Seed, SimpleEntity, StructureKind};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 8;
-pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 512 * 1024 * 1024;
+pub const CHUNK_CACHE_REVISION: u32 = 9;
+pub const MESH_CACHE_REVISION: u32 = 1;
+pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
+const MESH_MAGIC: &[u8; 4] = b"MCM1";
 const FORMAT: u32 = 5;
+const MESH_FORMAT: u32 = 1;
 const MAX_STRING: usize = 1 << 20;
 const MAX_BLOCKS: usize = 4_000_000;
 const MAX_PALETTE: usize = 65_536;
@@ -28,8 +31,10 @@ pub struct ChunkCacheStats {
 #[derive(Clone, Debug)]
 pub struct ChunkDiskCache {
     root: PathBuf,
+    mesh_root: PathBuf,
     max_bytes: u64,
     ops: Arc<AtomicU64>,
+    trim_lock: Arc<Mutex<()>>,
 }
 
 fn fnv_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -89,8 +94,10 @@ impl ChunkDiskCache {
     pub fn new(base_cache_dir: &Path, max_bytes: u64) -> Self {
         Self {
             root: base_cache_dir.join("chunk-cache"),
+            mesh_root: base_cache_dir.join("mesh-cache"),
             max_bytes,
             ops: Arc::new(AtomicU64::new(0)),
+            trim_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -135,7 +142,12 @@ impl ChunkDiskCache {
                 let _ = fs::remove_file(&temp);
             }
         }
-        if self.ops.fetch_add(1, Ordering::Relaxed) % 64 == 63 {
+        self.maybe_trim();
+    }
+
+    fn maybe_trim(&self) {
+        if self.ops.fetch_add(1, Ordering::Relaxed) % 256 == 255 {
+            let _guard = self.trim_lock.lock().unwrap_or_else(|err| err.into_inner());
             let _ = self.trim();
         }
     }
@@ -238,39 +250,111 @@ impl ChunkDiskCache {
                 let _ = fs::remove_file(&temp);
             }
         }
-        if self.ops.fetch_add(1, Ordering::Relaxed) % 64 == 63 {
-            let _ = self.trim();
+        self.maybe_trim();
+    }
+
+    fn mesh_path_for(&self, key: &str) -> PathBuf {
+        let shard = key.get(0..2).unwrap_or("00");
+        self.mesh_root.join(shard).join(format!("{key}.mcm"))
+    }
+
+    pub fn load_mesh(&self, key: &str) -> Option<Vec<u8>> {
+        if !valid_cache_key(key) {
+            return None;
         }
+        let bytes = fs::read(self.mesh_path_for(key)).ok()?;
+        let mut reader = Reader::new(&bytes);
+        if reader.take(4)? != MESH_MAGIC {
+            return None;
+        }
+        if reader.u32()? != MESH_FORMAT || reader.u32()? != MESH_CACHE_REVISION {
+            return None;
+        }
+        let len = reader.u64()? as usize;
+        let checksum = reader.u64()?;
+        if len > 256 * 1024 * 1024 {
+            return None;
+        }
+        let payload = reader.take(len)?;
+        if reader.offset != bytes.len() {
+            return None;
+        }
+        if fnv_bytes(0xcbf29ce484222325u64, payload) != checksum {
+            return None;
+        }
+        Some(payload.to_vec())
+    }
+
+    pub fn store_mesh(&self, key: &str, payload: &[u8]) {
+        if !valid_cache_key(key) {
+            return;
+        }
+        let checksum = fnv_bytes(0xcbf29ce484222325u64, payload);
+        let mut bytes = Vec::with_capacity(payload.len() + 28);
+        bytes.extend_from_slice(MESH_MAGIC);
+        bytes.extend_from_slice(&MESH_FORMAT.to_le_bytes());
+        bytes.extend_from_slice(&MESH_CACHE_REVISION.to_le_bytes());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&checksum.to_le_bytes());
+        bytes.extend_from_slice(payload);
+        let path = self.mesh_path_for(key);
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if fs::create_dir_all(parent).is_err() {
+            return;
+        }
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
+        if fs::write(&temp, &bytes).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        if fs::rename(&temp, &path).is_err() {
+            let _ = fs::remove_file(&path);
+            if fs::rename(&temp, &path).is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+        }
+        self.maybe_trim();
     }
 
     pub fn clear(&self) -> std::io::Result<()> {
-        match fs::remove_dir_all(&self.root) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
+        for dir in [&self.root, &self.mesh_root] {
+            match fs::remove_dir_all(dir) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err),
+            }
         }
+        Ok(())
     }
 
     pub fn stats(&self) -> ChunkCacheStats {
         let mut stats = ChunkCacheStats::default();
-        let Ok(shards) = fs::read_dir(&self.root) else {
-            return stats;
-        };
-        for shard in shards.flatten() {
-            let Ok(files) = fs::read_dir(shard.path()) else {
+        for (root, extensions) in [
+            (&self.root, &["mcc", "msc"][..]),
+            (&self.mesh_root, &["mcm"][..]),
+        ] {
+            let Ok(shards) = fs::read_dir(root) else {
                 continue;
             };
-            for file in files.flatten() {
-                let path = file.path();
-                if !matches!(
-                    path.extension().and_then(|value| value.to_str()),
-                    Some("mcc") | Some("msc")
-                ) {
+            for shard in shards.flatten() {
+                let Ok(files) = fs::read_dir(shard.path()) else {
                     continue;
-                }
-                if let Ok(metadata) = file.metadata() {
-                    stats.files += 1;
-                    stats.bytes = stats.bytes.saturating_add(metadata.len());
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                        continue;
+                    };
+                    if !extensions.contains(&extension) {
+                        continue;
+                    }
+                    if let Ok(metadata) = file.metadata() {
+                        stats.files += 1;
+                        stats.bytes = stats.bytes.saturating_add(metadata.len());
+                    }
                 }
             }
         }
@@ -283,36 +367,31 @@ impl ChunkDiskCache {
 
     pub fn prune_stale(&self) -> ChunkCacheStats {
         let mut removed = ChunkCacheStats::default();
-        let Ok(shards) = fs::read_dir(&self.root) else {
-            return removed;
-        };
-        for shard in shards.flatten() {
-            let Ok(files) = fs::read_dir(shard.path()) else {
+        for (root, check_mesh) in [(&self.root, false), (&self.mesh_root, true)] {
+            let Ok(shards) = fs::read_dir(root) else {
                 continue;
             };
-            for file in files.flatten() {
-                let path = file.path();
-                let extension = path.extension().and_then(|value| value.to_str());
-                let stale = match extension {
-                    Some("tmp") => true,
-                    Some("mcc") | Some("msc") => {
-                        let Ok(bytes) = fs::read(&path) else {
-                            continue;
-                        };
-                        let mut reader = Reader::new(&bytes);
-                        reader.take(4) != Some(MAGIC.as_slice())
-                            || reader.u32() != Some(FORMAT)
-                            || reader.u32() != Some(CHUNK_CACHE_REVISION)
-                    }
-                    _ => false,
-                };
-                if !stale {
+            for shard in shards.flatten() {
+                let Ok(files) = fs::read_dir(shard.path()) else {
                     continue;
-                }
-                let size = file.metadata().map(|value| value.len()).unwrap_or(0);
-                if fs::remove_file(&path).is_ok() {
-                    removed.files += 1;
-                    removed.bytes = removed.bytes.saturating_add(size);
+                };
+                for file in files.flatten() {
+                    let path = file.path();
+                    let extension = path.extension().and_then(|value| value.to_str());
+                    let stale = match extension {
+                        Some("tmp") => true,
+                        Some("mcm") if check_mesh => check_stale_mesh(&path),
+                        Some("mcc") | Some("msc") if !check_mesh => check_stale_chunk(&path),
+                        _ => false,
+                    };
+                    if !stale {
+                        continue;
+                    }
+                    let size = file.metadata().map(|value| value.len()).unwrap_or(0);
+                    if fs::remove_file(&path).is_ok() {
+                        removed.files += 1;
+                        removed.bytes = removed.bytes.saturating_add(size);
+                    }
                 }
             }
         }
@@ -320,32 +399,37 @@ impl ChunkDiskCache {
     }
 
     pub fn trim(&self) -> ChunkCacheStats {
-        let _ = self.prune_stale();
         let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
         let mut total = 0u64;
-        let Ok(shards) = fs::read_dir(&self.root) else {
-            return ChunkCacheStats::default();
-        };
-        for shard in shards.flatten() {
-            let Ok(files) = fs::read_dir(shard.path()) else {
+        for (root, extensions) in [
+            (&self.root, &["mcc", "msc"][..]),
+            (&self.mesh_root, &["mcm"][..]),
+        ] {
+            let Ok(shards) = fs::read_dir(root) else {
                 continue;
             };
-            for file in files.flatten() {
-                let path = file.path();
-                if !matches!(
-                    path.extension().and_then(|value| value.to_str()),
-                    Some("mcc") | Some("msc")
-                ) {
-                    continue;
-                }
-                let Ok(metadata) = file.metadata() else {
+            for shard in shards.flatten() {
+                let Ok(files) = fs::read_dir(shard.path()) else {
                     continue;
                 };
-                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-                total = total.saturating_add(metadata.len());
-                entries.push((modified, metadata.len(), path));
+                for file in files.flatten() {
+                    let path = file.path();
+                    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
+                        continue;
+                    };
+                    if !extensions.contains(&extension) {
+                        continue;
+                    }
+                    let Ok(metadata) = file.metadata() else {
+                        continue;
+                    };
+                    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                    total = total.saturating_add(metadata.len());
+                    entries.push((modified, metadata.len(), path));
+                }
             }
         }
+        let mut files = entries.len() as u64;
         if total > self.max_bytes {
             entries.sort_by_key(|entry| entry.0);
             for (_, size, path) in entries {
@@ -354,10 +438,14 @@ impl ChunkDiskCache {
                 }
                 if fs::remove_file(&path).is_ok() {
                     total = total.saturating_sub(size);
+                    files = files.saturating_sub(1);
                 }
             }
         }
-        self.stats()
+        ChunkCacheStats {
+            files,
+            bytes: total,
+        }
     }
 }
 
@@ -394,6 +482,26 @@ pub fn structure_cache_key(request: &StructureCacheRequest) -> String {
     hash = fnv_u64(hash, u64::from(request.revision));
     hash = fnv_u64(hash, request.jar_fingerprint);
     format!("{hash:016x}")
+}
+
+fn check_stale_chunk(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let mut reader = Reader::new(&bytes);
+    reader.take(4) != Some(MAGIC.as_slice())
+        || reader.u32() != Some(FORMAT)
+        || reader.u32() != Some(CHUNK_CACHE_REVISION)
+}
+
+fn check_stale_mesh(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let mut reader = Reader::new(&bytes);
+    reader.take(4) != Some(MESH_MAGIC.as_slice())
+        || reader.u32() != Some(MESH_FORMAT)
+        || reader.u32() != Some(MESH_CACHE_REVISION)
 }
 
 fn valid_cache_key(key: &str) -> bool {

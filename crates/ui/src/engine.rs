@@ -310,6 +310,65 @@ impl McseedrApp {
         ctx.request_repaint();
     }
 
+    pub(super) fn cache_trace_tick(&mut self, ctx: &egui::Context) {
+        if !self.world_active || !self.streamer.trace_enabled() {
+            return;
+        }
+        let gpu = self
+            .gpu_stats
+            .lock()
+            .map(|stats| stats.clone())
+            .unwrap_or_default();
+        let uploaded_delta = gpu.uploaded_total.saturating_sub(self.trace_upload_base);
+        if !self.trace_draw_logged
+            && self.stream_status.near_loaded > 0
+            && uploaded_delta > 0
+            && gpu.gpu_chunks > 0
+        {
+            eprintln!(
+                "CACHE TRACE first_draw_ms={:.1} uploaded={} gpu_chunks={}",
+                self.streamer.load_elapsed_ms(),
+                uploaded_delta,
+                gpu.gpu_chunks
+            );
+            self.trace_draw_logged = true;
+        }
+        let settled = self.stream_status.near_total > 0
+            && self.stream_status.near_loaded >= self.stream_status.near_total
+            && self.stream_status.lod_loaded >= self.stream_status.lod_total
+            && !self.stream_status.busy;
+        if settled && !self.trace_full_logged && uploaded_delta > 0 && gpu.queued_uploads == 0 {
+            self.trace_full_logged = true;
+            eprintln!(
+                "CACHE TRACE full_render_ms={:.1} upload_ms_total={:.1} upload_ms_last={:.1} uploaded={} gpu_chunks={}",
+                self.streamer.load_elapsed_ms(),
+                gpu.upload_ms_total,
+                gpu.upload_ms_last,
+                uploaded_delta,
+                gpu.gpu_chunks
+            );
+            if self.bench_reloaded
+                && std::env::var_os("MCSEEDR_CACHE_WARM_SHOT").is_some()
+                && self.screenshot_rx.is_none()
+                && !self.screenshot_busy
+            {
+                self.request_view_screenshot(ctx);
+            }
+            if std::env::var_os("MCSEEDR_CACHE_RELOAD").is_some() && !self.bench_reloaded {
+                self.bench_reloaded = true;
+                self.start_load(ctx, false);
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [-1272.5, 150.0, -1784.5];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -12.0;
+                self.pending_auto_y = false;
+                self.trace_draw_logged = false;
+                self.trace_full_logged = false;
+            }
+        }
+    }
+
     pub(super) fn startup(&mut self, ctx: &egui::Context) {
         apply_theme(ctx, self.theme);
         let panel_env = std::env::var("MCSEEDR_UI_PANEL")
@@ -322,6 +381,7 @@ impl McseedrApp {
         }
         if self.chunk_cache_checked.is_none() {
             let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
+            let _ = cache.prune_stale();
             let _ = cache.trim();
             self.chunk_cache_stats = cache.stats();
             self.chunk_cache_checked = Some(Instant::now());
@@ -329,7 +389,8 @@ impl McseedrApp {
         if self.update_on_launch {
             self.start_update_check(true, ctx);
         }
-        if self.is_terrain_version() && jar_file_ready(&self.jar_path()) {
+        if std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() {
+        } else if self.is_terrain_version() && jar_file_ready(&self.jar_path()) {
             if self.textures_ready() {
                 self.start_load(ctx, false);
             } else {
@@ -502,6 +563,13 @@ impl McseedrApp {
                     return;
                 }
                 let cache = default_cache_dir();
+                self.trace_draw_logged = false;
+                self.trace_full_logged = false;
+                self.trace_upload_base = self
+                    .gpu_stats
+                    .lock()
+                    .map(|stats| stats.uploaded_total)
+                    .unwrap_or(0);
                 self.streamer.begin(
                     seed,
                     self.dimension,
@@ -577,6 +645,13 @@ impl McseedrApp {
             if jar_file_ready(&self.jar_path()) {
                 if let Ok(seed) = Seed::parse(Edition::Java, self.seed_text.trim()) {
                     let cache = default_cache_dir();
+                    self.trace_draw_logged = false;
+                    self.trace_full_logged = false;
+                    self.trace_upload_base = self
+                        .gpu_stats
+                        .lock()
+                        .map(|stats| stats.uploaded_total)
+                        .unwrap_or(0);
                     self.streamer.begin(
                         seed,
                         self.dimension,
@@ -627,6 +702,9 @@ impl McseedrApp {
             match rx.try_recv() {
                 Ok(message) => {
                     self.screenshot_busy = false;
+                    if self.streamer.trace_enabled() {
+                        eprintln!("CACHE TRACE screenshot={message}");
+                    }
                     self.screenshot_message = Some(message);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
