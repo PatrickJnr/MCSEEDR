@@ -203,14 +203,16 @@ impl StateProvider {
             }
             StateProvider::Rotated { state, direction } => {
                 let s = state.get(region, random, pos);
-                match direction {
-                    Some(d) => {
-                        let mut s = blocks.with_property(s, "axis", d.axis().name()).unwrap_or(s);
-                        s = blocks.with_property(s, "facing", d.name()).unwrap_or(s);
-                        s
-                    }
-                    None => blocks.rotate(s, random.next_int_bounded(4) as u8),
+                let d = match direction {
+                    Some(d) => *d,
+                    None => Direction::ALL[random.next_int_bounded(6) as usize],
+                };
+                let mut s = blocks.with_property(s, "axis", d.axis().name()).unwrap_or(s);
+                s = blocks.with_property(s, "facing", d.name()).unwrap_or(s);
+                if d.axis() != crate::structure::geom::Axis::Y {
+                    s = blocks.with_property(s, "horizontal_facing", d.name()).unwrap_or(s);
                 }
+                s
             }
             StateProvider::RuleBased { fallback, rules } => {
                 for (cond, then) in rules {

@@ -120,12 +120,9 @@ fn write_saved_seeds(path: &Path, entries: &[SavedSeed]) -> Result<(), String> {
         let _ = fs::remove_file(&temp);
         return Err(err.to_string());
     }
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(path);
-        if let Err(err) = fs::rename(&temp, path) {
-            let _ = fs::remove_file(&temp);
-            return Err(err.to_string());
-        }
+    if let Err(err) = mcseedr_core::paths::replace_file(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(err.to_string());
     }
     Ok(())
 }

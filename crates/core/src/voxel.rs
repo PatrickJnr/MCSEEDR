@@ -158,6 +158,7 @@ pub struct AtlasImage {
     pub entity_mask: u128,
     pub entity_tall_mask: u128,
     pub animations: Vec<AtlasAnimation>,
+    pub layer_tiles: [u16; 4],
     pub end_sky: Option<DetailTexture>,
     pub fx: Option<DetailTexture>,
     pub clouds: Option<DetailTexture>,

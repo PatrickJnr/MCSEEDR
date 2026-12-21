@@ -281,6 +281,12 @@ impl Builder {
         let mip_levels = build_mip_levels(&self.atlas, ATLAS_SIZE);
         let white_u = (ATLAS_PAD as f32 + TILE_SIZE as f32 * 0.5) / ATLAS_SIZE as f32;
         let white_v = white_u;
+        let layer_tiles = [
+            self.tile_for_texture("env_end_gateway_beam").unwrap_or(0),
+            self.tile_for_texture("env_beacon_beam").unwrap_or(0),
+            self.tile_for_texture("env_conduit_wind").unwrap_or(0),
+            self.tile_for_texture("env_smoke").unwrap_or(0),
+        ];
         let atlas = AtlasImage {
             id: NEXT_ATLAS_ID.fetch_add(1, Ordering::Relaxed),
             width: ATLAS_SIZE,
@@ -296,6 +302,7 @@ impl Builder {
             entity_mask,
             entity_tall_mask,
             animations: std::mem::take(&mut self.animations),
+            layer_tiles,
             end_sky,
             fx,
             clouds,

@@ -1254,10 +1254,11 @@ impl ShPiece {
                 let south_frame = ctx.bs("end_portal_frame").with("facing", "south");
                 let east_frame = ctx.bs("end_portal_frame").with("facing", "east");
                 let west_frame = ctx.bs("end_portal_frame").with("facing", "west");
-                let all_eyes = true;
-                let eyes = [true; 12];
-                for eye in eyes.iter() {
-                    let _ = random.next_float() > 0.9 && *eye;
+                let mut all_eyes = true;
+                let mut eyes = [false; 12];
+                for eye in eyes.iter_mut() {
+                    *eye = random.next_float() > 0.9;
+                    all_eyes &= *eye;
                 }
 
                 ctx.place_block(

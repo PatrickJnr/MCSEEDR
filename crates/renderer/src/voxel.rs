@@ -272,11 +272,7 @@ impl<'a> Sampler<'a> {
             .map(|block| {
                 block.opaque
                     || block.fluid == fluid
-                    || (fluid == VoxelFluid::Water
-                        && block.plant_tile != 0
-                        && !block.full_cube
-                        && !block.air
-                        && !block.cactus)
+                    || (fluid == VoxelFluid::Water && block.waterlogged)
             })
             .unwrap_or(false)
     }
@@ -1329,7 +1325,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [fx * 0.25 + 0.25, fz * 0.25 + 0.25],
                     [fx * 0.25, fz * 0.25 + 0.25],
                 ],
-                30.0,
+                40.0,
             );
         }
         2 => {
@@ -1341,11 +1337,11 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                 fy + 16.0,
                 0.35,
                 4.0,
-                31.0,
+                41.0,
             );
         }
         3 => {
-            layer_prism(mesh, fx + 0.5, fz + 0.5, fy + 1.0, 2048.0, 0.22, 16.0, 32.0);
+            layer_prism(mesh, fx + 0.5, fz + 0.5, fy + 1.0, 2048.0, 0.22, 16.0, 42.0);
         }
         4 => {
             let lo = [fx + 0.2, fy + 0.2, fz + 0.2];
@@ -1407,7 +1403,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                 ),
             ];
             for (corners, uvs) in faces {
-                layer_quad(mesh, corners, uvs, 34.0);
+                layer_quad(mesh, corners, uvs, 44.0);
             }
         }
         5 => {
@@ -1426,7 +1422,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [cx - r, y1, cz],
                 ],
                 uv,
-                33.0,
+                43.0,
             );
             layer_quad(
                 mesh,
@@ -1437,7 +1433,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [cx, y1, cz - r],
                 ],
                 uv,
-                33.0,
+                43.0,
             );
         }
         _ => {}
@@ -1582,9 +1578,12 @@ pub fn mesh_gpu_chunk(
                         .max(block.emission as f32 / 15.0);
                     (sky, glow)
                 };
+                let plant_here = block.plant_tile != 0 && !block.full_cube;
+                if plant_here {
+                    push_plant(&mut mesh, x, y, z, &block, mapping, sky, glow);
+                }
                 if block.fluid == VoxelFluid::None {
-                    if block.plant_tile != 0 && !block.full_cube {
-                        push_plant(&mut mesh, x, y, z, &block, mapping, sky, glow);
+                    if plant_here {
                         continue;
                     }
                     let mut handled_model = false;
@@ -1665,13 +1664,26 @@ pub fn mesh_gpu_chunk(
                         if sampler.blocks_fluid(next[0], next[1], next[2], block.fluid) {
                             continue;
                         }
-                        let (textured, uvs) = tile_uvs(&block, face_index, mapping);
-                        let base = if textured {
-                            if face_index == 2 {
-                                block.top_tint
-                            } else {
-                                block.tint
-                            }
+                        let tile = if block.fluid_tile != 0 {
+                            block.fluid_tile
+                        } else {
+                            block.face_tiles[face_index]
+                        };
+                        let (textured, uvs) = match mapping {
+                            Some(mapping) if tile != 0 => (true, mapping.tile_uv(tile)),
+                            Some(mapping) => (false, mapping.white_quad()),
+                            None => (false, WHITE_QUAD),
+                        };
+                        let base = if block.fluid == VoxelFluid::Water {
+                            sampler.blended_biome_tint(x, y, z, 4).unwrap_or(
+                                if block.tint == [255, 255, 255] {
+                                    [52, 104, 220]
+                                } else {
+                                    block.tint
+                                },
+                            )
+                        } else if textured {
+                            block.tint
                         } else {
                             block.color
                         };
@@ -2457,6 +2469,117 @@ mod tests {
                 assert!((vertex.light - 1.0).abs() < 1e-4);
                 assert!(vertex.glow.abs() < 1e-4);
             }
+        }
+    }
+
+    #[test]
+    fn water_surface_covers_water_plants() {
+        let mut water_blocks = Vec::new();
+        let mut plant_blocks = Vec::new();
+        for z in 7..=9 {
+            for x in 7..=9 {
+                let block = water();
+                water_blocks.push((x, 1, z, block));
+                if x == 8 && z == 8 {
+                    plant_blocks.push((
+                        x,
+                        1,
+                        z,
+                        VoxelBlock {
+                            fluid: VoxelFluid::Water,
+                            plant_tile: 12,
+                            ..block
+                        },
+                    ));
+                } else {
+                    plant_blocks.push((x, 1, z, block));
+                }
+            }
+        }
+        let plain = Single {
+            origin: (0, 0),
+            blocks: water_blocks,
+        };
+        let planted = Single {
+            origin: (0, 0),
+            blocks: plant_blocks,
+        };
+        let plain_sources: [Option<&dyn VoxelSource>; 9] =
+            [None, None, None, None, Some(&plain), None, None, None, None];
+        let planted_sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&planted),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let plain_mesh = mesh_gpu_chunk(&plain_sources, &GpuMeshOptions::default());
+        let planted_mesh = mesh_gpu_chunk(&planted_sources, &GpuMeshOptions::default());
+        assert!(plain_mesh.opaque.is_empty());
+        assert!(!planted_mesh.opaque.is_empty());
+        assert_eq!(
+            planted_mesh.translucent.vertices.len(),
+            plain_mesh.translucent.vertices.len()
+        );
+        assert_eq!(
+            planted_mesh.translucent.triangle_count(),
+            plain_mesh.translucent.triangle_count()
+        );
+        let top = 1.0 + 8.0 / 9.0;
+        let top_faces = planted_mesh
+            .translucent
+            .vertices
+            .iter()
+            .filter(|vertex| (vertex.position[1] - top).abs() < 1e-4)
+            .count();
+        assert!(top_faces >= 9 * 4);
+    }
+
+    #[test]
+    fn end_portal_layer_avoids_entity_animation_codes() {
+        let portal = VoxelBlock {
+            color: [20, 5, 35],
+            air: false,
+            opaque: false,
+            full_cube: false,
+            fluid: VoxelFluid::None,
+            face_tiles: [0; 6],
+            plant_tile: 0,
+            tint: [255, 255, 255],
+            top_tint: [255, 255, 255],
+            cactus: false,
+            model_id: 0,
+            waterlogged: false,
+            emission: 15,
+            fluid_tile: 0,
+            layer: 1,
+            tint_kind: 0,
+        };
+        let center = Single {
+            origin: (0, 0),
+            blocks: vec![(4, 3, 4, portal)],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&center),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
+        assert!(mesh.opaque.is_empty());
+        assert_eq!(mesh.translucent.vertices.len(), 8);
+        for vertex in &mesh.translucent.vertices {
+            assert!((vertex.anim - 40.0).abs() < 1e-4);
+            assert!((vertex.position[1] - 3.75).abs() < 1e-4);
         }
     }
 

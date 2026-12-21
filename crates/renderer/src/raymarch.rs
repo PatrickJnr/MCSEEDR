@@ -7,6 +7,7 @@ pub const RAYMARCH_FLAG_LAVA: u32 = 2;
 pub const RAYMARCH_FLAG_OPAQUE: u32 = 4;
 pub const RAYMARCH_FLAG_FULL_CUBE: u32 = 8;
 pub const RAYMARCH_FLAG_WATERLOGGED: u32 = 16;
+pub const RAYMARCH_FLAG_LAYER: u32 = 32;
 
 pub const RAYMARCH_BRICK: u32 = 16;
 pub const RAYMARCH_BRICK_VOXELS: usize = 4096;
@@ -120,6 +121,41 @@ impl RaymarchWorldBuilder {
         let brick = (self.brick_voxels.len() / RAYMARCH_BRICK_VOXELS) as u32;
         self.brick_index[slot] = brick;
         self.brick_voxels.extend_from_slice(voxels);
+    }
+
+    pub fn put_voxel(&mut self, x: i32, y: i32, z: i32, value: u32) {
+        let rx = x - self.origin[0];
+        let ry = y - self.origin[1];
+        let rz = z - self.origin[2];
+        if rx < 0
+            || ry < 0
+            || rz < 0
+            || rx as u32 >= self.size[0]
+            || ry as u32 >= self.size[1]
+            || rz as u32 >= self.size[2]
+        {
+            return;
+        }
+        let bx = rx as u32 / RAYMARCH_BRICK;
+        let by = ry as u32 / RAYMARCH_BRICK;
+        let bz = rz as u32 / RAYMARCH_BRICK;
+        let slot = ((bz * self.brick_dims[1] + by) * self.brick_dims[0] + bx) as usize;
+        let brick = if self.brick_index[slot] == u32::MAX {
+            let brick = (self.brick_voxels.len() / RAYMARCH_BRICK_VOXELS) as u32;
+            self.brick_voxels
+                .resize(self.brick_voxels.len() + RAYMARCH_BRICK_VOXELS, 0);
+            self.brick_index[slot] = brick;
+            brick
+        } else {
+            self.brick_index[slot]
+        };
+        let lx = (rx as u32 % RAYMARCH_BRICK) as usize;
+        let ly = (ry as u32 % RAYMARCH_BRICK) as usize;
+        let lz = (rz as u32 % RAYMARCH_BRICK) as usize;
+        let index = brick as usize * RAYMARCH_BRICK_VOXELS + (ly * 16 + lz) * 16 + lx;
+        if let Some(cell) = self.brick_voxels.get_mut(index) {
+            *cell = value;
+        }
     }
 
     pub fn finish(self) -> RaymarchWorld {

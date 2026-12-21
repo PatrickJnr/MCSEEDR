@@ -10,7 +10,17 @@ anyhow.workspace = true
 bytemuck.workspace = true
 mcseedr-core.workspace = true
 png.workspace = true
-wgpu.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "metal"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
 
 [dev-dependencies]
+mcseedr-java.workspace = true
 naga = { version = "30", features = ["wgsl-in"] }
+pollster = "1"

@@ -297,7 +297,9 @@ pub fn report_with_cache_dir(cache_dir: &Path) -> CacheReport {
     let total_bytes = categories.iter().map(|item| item.bytes).sum();
     let safe_bytes = categories
         .iter()
-        .filter(|item| item.id == "chunk-cache" || item.id == "autoplay-temp")
+        .filter(|item| {
+            item.id == "chunk-cache" || item.id == "mesh-cache" || item.id == "autoplay-temp"
+        })
         .map(|item| item.bytes)
         .sum();
     CacheReport {
@@ -337,15 +339,39 @@ fn clean_version_cache(cache_dir: &Path) -> CacheCleanup {
     total
 }
 
-pub fn clear_safe() -> Result<CacheCleanup, String> {
-    let mut total = clean_directory(&default_cache_dir().join("chunk-cache"));
-    let mesh = clean_directory(&default_cache_dir().join("mesh-cache"));
+pub fn clear_safe_in(cache_dir: &Path) -> CacheCleanup {
+    let mut total = clean_directory(&cache_dir.join("chunk-cache"));
+    let mesh = clean_directory(&cache_dir.join("mesh-cache"));
     total.files += mesh.files;
     total.bytes += mesh.bytes;
     let autoplay = clean_autoplay_temp();
     total.files += autoplay.files;
     total.bytes += autoplay.bytes;
-    Ok(total)
+    total
+}
+
+pub fn clear_safe() -> Result<CacheCleanup, String> {
+    Ok(clear_safe_in(&default_cache_dir()))
+}
+
+pub fn clear_cache_category_in(category: &str, cache_dir: &Path) -> Result<CacheCleanup, String> {
+    let normalized = category.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "safe" | "default" => Ok(clear_safe_in(cache_dir)),
+        "chunk-cache" => Ok(clean_directory(&cache_dir.join("chunk-cache"))),
+        "mesh-cache" => Ok(clean_directory(&cache_dir.join("mesh-cache"))),
+        "player-skins" => Ok(clean_directory(&cache_dir.join("player-skins"))),
+        "version-cache" => Ok(clean_version_cache(cache_dir)),
+        "jars" | "mappings" | "autoplay-temp" | "all" => Err(format!(
+            "category {normalized} uses the default MCSEEDR folders and cannot be cleared with --cache-dir"
+        )),
+        "saved-data" | "exports" | "saved-seeds" => Err(format!(
+            "category {normalized} is protected and is never cleared"
+        )),
+        other => Err(format!(
+            "unknown cache category {other}; use safe, chunk-cache, mesh-cache, player-skins, version-cache, jars, mappings, autoplay-temp, all or stats"
+        )),
+    }
 }
 
 pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
@@ -380,7 +406,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
             "category {normalized} is protected and is never cleared"
         )),
         other => Err(format!(
-            "unknown cache category {other}; use safe, chunk-cache, player-skins, autoplay-temp, version-cache, jars, mappings, all or stats"
+            "unknown cache category {other}; use safe, chunk-cache, mesh-cache, player-skins, autoplay-temp, version-cache, jars, mappings, all or stats"
         )),
     }
 }
@@ -394,6 +420,41 @@ mod tests {
         assert!(clear_category("saved-data").is_err());
         assert!(clear_category("exports").is_err());
         assert!(clear_category("not-a-category").is_err());
+    }
+
+    #[test]
+    fn report_uses_requested_cache_dir_for_categories() {
+        let dir = env::temp_dir().join(format!("mcseedr-cache-report-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("chunk-cache")).unwrap();
+        fs::create_dir_all(dir.join("mesh-cache")).unwrap();
+        fs::create_dir_all(dir.join("custom-version")).unwrap();
+        fs::write(dir.join("chunk-cache").join("a.bin"), [1u8; 5]).unwrap();
+        fs::write(dir.join("mesh-cache").join("b.bin"), [2u8; 7]).unwrap();
+        fs::write(dir.join("custom-version").join("c.bin"), [3u8; 3]).unwrap();
+        let report = report_with_cache_dir(&dir);
+        let chunk = report
+            .categories
+            .iter()
+            .find(|entry| entry.id == "chunk-cache")
+            .unwrap();
+        assert_eq!(chunk.path, dir.join("chunk-cache"));
+        assert_eq!((chunk.files, chunk.bytes), (1, 5));
+        let mesh = report
+            .categories
+            .iter()
+            .find(|entry| entry.id == "mesh-cache")
+            .unwrap();
+        assert_eq!(mesh.path, dir.join("mesh-cache"));
+        assert_eq!((mesh.files, mesh.bytes), (1, 7));
+        let version = report
+            .categories
+            .iter()
+            .find(|entry| entry.id == "version-cache")
+            .unwrap();
+        assert_eq!(version.path, dir);
+        assert_eq!((version.files, version.bytes), (1, 3));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

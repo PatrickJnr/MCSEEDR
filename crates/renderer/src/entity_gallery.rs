@@ -960,6 +960,7 @@ mod tests {
             mip_levels: vec![pixels],
             entity_mask: (1u128 << ENTITY_KINDS.len()) - 1,
             animations: Vec::new(),
+            layer_tiles: [0; 4],
             entity_tall_mask: (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
             end_sky: None,
             fx: None,

@@ -1,5 +1,5 @@
 use chunker_data::McVersion;
-use mcseedr_core::{AtlasMapping, ChunkPos, Dimension, Seed, VoxelSource};
+use mcseedr_core::{AtlasMapping, ChunkPos, Dimension, Seed, VoxelBlock, VoxelFluid, VoxelSource};
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
     DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, MESH_CACHE_REVISION,
@@ -7,9 +7,10 @@ use mcseedr_java::{
 };
 use mcseedr_renderer::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS,
-    RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_WATER,
-    RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld, RaymarchWorldBuilder, RenderChunk,
-    Vertex, mesh_gpu_chunk, mesh_gpu_lod_with, model_version_key,
+    RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_OPAQUE,
+    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld,
+    RaymarchWorldBuilder, RenderChunk, Vertex, mesh_gpu_chunk, mesh_gpu_lod_with,
+    model_version_key,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -694,14 +695,12 @@ pub struct ChunkStreamer {
     trace_mesh_hits: u64,
     trace_mesh_regenerated: u64,
     raymarch_cache: Option<(u64, Arc<RaymarchWorld>)>,
+    ray_fixture: Vec<(i32, i32, i32, VoxelBlock)>,
 }
 
 impl ChunkStreamer {
     pub fn new() -> Self {
-        let workers = thread::available_parallelism()
-            .map(|value| value.get())
-            .unwrap_or(4)
-            .clamp(2, 8);
+        let workers = crate::helpers::ui_stream_threads();
         let queue = Arc::new(Queue {
             jobs: Mutex::new(JobQueue {
                 high: VecDeque::new(),
@@ -775,6 +774,7 @@ impl ChunkStreamer {
             trace_mesh_hits: 0,
             trace_mesh_regenerated: 0,
             raymarch_cache: None,
+            ray_fixture: Vec::new(),
         }
     }
 
@@ -1606,6 +1606,11 @@ impl ChunkStreamer {
         }
     }
 
+    pub fn set_ray_fixture(&mut self, blocks: Vec<(i32, i32, i32, VoxelBlock)>) {
+        self.ray_fixture = blocks;
+        self.raymarch_cache = None;
+    }
+
     pub fn raymarch_world(&mut self, cut: Option<i32>) -> Arc<RaymarchWorld> {
         let Some(config) = self.config.as_ref() else {
             return Arc::new(RaymarchWorld::empty());
@@ -1635,13 +1640,20 @@ impl ChunkStreamer {
         for chunk in &chunks {
             chunk.position.hash(&mut hasher);
         }
+        for (x, y, z, block) in &self.ray_fixture {
+            x.hash(&mut hasher);
+            y.hash(&mut hasher);
+            z.hash(&mut hasher);
+            block.color.hash(&mut hasher);
+            block.layer.hash(&mut hasher);
+        }
         let signature = hasher.finish();
         if let Some((cached, world)) = &self.raymarch_cache
             && *cached == signature
         {
             return world.clone();
         }
-        let world = Arc::new(build_raymarch_world(&chunks, cut));
+        let world = Arc::new(build_raymarch_world(&chunks, cut, &self.ray_fixture));
         self.raymarch_cache = Some((signature, world.clone()));
         world
     }
@@ -1863,7 +1875,11 @@ fn pack_rgb(color: [u8; 3]) -> u32 {
     (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
 }
 
-fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> RaymarchWorld {
+fn build_raymarch_world(
+    chunks: &[Arc<ChunkData>],
+    cut: Option<i32>,
+    fixture: &[(i32, i32, i32, VoxelBlock)],
+) -> RaymarchWorld {
     let Some(first) = chunks.first() else {
         return RaymarchWorld::empty();
     };
@@ -2035,7 +2051,11 @@ fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> Raymarch
                         let Some(entry) = palette.get(palette_index as usize) else {
                             continue;
                         };
-                        if entry.air || (!entry.full_cube && entry.fluid == FluidKind::None) {
+                        if entry.air
+                            || (!entry.full_cube
+                                && entry.fluid == FluidKind::None
+                                && entry.layer == 0)
+                        {
                             continue;
                         }
                         let (tint, top_tint) = if entry.tint_kind == 0 {
@@ -2064,6 +2084,9 @@ fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> Raymarch
                         if entry.waterlogged {
                             flags |= RAYMARCH_FLAG_WATERLOGGED;
                         }
+                        if entry.layer != 0 {
+                            flags |= RAYMARCH_FLAG_LAYER;
+                        }
                         let material = RaymarchMaterial {
                             base_color: pack_rgb(entry.color),
                             tint: pack_rgb(tint),
@@ -2077,6 +2100,7 @@ fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> Raymarch
                             plant_tile: u32::from(entry.plant_tile),
                             fluid_tile: u32::from(entry.fluid_tile),
                             flags,
+                            pad0: u32::from(entry.layer),
                             ..Default::default()
                         };
                         let material_id = builder.intern_material(material);
@@ -2105,6 +2129,53 @@ fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> Raymarch
                 builder.set_brick(chunk_bx, section, chunk_bz, &brick);
             }
         }
+    }
+    for (x, y, z, block) in fixture {
+        if block.air {
+            continue;
+        }
+        let water = matches!(block.fluid, VoxelFluid::Water);
+        let lava = matches!(block.fluid, VoxelFluid::Lava);
+        let mut flags = (u32::from(block.emission) & 0xFF) << 8;
+        if water {
+            flags |= RAYMARCH_FLAG_WATER;
+        }
+        if lava {
+            flags |= RAYMARCH_FLAG_LAVA;
+        }
+        if block.opaque {
+            flags |= RAYMARCH_FLAG_OPAQUE;
+        }
+        if block.full_cube {
+            flags |= RAYMARCH_FLAG_FULL_CUBE;
+        }
+        if block.waterlogged {
+            flags |= RAYMARCH_FLAG_WATERLOGGED;
+        }
+        if block.layer != 0 {
+            flags |= RAYMARCH_FLAG_LAYER;
+        }
+        let material = RaymarchMaterial {
+            base_color: pack_rgb(block.color),
+            tint: pack_rgb(block.tint),
+            top_tint: pack_rgb(block.top_tint),
+            tiles0: u32::from(block.face_tiles[0]) | (u32::from(block.face_tiles[1]) << 16),
+            tiles1: u32::from(block.face_tiles[2]) | (u32::from(block.face_tiles[3]) << 16),
+            tiles2: u32::from(block.face_tiles[4]) | (u32::from(block.face_tiles[5]) << 16),
+            plant_tile: u32::from(block.plant_tile),
+            fluid_tile: u32::from(block.fluid_tile),
+            flags,
+            pad0: u32::from(block.layer),
+            ..Default::default()
+        };
+        let material_id = builder.intern_material(material);
+        if material_id == 0 {
+            continue;
+        }
+        let sky: f32 = if block.emission > 0 || lava { 1.0 } else { 0.5 };
+        let sky_byte = (sky * 255.0).round() as u32;
+        let light_bits = (u32::from(block.emission) & 0x0f) << 24;
+        builder.put_voxel(*x, *y, *z, material_id | (sky_byte << 16) | light_bits);
     }
     builder.finish()
 }

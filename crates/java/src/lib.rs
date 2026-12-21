@@ -537,7 +537,6 @@ fn describe_block(
         && !cactus
         && appearance.model.is_none();
     let opaque = full_cube && !is_leaves(path) && flags.can_occlude() && !plant;
-    let render_fluid = if plant { FluidKind::None } else { fluid };
     let model_id = if let Some(model) = appearance.model.as_ref() {
         if let Some(index) = models
             .iter()
@@ -587,7 +586,7 @@ fn describe_block(
         air,
         opaque,
         full_cube,
-        fluid: render_fluid,
+        fluid,
         face_tiles: if plant { [0; 6] } else { appearance.face_tiles },
         plant_tile: if plant { appearance.plant_tile } else { 0 },
         cactus,
@@ -655,18 +654,37 @@ impl VoxelSource for ChunkData {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct OpenVersionCacheKey {
     version: String,
     jar_path: PathBuf,
     jar_len: u64,
-    jar_modified: Option<std::time::SystemTime>,
+    jar_sha1: [u8; 20],
     textures: usize,
 }
 
 struct OpenVersionCacheEntry {
     key: OpenVersionCacheKey,
     data: Arc<Java263Data>,
+}
+
+fn hash_file_sha1(path: &Path) -> Option<[u8; 20]> {
+    use sha1::{Digest, Sha1};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha1::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).ok()?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let digest = hasher.finalize();
+    let mut out = [0u8; 20];
+    out.copy_from_slice(&digest);
+    Some(out)
 }
 
 fn open_version_cache_key(
@@ -679,7 +697,7 @@ fn open_version_cache_key(
         version: version.id().to_string(),
         jar_path: jar.to_path_buf(),
         jar_len: metadata.len(),
-        jar_modified: metadata.modified().ok(),
+        jar_sha1: hash_file_sha1(jar)?,
         textures: textures
             .map(|textures| Arc::as_ptr(textures) as usize)
             .unwrap_or(0),
@@ -798,6 +816,22 @@ impl Java263Data {
 
     pub fn jar_origin(&self) -> &str {
         &self.jar_origin
+    }
+
+    pub fn block_state_string(&self, entry: &BlockEntry) -> String {
+        let state = BlockState(entry.state);
+        let info = self.registries.blocks.block_info_of(state);
+        if info.default_state == state {
+            return info.name.to_string();
+        }
+        let props: Vec<String> = self
+            .registries
+            .blocks
+            .properties(state)
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}"))
+            .collect();
+        format!("{}[{}]", info.name, props.join(","))
     }
 
     fn structure_data(&self) -> Result<(Arc<StructureRegistry>, Arc<TemplateManager>), String> {
@@ -1856,6 +1890,138 @@ impl Java263Generator {
         Ok(sites)
     }
 
+    pub fn find_structure_attempts(
+        &self,
+        kind: StructureKind,
+        center_x: f64,
+        center_z: f64,
+        radius: f64,
+        limit: usize,
+    ) -> Result<Vec<StructureLocation>> {
+        if let Some(note) = kind.non_structure_note() {
+            bail!(note);
+        }
+        if !center_x.is_finite() || !center_z.is_finite() || !radius.is_finite() {
+            bail!("structure search inputs must be finite numbers");
+        }
+        if limit == 0 || radius < 0.0 {
+            return Ok(Vec::new());
+        }
+        if kind.is_world_spawn() {
+            return self.find_structures(kind, center_x, center_z, radius, 0.0, limit);
+        }
+        let center_cx_f = (center_x / 16.0).floor();
+        let center_cz_f = (center_z / 16.0).floor();
+        let radius_chunks_f = (radius / 16.0).ceil().max(0.0);
+        if !(-100_000_000.0..=100_000_000.0).contains(&center_cx_f)
+            || !(-100_000_000.0..=100_000_000.0).contains(&center_cz_f)
+            || radius_chunks_f > 2_000_000.0
+        {
+            bail!("structure search area is outside the supported range");
+        }
+        let center_cx = center_cx_f as i32;
+        let center_cz = center_cz_f as i32;
+        let radius_chunks = radius_chunks_f as i32;
+        let Some(structures) = &self.structures else {
+            return Ok(Vec::new());
+        };
+        let registry = &structures.registry;
+        let possible = self.generator.biome_source.possible_biomes();
+        let matching: HashSet<usize> = registry
+            .structures
+            .iter()
+            .enumerate()
+            .filter(|(_, structure)| structure_family_matches(kind, structure.id.path()))
+            .filter(|(_, structure)| structure.biomes.iter().any(|b| possible.contains(b)))
+            .map(|(index, _)| index)
+            .collect();
+        if matching.is_empty() {
+            bail!(
+                "the loaded jar has no {} structure for this dimension",
+                kind.label()
+            );
+        }
+        let mut candidates: HashSet<(i32, i32)> = HashSet::new();
+        let mut grid_cells = 0usize;
+        for (set_index, set) in registry.sets.iter().enumerate() {
+            if !set
+                .structures
+                .iter()
+                .any(|(structure, _)| matching.contains(structure))
+            {
+                continue;
+            }
+            match &set.placement.kind {
+                PlacementKind::RandomSpread { spacing, .. } => {
+                    let spacing = (*spacing).max(1);
+                    let min_gx = (center_cx - radius_chunks).div_euclid(spacing);
+                    let max_gx = (center_cx + radius_chunks).div_euclid(spacing);
+                    let min_gz = (center_cz - radius_chunks).div_euclid(spacing);
+                    let max_gz = (center_cz + radius_chunks).div_euclid(spacing);
+                    let cells = i64::from(max_gx - min_gx + 1)
+                        .checked_mul(i64::from(max_gz - min_gz + 1))
+                        .unwrap_or(i64::MAX);
+                    let cells = usize::try_from(cells).unwrap_or(usize::MAX);
+                    grid_cells = grid_cells.saturating_add(cells);
+                    if grid_cells > 2_500_000 {
+                        bail!("search area is too large; reduce the radius");
+                    }
+                    for gz in min_gz..=max_gz {
+                        for gx in min_gx..=max_gx {
+                            if let Some((cx, cz)) = set.placement.potential_chunk(
+                                structures.seed,
+                                gx * spacing,
+                                gz * spacing,
+                            ) {
+                                candidates.insert((cx, cz));
+                            }
+                        }
+                    }
+                }
+                PlacementKind::ConcentricRings { .. } => {
+                    if let Some(list) = structures.ring_positions(&self.generator).get(&set_index) {
+                        for &(cx, cz) in list {
+                            if (cx - center_cx).abs() <= radius_chunks + 32
+                                && (cz - center_cz).abs() <= radius_chunks + 32
+                            {
+                                candidates.insert((cx, cz));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let id = format!("minecraft:{}", kind.id());
+        let mut attempts: Vec<StructureLocation> = Vec::new();
+        for (cx, cz) in candidates {
+            let x = i64::from(cx) * 16 + 8;
+            let z = i64::from(cz) * 16 + 8;
+            let distance = {
+                let dx = x as f64 - center_x;
+                let dz = z as f64 - center_z;
+                (dx * dx + dz * dz).sqrt()
+            };
+            if distance > radius {
+                continue;
+            }
+            attempts.push(StructureLocation {
+                kind,
+                id: id.clone(),
+                x,
+                y: 0,
+                z,
+                distance,
+            });
+        }
+        attempts.sort_by(|a, b| {
+            a.distance
+                .partial_cmp(&b.distance)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        attempts.truncate(limit);
+        Ok(attempts)
+    }
+
     pub fn verify_structure_location(
         &self,
         kind: StructureKind,
@@ -2862,6 +3028,23 @@ mod tests {
     use super::*;
     use crate::disk_cache::StructureCacheRequest;
     use mcseedr_core::default_cache_dir;
+
+    #[test]
+    fn open_version_cache_key_hashes_jar_contents() {
+        let dir = std::env::temp_dir().join(format!("mcseedr-jarhash-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let jar = dir.join("server.jar");
+        std::fs::write(&jar, b"first-jar-contents").unwrap();
+        let first = open_version_cache_key(McVersion::V26_3, &jar, None).unwrap();
+        let same = open_version_cache_key(McVersion::V26_3, &jar, None).unwrap();
+        assert_eq!(first, same);
+        std::fs::write(&jar, b"other-jar-contents").unwrap();
+        let second = open_version_cache_key(McVersion::V26_3, &jar, None).unwrap();
+        assert_ne!(first.jar_sha1, second.jar_sha1);
+        assert_ne!(first, second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn block_colors_are_stable() {
@@ -4066,7 +4249,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0xe8b9f5609b5b6ae6,
+                0xbf4806a9aebcfc0b,
             ),
             (
                 "26.3",
@@ -4093,7 +4276,7 @@ mod tests {
                 Dimension::Overworld,
                 1,
                 12,
-                0xc6b1086995f3e992,
+                0x33c6fef04f37742d,
             ),
             (
                 "26.3",
@@ -4156,7 +4339,7 @@ mod tests {
                 Dimension::Overworld,
                 1,
                 12,
-                0x7ce8eea9140652f4,
+                0x9ec6bf650653e0a1,
             ),
             (
                 "1.20.4",

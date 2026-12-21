@@ -179,6 +179,9 @@ impl BlockTextures {
     }
 
     fn resolve_state(&self, block_path: &str, properties: &[(&str, &str)]) -> StateAppearance {
+        if matches!(block_path, "end_portal" | "end_gateway") {
+            return StateAppearance::default();
+        }
         if block_path == "seagrass"
             && let Some(tile) = self.tiles.get("seagrass")
         {

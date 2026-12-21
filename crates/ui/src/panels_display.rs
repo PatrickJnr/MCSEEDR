@@ -131,11 +131,18 @@ impl McseedrApp {
             hint(
                 ui,
                 &format!(
-                    "Safe to clear: {:.1} MiB. Protected jars, mappings, saved seeds and exports stay.",
+                    "Safe to clear: {:.1} MiB. Jars and mappings clear only by explicit category; saved seeds and exports stay.",
                     report.safe_bytes as f64 / 1_048_576.0
                 ),
             );
         });
+        if !self.cache_message.is_empty() {
+            ui.label(
+                egui::RichText::new(&self.cache_message)
+                    .color(c_accent())
+                    .size(12.0),
+            );
+        }
         section_label(ui, "Data folders");
         for item in &report.categories {
             card(ui, |ui| {
@@ -149,6 +156,10 @@ impl McseedrApp {
                                 .color(c_warn())
                                 .size(11.0),
                         );
+                        if ui.small_button("Clear").clicked() {
+                            self.cache_clear_category = Some(item.id);
+                            self.cache_confirm = true;
+                        }
                     }
                 });
                 ui.label(format!(
@@ -166,28 +177,44 @@ impl McseedrApp {
         }
         ui.add_space(6.0);
         if self.cache_confirm {
-            ui.label(
-                egui::RichText::new("Clear chunk cache and autoplay temp data? Saved seeds, settings, exports, cached jars and mappings stay.")
-                    .color(c_warn())
-                    .size(12.0),
-            );
+            let confirmation = match self.cache_clear_category {
+                Some(id) => report
+                    .categories
+                    .iter()
+                    .find(|item| item.id == id)
+                    .map(|item| format!("Clear {} at {}? This cannot be undone.", item.label, item.path.display()))
+                    .unwrap_or_else(|| "Clear this cache category?".to_string()),
+                None => "Clear chunk cache, mesh cache and autoplay temp data? Saved seeds, settings, exports, cached jars and mappings stay.".to_string(),
+            };
+            ui.label(egui::RichText::new(confirmation).color(c_warn()).size(12.0));
             ui.horizontal(|ui| {
                 if ui
                     .add(
-                        egui::Button::new(egui::RichText::new("Confirm clear").strong().color(c_accent_text()))
-                            .fill(c_error())
-                            .min_size(egui::vec2(0.0, 28.0)),
+                        egui::Button::new(
+                            egui::RichText::new("Confirm clear")
+                                .strong()
+                                .color(c_accent_text()),
+                        )
+                        .fill(c_error())
+                        .min_size(egui::vec2(0.0, 28.0)),
                     )
                     .clicked()
                 {
-                    match cache_data::clear_safe() {
+                    let cleared = match self.cache_clear_category {
+                        Some(id) => cache_data::clear_category(id),
+                        None => cache_data::clear_safe(),
+                    };
+                    match cleared {
                         Ok(cleaned) => {
                             self.cache_message = format!(
-                                "Cleared {} file(s), {:.1} MiB. Saved data, jars and mappings kept.",
+                                "Cleared {} file(s), {:.1} MiB.",
                                 cleaned.files,
                                 cleaned.bytes as f64 / 1_048_576.0
                             );
-                            let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
+                            let cache = ChunkDiskCache::new(
+                                &default_cache_dir(),
+                                DEFAULT_CHUNK_CACHE_BYTES,
+                            );
                             self.chunk_cache_stats = cache.stats();
                             self.chunk_cache_checked = Some(Instant::now());
                             self.cache_report = Some(cache_data::report());
@@ -195,14 +222,17 @@ impl McseedrApp {
                         Err(err) => self.cache_message = err,
                     }
                     self.cache_confirm = false;
+                    self.cache_clear_category = None;
                 }
                 if secondary_button(ui, "Cancel").clicked() {
                     self.cache_confirm = false;
+                    self.cache_clear_category = None;
                 }
             });
         } else {
             ui.horizontal(|ui| {
                 if ui.button("Clear cache").clicked() {
+                    self.cache_clear_category = None;
                     self.cache_confirm = true;
                 }
                 if secondary_button(ui, "Refresh sizes").clicked() {
@@ -210,15 +240,8 @@ impl McseedrApp {
                 }
             });
         }
-        if !self.cache_message.is_empty() {
-            ui.label(
-                egui::RichText::new(&self.cache_message)
-                    .color(c_accent())
-                    .size(12.0),
-            );
-        }
         ui.label(
-            egui::RichText::new("Old-revision chunk cache files prune on start. The chunk cache has a 512 MiB cap with oldest-first eviction. Autoplay temp data is removed when a run ends. CLI: mcseedr cache --action stats|trim|clear [--category safe|chunk-cache|autoplay-temp|version-cache|jars|mappings|all].")
+            egui::RichText::new("Old-revision chunk cache files prune on start. The chunk cache has a 2 GiB cap with oldest-first eviction. Autoplay temp data is removed when a run ends. CLI: mcseedr cache --action stats|trim|clear [--category safe|chunk-cache|mesh-cache|player-skins|autoplay-temp|version-cache|jars|mappings|all].")
                 .color(c_muted())
                 .size(11.5),
         );

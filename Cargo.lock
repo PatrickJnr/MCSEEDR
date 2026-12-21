@@ -1563,6 +1563,7 @@ dependencies = [
  "mcseedr-core",
  "png 0.17.16",
  "serde_json",
+ "sha1",
  "zip",
 ]
 
@@ -1573,8 +1574,10 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "mcseedr-core",
+ "mcseedr-java",
  "naga",
  "png 0.17.16",
+ "pollster",
  "wgpu",
 ]
 

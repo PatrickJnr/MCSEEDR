@@ -3,9 +3,10 @@ pub use structures::{BatchStructureRow, structure_rows_for_saved_seed, structure
 
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::McVersion;
+use mcseedr_core::cache::{default_jars_dir as core_jars_dir, exports_dir as core_export_dir};
 use mcseedr_core::{
-    Aspect, CapabilityLevel, Dimension, Edition, Seed, VersionEntry, VoxelBlock, VoxelFluid,
-    default_cache_dir, find, for_edition, manifest_id,
+    Aspect, CapabilityLevel, DetailTexture, Dimension, Edition, Seed, VersionEntry, VoxelBlock,
+    VoxelFluid, default_cache_dir, find, for_edition, manifest_id,
 };
 use mcseedr_cubiomes::{CubiomesGenerator, GenFlags, GridPos, biome_color, shaded_relief_color};
 use mcseedr_java::{BlockTextures, Java263Data, SurfaceTile};
@@ -105,23 +106,11 @@ pub struct ExportSummary {
 }
 
 pub fn default_jars_dir() -> PathBuf {
-    if let Some(value) = std::env::var_os("MCSEEDR_JARS_DIR")
-        && !value.is_empty()
-    {
-        return PathBuf::from(value);
-    }
-    let cache = default_cache_dir();
-    cache
-        .parent()
-        .map(|parent| parent.join("jars"))
-        .unwrap_or_else(|| cache.join("jars"))
+    core_jars_dir()
 }
 
 pub fn default_export_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(|home| PathBuf::from(home).join("Pictures").join("MCSEEDR"))
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    core_export_dir()
 }
 
 pub fn auto_scale(chunksize: u32) -> u32 {
@@ -1001,10 +990,7 @@ fn download_jar<F: FnMut(ExportProgress)>(
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    if dest.exists() {
-        let _ = fs::remove_file(dest);
-    }
-    if let Err(err) = fs::rename(&tmp, dest) {
+    if let Err(err) = mcseedr_core::paths::replace_file(&tmp, dest) {
         let _ = fs::remove_file(&tmp);
         return Err(err).with_context(|| format!("moving {} into place", dest.display()));
     }
@@ -1453,15 +1439,31 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()>
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
+    if let Err(err) = mcseedr_core::paths::replace_file(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err).with_context(|| format!("moving {} into place", path.display()));
     }
     Ok(())
 }
+
+const PORTAL_COLORS: [[f32; 3]; 16] = [
+    [0.022087, 0.098399, 0.110818],
+    [0.011892, 0.095924, 0.089485],
+    [0.027636, 0.101689, 0.100326],
+    [0.046564, 0.109883, 0.114838],
+    [0.064901, 0.117696, 0.097189],
+    [0.063761, 0.086895, 0.123646],
+    [0.084817, 0.111994, 0.166380],
+    [0.097489, 0.154120, 0.091064],
+    [0.106152, 0.131144, 0.195191],
+    [0.097721, 0.110188, 0.187229],
+    [0.133516, 0.138278, 0.148582],
+    [0.070006, 0.243332, 0.235792],
+    [0.196766, 0.142899, 0.214696],
+    [0.047281, 0.315338, 0.321970],
+    [0.204675, 0.390010, 0.302066],
+    [0.080955, 0.314821, 0.661491],
+];
 
 struct TileCache {
     atlas: Vec<u8>,
@@ -1469,6 +1471,9 @@ struct TileCache {
     atlas_height: usize,
     cell_size: usize,
     pad: usize,
+    layer_tiles: [u16; 4],
+    end_sky: Option<DetailTexture>,
+    fx: Option<DetailTexture>,
 }
 
 impl TileCache {
@@ -1489,6 +1494,9 @@ impl TileCache {
             atlas_height,
             cell_size,
             pad,
+            layer_tiles: textures.atlas.layer_tiles,
+            end_sky: textures.atlas.end_sky.clone(),
+            fx: textures.atlas.fx.clone(),
         }
     }
 
@@ -1515,6 +1523,72 @@ impl TileCache {
             [self.atlas[idx], self.atlas[idx + 1], self.atlas[idx + 2]],
             self.atlas[idx + 3],
         )
+    }
+
+    fn detail_sample(texture: Option<&DetailTexture>, u: f32, v: f32) -> Option<[f32; 3]> {
+        let texture = texture?;
+        let width = texture.width as usize;
+        let height = texture.height as usize;
+        if width == 0 || height == 0 || texture.rgba.len() < width * height * 4 {
+            return None;
+        }
+        let x = (u.rem_euclid(1.0) * width as f32).floor() as usize % width;
+        let y = (v.rem_euclid(1.0) * height as f32).floor() as usize % height;
+        let offset = (y * width + x) * 4;
+        Some([
+            texture.rgba[offset] as f32 / 255.0,
+            texture.rgba[offset + 1] as f32 / 255.0,
+            texture.rgba[offset + 2] as f32 / 255.0,
+        ])
+    }
+
+    fn portal_top(&self, scale: u32, sx: u32, sy: u32) -> Option<[u8; 3]> {
+        let (tx, ty) = self.texel(scale, sx, sy);
+        let u = (tx as f32 + 0.5) / 16.0;
+        let v = 1.0 - (ty as f32 + 0.5) / 16.0;
+        let sky = Self::detail_sample(self.end_sky.as_ref(), u, v)?;
+        let mut color = [
+            sky[0] * PORTAL_COLORS[0][0],
+            sky[1] * PORTAL_COLORS[0][1],
+            sky[2] * PORTAL_COLORS[0][2],
+        ];
+        let s = u * 0.5 + 0.25;
+        let t = v * 0.5 + 0.25;
+        for (index, palette) in PORTAL_COLORS.iter().enumerate() {
+            let layer = (index + 1) as f32;
+            let tx_layer = s + 17.0 / layer;
+            let ty_layer = t + (2.0 + layer / 1.5) * 3.0;
+            let angle = ((layer * layer * 4321.0 + layer * 9.0) * 2.0).to_radians();
+            let scale_layer = (4.5 - layer / 4.0) * 2.0;
+            let (sin, cos) = angle.sin_cos();
+            let uv = [
+                (scale_layer * (tx_layer * cos - ty_layer * sin)).rem_euclid(1.0),
+                (scale_layer * (tx_layer * sin + ty_layer * cos)).rem_euclid(1.0),
+            ];
+            let tex = Self::detail_sample(self.fx.as_ref(), uv[0], uv[1])?;
+            color[0] += tex[0] * palette[0];
+            color[1] += tex[1] * palette[1];
+            color[2] += tex[2] * palette[2];
+        }
+        Some([
+            (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        ])
+    }
+
+    fn gateway_top(&self, scale: u32, sx: u32, sy: u32) -> Option<[u8; 3]> {
+        let tile = self.layer_tiles[0];
+        if tile == 0 {
+            return None;
+        }
+        let (tx, ty) = self.texel(scale, sx, sy);
+        let (rgb, _) = self.atlas_rgba(tile, tx, ty);
+        Some([
+            (rgb[0] as f32 * 0.55 * 1.2).round().clamp(0.0, 255.0) as u8,
+            (rgb[1] as f32 * 0.3 * 1.2).round().clamp(0.0, 255.0) as u8,
+            (rgb[2] as f32 * 0.95 * 1.2).round().clamp(0.0, 255.0) as u8,
+        ])
     }
 
     fn sample_ground(&self, tile: u16, scale: u32, sx: u32, sy: u32) -> [u8; 3] {
@@ -1561,6 +1635,16 @@ fn sample_block_top(
     sx: u32,
     sy: u32,
 ) -> [u8; 3] {
+    if block.layer == 1
+        && let Some(rgb) = cache.portal_top(scale, sx, sy)
+    {
+        return rgb;
+    }
+    if block.layer == 2
+        && let Some(rgb) = cache.gateway_top(scale, sx, sy)
+    {
+        return rgb;
+    }
     let tile = block.face_tiles[2];
     if tile != 0 {
         apply_tint(cache.sample_ground(tile, scale, sx, sy), block.top_tint)
@@ -1661,6 +1745,12 @@ mod tests {
     }
 
     #[test]
+    fn export_defaults_use_core_paths() {
+        assert_eq!(default_jars_dir(), mcseedr_core::cache::default_jars_dir());
+        assert_eq!(default_export_dir(), mcseedr_core::cache::exports_dir());
+    }
+
+    #[test]
     fn biome_tint_multiplies_export_texels() {
         assert_eq!(apply_tint([200, 100, 50], [255, 255, 255]), [200, 100, 50]);
         assert_eq!(apply_tint([200, 100, 50], [128, 160, 200]), [100, 63, 39]);
@@ -1710,6 +1800,45 @@ mod tests {
                 .0
                 .iter()
                 .any(|pixel| pixel[1] > pixel[0])
+        );
+    }
+
+    #[test]
+    fn top_down_export_draws_end_portal_and_gateway_fx() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let mut base = VoxelBlock::untextured([12, 34, 56], false, false, VoxelFluid::None);
+        base.layer = 1;
+        let portal = SurfaceTile {
+            base_block_x: 0,
+            base_block_z: 0,
+            size: 1,
+            columns: vec![column(base, None, None)],
+        };
+        base.layer = 2;
+        let gateway = SurfaceTile {
+            base_block_x: 0,
+            base_block_z: 0,
+            size: 1,
+            columns: vec![column(base, None, None)],
+        };
+        let portal_pixels = render_surface_tile(&portal, &textures, 16);
+        let gateway_pixels = render_surface_tile(&gateway, &textures, 16);
+        assert_ne!(portal_pixels, gateway_pixels);
+        assert!(
+            portal_pixels
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|pixel| pixel[2] > pixel[0] + 15 || pixel[1] > pixel[0] + 15)
+        );
+        assert!(
+            gateway_pixels
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .any(|pixel| pixel[2] > pixel[0] + 20)
         );
     }
 

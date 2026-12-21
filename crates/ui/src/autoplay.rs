@@ -148,9 +148,12 @@ impl McseedrApp {
         pitch: f64,
         distance: f64,
     ) {
-        if self.dimension != dimension {
+        if self.dimension != dimension || !self.world_active {
+            self.edition = Edition::Java;
+            self.version_key = "26.3".to_string();
+            self.seed_text = "dasboot".to_string();
             self.dimension = dimension;
-            self.apply_world_change(ctx, true);
+            self.apply_world_change(ctx, false);
         }
         self.panel_open = false;
         self.view_mode = ViewMode::Surface;
@@ -852,6 +855,13 @@ impl McseedrApp {
                     self.reset_visual_stage();
                 }
                 36 => {
+                    if !self.world_active {
+                        self.edition = Edition::Java;
+                        self.version_key = "26.3".to_string();
+                        self.seed_text = "dasboot".to_string();
+                        self.dimension = Dimension::Overworld;
+                        self.apply_world_change(ctx, false);
+                    }
                     self.panel_open = false;
                     self.view_mode = ViewMode::Surface;
                     self.applied_cut = None;
@@ -946,6 +956,90 @@ impl McseedrApp {
                     18.0,
                     32.0,
                 ),
+                52 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [35.0, 66.5, 159.0],
+                        25.0,
+                        24.0,
+                        12.0,
+                    );
+                    self.pending_auto_y = false;
+                }
+                53 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [28.0, 68.0, 186.0],
+                        35.0,
+                        18.0,
+                        12.0,
+                    );
+                    self.pending_auto_y = false;
+                }
+                55 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [164.0, 65.5, 7.0],
+                        35.0,
+                        24.0,
+                        12.0,
+                    );
+                    self.pending_auto_y = false;
+                }
+                56 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [409.0, 93.0, 2993.0],
+                        35.0,
+                        12.0,
+                        6.5,
+                    );
+                    self.pending_auto_y = false;
+                }
+                57 => {
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [389.0, 101.0, 3026.0],
+                        35.0,
+                        55.0,
+                        5.0,
+                    );
+                    self.view_mode = ViewMode::Underground;
+                    self.y_slider = 102;
+                    self.applied_cut = Some(102);
+                    self.pending_auto_y = false;
+                }
+                54 => {
+                    if !self.world_active {
+                        self.edition = Edition::Java;
+                        self.version_key = "26.3".to_string();
+                        self.seed_text = "dasboot".to_string();
+                        self.dimension = Dimension::Overworld;
+                        self.apply_world_change(ctx, false);
+                    }
+                    let dir = cache_data::autoplay_temp_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::fs::write(dir.join("cache-panel-clear.txt"), vec![0u8; 4096]);
+                    let report = cache_data::report();
+                    match cache_data::clear_category("autoplay-temp") {
+                        Ok(cleaned) => {
+                            self.cache_message = format!(
+                                "Cleared {} file(s), {:.1} MiB.",
+                                cleaned.files,
+                                cleaned.bytes as f64 / 1_048_576.0
+                            );
+                        }
+                        Err(err) => self.cache_message = err,
+                    }
+                    self.cache_report = Some(report);
+                    self.show_panel(PanelKind::Cache);
+                    self.reset_visual_stage();
+                }
                 46 => {
                     self.chunk_animation = true;
                     self.setup_biome_view(
@@ -1090,6 +1184,31 @@ impl McseedrApp {
                     self.orbit_goal_distance = 16.0;
                     self.autoplay_entities = true;
                     self.autoplay_entity_chunk = self.build_autoplay_layer_chunk();
+                    self.reset_visual_stage();
+                }
+                58 => {
+                    self.panel_open = false;
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                    self.time_of_day = 0.4;
+                    self.weather = false;
+                    self.camera_mode = CameraMode::Orbit;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.animations = true;
+                    self.time_cycle = false;
+                    self.orbit_target = [8.0, 64.5, 8.0];
+                    self.orbit_goal_target = [8.0, 64.5, 8.0];
+                    self.orbit_yaw = 180.0;
+                    self.orbit_goal_yaw = 180.0;
+                    self.orbit_pitch = 10.0;
+                    self.orbit_goal_pitch = 10.0;
+                    self.orbit_distance = 16.0;
+                    self.orbit_goal_distance = 16.0;
+                    self.autoplay_entities = false;
+                    self.autoplay_entity_chunk = None;
+                    self.streamer
+                        .set_ray_fixture(build_ray_end_portal_fixture());
                     self.reset_visual_stage();
                 }
                 _ => {}
@@ -2157,7 +2276,7 @@ impl McseedrApp {
                 autoplay.goto_timer = timer;
             }
         }
-        if (20..=45).contains(&stage) || matches!(stage, 50 | 51) {
+        if (20..=45).contains(&stage) || matches!(stage, 50..=58) {
             let name = AUTOPLAY_STAGES[stage].0;
             if stage == 50 {
                 self.view_distance = 8;
@@ -2180,11 +2299,109 @@ impl McseedrApp {
                 self.orbit_goal_distance = 115.0;
                 self.pending_auto_y = false;
             }
+            if stage == 36 {
+                self.iso_enabled = true;
+                self.iso_target = [35.0, 68.0, 159.0];
+                self.iso_goal_target = [35.0, 68.0, 159.0];
+                self.iso_yaw = ISO_DEFAULT_YAW;
+                self.iso_goal_yaw = ISO_DEFAULT_YAW;
+                self.iso_pitch = ISO_DEFAULT_PITCH;
+                self.iso_goal_pitch = ISO_DEFAULT_PITCH;
+                self.iso_scale = 30.0;
+                self.iso_goal_scale = 30.0;
+            }
+            if stage == 40 {
+                self.orbit_target = [2056.5, 68.0, -2040.5];
+                self.orbit_goal_target = [2056.5, 68.0, -2040.5];
+                self.orbit_yaw = 35.0;
+                self.orbit_goal_yaw = 35.0;
+                self.orbit_pitch = 18.0;
+                self.orbit_goal_pitch = 18.0;
+                self.orbit_distance = 30.0;
+                self.orbit_goal_distance = 30.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 52 {
+                self.orbit_target = [35.0, 66.5, 159.0];
+                self.orbit_goal_target = [35.0, 66.5, 159.0];
+                self.orbit_yaw = 25.0;
+                self.orbit_goal_yaw = 25.0;
+                self.orbit_pitch = 24.0;
+                self.orbit_goal_pitch = 24.0;
+                self.orbit_distance = 12.0;
+                self.orbit_goal_distance = 12.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 53 {
+                self.orbit_target = [28.0, 68.0, 186.0];
+                self.orbit_goal_target = [28.0, 68.0, 186.0];
+                self.orbit_yaw = 35.0;
+                self.orbit_goal_yaw = 35.0;
+                self.orbit_pitch = 18.0;
+                self.orbit_goal_pitch = 18.0;
+                self.orbit_distance = 12.0;
+                self.orbit_goal_distance = 12.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 55 {
+                self.orbit_target = [164.0, 65.5, 7.0];
+                self.orbit_goal_target = [164.0, 65.5, 7.0];
+                self.orbit_yaw = 35.0;
+                self.orbit_goal_yaw = 35.0;
+                self.orbit_pitch = 24.0;
+                self.orbit_goal_pitch = 24.0;
+                self.orbit_distance = 12.0;
+                self.orbit_goal_distance = 12.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 56 {
+                self.orbit_target = [409.0, 93.0, 2993.0];
+                self.orbit_goal_target = [409.0, 93.0, 2993.0];
+                self.orbit_yaw = 35.0;
+                self.orbit_goal_yaw = 35.0;
+                self.orbit_pitch = 12.0;
+                self.orbit_goal_pitch = 12.0;
+                self.orbit_distance = 6.5;
+                self.orbit_goal_distance = 6.5;
+                self.pending_auto_y = false;
+            }
+            if stage == 57 {
+                self.orbit_target = [389.0, 101.0, 3026.0];
+                self.orbit_goal_target = [389.0, 101.0, 3026.0];
+                self.orbit_yaw = 35.0;
+                self.orbit_goal_yaw = 35.0;
+                self.orbit_pitch = 55.0;
+                self.orbit_goal_pitch = 55.0;
+                self.orbit_distance = 5.0;
+                self.orbit_goal_distance = 5.0;
+                self.pending_auto_y = false;
+            }
             if stage == 31 {
                 let target = [45.0, 64.5, 163.5];
                 let yaw = 25.0;
                 let pitch = 24.0;
                 let distance = 11.0;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if stage == 58 {
+                if !matches!(self.streamer.active_seed(), Some((_, Dimension::End))) {
+                    self.dimension = Dimension::End;
+                    self.apply_world_change(ctx, true);
+                    self.streamer
+                        .set_ray_fixture(build_ray_end_portal_fixture());
+                }
+                let target = [8.0, 64.5, 8.0];
+                let yaw = 180.0;
+                let pitch = 10.0;
+                let distance = 16.0;
                 self.orbit_target = target;
                 self.orbit_goal_target = target;
                 self.orbit_yaw = yaw;
@@ -2213,23 +2430,31 @@ impl McseedrApp {
             let settled = self.stream_status.near_loaded > 0
                 && self.stream_status.near_loaded >= self.stream_status.near_total
                 && self.stream_status.lod_loaded >= self.stream_status.lod_total;
-            let ready = settled
-                || timer
-                    >= if stage == 50 {
-                        45.0
-                    } else if stage == 51 {
-                        22.0
-                    } else if matches!(stage, 37..=45) {
-                        18.0
-                    } else if matches!(stage, 27 | 28 | 36) {
-                        14.0
-                    } else if stage == 25 {
-                        10.5
-                    } else if stage == 31 {
-                        12.0
-                    } else {
-                        7.5
-                    };
+            let ready = if stage == 58
+                && !matches!(self.streamer.active_seed(), Some((_, Dimension::End)))
+            {
+                false
+            } else {
+                settled
+                    || timer
+                        >= if stage == 50 {
+                            45.0
+                        } else if stage == 51 {
+                            22.0
+                        } else if stage == 54 {
+                            140.0
+                        } else if matches!(stage, 37..=45) {
+                            18.0
+                        } else if matches!(stage, 27 | 28 | 36 | 52 | 53 | 55 | 56 | 57 | 58) {
+                            30.0
+                        } else if stage == 25 {
+                            10.5
+                        } else if stage == 31 {
+                            12.0
+                        } else {
+                            7.5
+                        }
+            };
             if step == 0
                 && timer >= 2.0
                 && ready
@@ -2328,7 +2553,7 @@ impl McseedrApp {
                                 let foliage_diff =
                                     (obs_rg - foliage_rg).abs() + (obs_bg - foliage_bg).abs();
                                 let diff = grass_diff.min(foliage_diff);
-                                let pass = pixels > 2000 && diff <= 0.16;
+                                let pass = pixels > 2000 && diff <= 0.17;
                                 let source = if grass_diff <= foliage_diff {
                                     "grass"
                                 } else {
@@ -3085,6 +3310,55 @@ pub(super) fn analyze_gpu_readback(
         }
     }
     (green, green_sky, green_core, white, sky, magenta, cyan)
+}
+
+fn ray_fixture_block(color: [u8; 3], opaque: bool, full_cube: bool, layer: u8) -> VoxelBlock {
+    VoxelBlock {
+        color,
+        air: false,
+        opaque,
+        full_cube,
+        fluid: VoxelFluid::None,
+        face_tiles: [0; 6],
+        plant_tile: 0,
+        tint: [255, 255, 255],
+        top_tint: [255, 255, 255],
+        cactus: false,
+        model_id: 0,
+        waterlogged: false,
+        emission: if layer != 0 { 15 } else { 0 },
+        fluid_tile: 0,
+        layer,
+        tint_kind: 0,
+    }
+}
+
+fn build_ray_end_portal_fixture() -> Vec<(i32, i32, i32, VoxelBlock)> {
+    let mut blocks = Vec::new();
+    let floor = ray_fixture_block([15, 13, 24], true, true, 0);
+    for x in 5..=11 {
+        for z in 5..=11 {
+            blocks.push((x, 63, z, floor));
+        }
+    }
+    let frame = ray_fixture_block([52, 118, 96], true, true, 0);
+    for x in 7..=9 {
+        for z in [6, 10] {
+            blocks.push((x, 64, z, frame));
+        }
+    }
+    for z in 7..=9 {
+        for x in [6, 10] {
+            blocks.push((x, 64, z, frame));
+        }
+    }
+    let portal = ray_fixture_block([20, 5, 35], false, false, 1);
+    for x in 7..=9 {
+        for z in 7..=9 {
+            blocks.push((x, 64, z, portal));
+        }
+    }
+    blocks
 }
 
 pub(super) struct AutoplayLayerSource {

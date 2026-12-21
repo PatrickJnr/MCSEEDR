@@ -520,10 +520,39 @@ pub static VERSIONS: &[VersionEntry] = &[
     ),
 ];
 
+fn mojang_alias(id: &str) -> Option<&'static str> {
+    match id {
+        "b1.7" => Some("b1.7.3"),
+        "b1.8" => Some("b1.8.1"),
+        "1.2" => Some("1.2.5"),
+        "1.3" => Some("1.3.2"),
+        "1.4" => Some("1.4.7"),
+        "1.5" => Some("1.5.2"),
+        "1.6" => Some("1.6.4"),
+        "1.7" => Some("1.7.10"),
+        "1.8" => Some("1.8.9"),
+        "1.9" => Some("1.9.4"),
+        "1.10" => Some("1.10.2"),
+        "1.11" => Some("1.11.2"),
+        "1.12" => Some("1.12.2"),
+        "1.13" => Some("1.13.2"),
+        "1.14" => Some("1.14.4"),
+        "1.15" => Some("1.15.2"),
+        "1.16" => Some("1.16.5"),
+        "1.17" => Some("1.17.1"),
+        "1.18" => Some("1.18.2"),
+        "1.20" => Some("1.20.6"),
+        _ => None,
+    }
+}
+
 pub fn find(edition: Edition, id: &str) -> Option<&'static VersionEntry> {
-    VERSIONS
-        .iter()
-        .find(|entry| entry.edition == edition && entry.id.eq_ignore_ascii_case(id))
+    VERSIONS.iter().find(|entry| {
+        entry.edition == edition
+            && (entry.id.eq_ignore_ascii_case(id)
+                || (entry.edition == Edition::Java
+                    && mojang_alias(entry.id).is_some_and(|alias| alias.eq_ignore_ascii_case(id))))
+    })
 }
 
 pub fn for_edition(edition: Edition) -> impl Iterator<Item = &'static VersionEntry> {
@@ -534,29 +563,7 @@ pub fn for_edition(edition: Edition) -> impl Iterator<Item = &'static VersionEnt
 
 pub fn manifest_id(id: &str) -> Option<String> {
     let entry = find(Edition::Java, id)?;
-    let mapped = match entry.id {
-        "b1.7" => "b1.7.3",
-        "b1.8" => "b1.8.1",
-        "1.2" => "1.2.5",
-        "1.3" => "1.3.2",
-        "1.4" => "1.4.7",
-        "1.5" => "1.5.2",
-        "1.6" => "1.6.4",
-        "1.7" => "1.7.10",
-        "1.8" => "1.8.9",
-        "1.9" => "1.9.4",
-        "1.10" => "1.10.2",
-        "1.11" => "1.11.2",
-        "1.12" => "1.12.2",
-        "1.13" => "1.13.2",
-        "1.14" => "1.14.4",
-        "1.15" => "1.15.2",
-        "1.16" => "1.16.5",
-        "1.17" => "1.17.1",
-        "1.18" => "1.18.2",
-        "1.20" => "1.20.6",
-        other => other,
-    };
+    let mapped = mojang_alias(entry.id).unwrap_or(entry.id);
     Some(mapped.to_string())
 }
 
@@ -897,6 +904,29 @@ mod tests {
         assert_eq!(jar_version_ids("1.21.4"), vec!["1.21.4"]);
         assert_eq!(jar_version_ids("1.16"), vec!["1.16", "1.16.5"]);
         assert_eq!(jar_version_ids("unknown"), vec!["unknown"]);
+    }
+
+    #[test]
+    fn canonical_mojang_ids_resolve_to_registry_entries() {
+        assert_eq!(
+            find(Edition::Java, "1.20.6").map(|entry| entry.id),
+            Some("1.20")
+        );
+        assert_eq!(
+            find(Edition::Java, "1.18.2").map(|entry| entry.id),
+            Some("1.18")
+        );
+        assert_eq!(
+            find(Edition::Java, "1.7.10").map(|entry| entry.id),
+            Some("1.7")
+        );
+        assert_eq!(
+            find(Edition::Java, "b1.7.3").map(|entry| entry.id),
+            Some("b1.7")
+        );
+        assert_eq!(manifest_id("1.20.6").as_deref(), Some("1.20.6"));
+        assert_eq!(manifest_id("1.18.2").as_deref(), Some("1.18.2"));
+        assert!(find(Edition::Bedrock, "1.18.2").is_none());
     }
 
     #[test]

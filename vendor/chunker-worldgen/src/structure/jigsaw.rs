@@ -838,7 +838,6 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, config: &'c JigsawConfig)
                     placer.try_placing_children(ctx, &mut pieces, &mut frees, piece, free, depth);
                 }
             }
-            pieces.sort_by_key(|p| p.element.projection == Projection::Rigid);
             for p in pieces {
                 builder.add(Box::new(p));
             }

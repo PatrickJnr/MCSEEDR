@@ -475,30 +475,84 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
     return vec4<f32>(min(lit, vec3<f32>(1.0)), alpha);
 }
 
+const PORTAL_COLORS = array<vec3<f32>, 16>(
+    vec3<f32>(0.022087, 0.098399, 0.110818),
+    vec3<f32>(0.011892, 0.095924, 0.089485),
+    vec3<f32>(0.027636, 0.101689, 0.100326),
+    vec3<f32>(0.046564, 0.109883, 0.114838),
+    vec3<f32>(0.064901, 0.117696, 0.097189),
+    vec3<f32>(0.063761, 0.086895, 0.123646),
+    vec3<f32>(0.084817, 0.111994, 0.166380),
+    vec3<f32>(0.097489, 0.154120, 0.091064),
+    vec3<f32>(0.106152, 0.131144, 0.195191),
+    vec3<f32>(0.097721, 0.110188, 0.187229),
+    vec3<f32>(0.133516, 0.138278, 0.148582),
+    vec3<f32>(0.070006, 0.243332, 0.235792),
+    vec3<f32>(0.196766, 0.142899, 0.214696),
+    vec3<f32>(0.047281, 0.315338, 0.321970),
+    vec3<f32>(0.204675, 0.390010, 0.302066),
+    vec3<f32>(0.080955, 0.314821, 0.661491),
+);
+
+fn portal_projection(clip: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        clip.x * 0.5 + clip.w * 0.5,
+        clip.y * 0.5 + clip.w * 0.5,
+        clip.z,
+        clip.w,
+    );
+}
+
+fn portal_layer_uv(projected: vec4<f32>, layer: f32, game_time: f32) -> vec2<f32> {
+    let s = projected.x * 0.5 + projected.w * 0.25;
+    let t = projected.y * 0.5 + projected.w * 0.25;
+    let w = projected.w;
+    let tx = s + (17.0 / layer) * w;
+    let ty = t + ((2.0 + layer / 1.5) * (game_time * 1.5)) * w;
+    let angle = radians((layer * layer * 4321.0 + layer * 9.0) * 2.0);
+    let scale = (4.5 - layer / 4.0) * 2.0;
+    let c = cos(angle);
+    let s0 = sin(angle);
+    let uv = vec2<f32>(
+        scale * (tx * c - ty * s0) / max(w, 1e-6),
+        scale * (tx * s0 + ty * c) / max(w, 1e-6),
+    );
+    return fract(uv);
+}
+
 @fragment
 fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     if (in.fade < 0.999 && bayer4(in.clip.xy) >= in.fade) {
         discard;
     }
-    if (in.anim > 29.5) {
+    if (in.anim > 39.5) {
         let t = globals.params.z;
         let clock = globals.env3.z;
         let local = fract(in.uv);
         var layer_color = vec4<f32>(0.0);
-        if (in.anim < 30.5) {
-            let a = textureSampleLevel(fx_texture, fx_sampler, fract(local * 3.0 + vec2<f32>(clock * 0.004, clock * 0.007)), 0.0);
-            let b = textureSampleLevel(fx_texture, fx_sampler, fract(local * 5.0 + vec2<f32>(-clock * 0.006, clock * 0.009)), 0.0);
-            let c = textureSampleLevel(fx_texture, fx_sampler, fract(local * 2.0 + vec2<f32>(clock * 0.003, -clock * 0.005)), 0.0);
-            layer_color = vec4<f32>((a.rgb * 0.5 + b.gbr * 0.3 + c.brg * 0.2) * 0.95, 1.0);
-        } else if (in.anim < 31.5) {
+        if (in.anim < 40.5) {
+            let clip = globals.view_proj * vec4<f32>(in.rel, 1.0);
+            let projected = portal_projection(clip);
+            let sky_uv = projected.xy / vec2<f32>(max(projected.w, 1e-6));
+            let sky = textureSampleLevel(end_sky_texture, end_sky_sampler, fract(sky_uv), 0.0);
+            var color = sky.rgb * PORTAL_COLORS[0];
+            let game_time = clock;
+            for (var i = 0u; i < 16u; i = i + 1u) {
+                let layer = f32(i + 1u);
+                let uv = portal_layer_uv(projected, layer, game_time);
+                let tex = textureSampleLevel(fx_texture, fx_sampler, uv, 0.0);
+                color = color + tex.rgb * PORTAL_COLORS[i];
+            }
+            layer_color = vec4<f32>(color, 1.0);
+        } else if (in.anim < 41.5) {
             let uv = fract(local * vec2<f32>(2.0, 4.0) + vec2<f32>(0.0, clock * 0.15));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.x, uv), 0.0);
             layer_color = vec4<f32>(tex.rgb * vec3<f32>(0.55, 0.3, 0.95) * 1.2, 0.72);
-        } else if (in.anim < 32.5) {
+        } else if (in.anim < 42.5) {
             let uv = fract(local * vec2<f32>(1.0, 8.0) + vec2<f32>(0.0, clock * 0.3));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.y, uv), 0.0);
             layer_color = vec4<f32>(tex.rgb * vec3<f32>(0.85, 0.93, 1.0) * 1.4, 0.55);
-        } else if (in.anim < 33.5) {
+        } else if (in.anim < 43.5) {
             let smoke_uv = fract(local * 1.5 + vec2<f32>(sin(t * 0.8 + local.y * 6.0) * 0.03, -clock * 0.12));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.w, smoke_uv), 0.0);
             let fade = sin(local.y * 3.14159) * 0.8;
@@ -1196,6 +1250,93 @@ struct Hit {
 @group(2) @binding(6) var cloud_texture: texture_2d<f32>;
 @group(2) @binding(7) var cloud_sampler: sampler;
 @group(2) @binding(8) var celestial_texture: texture_2d<f32>;
+@group(2) @binding(4) var fx_texture: texture_2d<f32>;
+@group(2) @binding(5) var fx_sampler: sampler;
+
+const RAY_PORTAL_COLORS = array<vec3<f32>, 16>(
+    vec3<f32>(0.022087, 0.098399, 0.110818),
+    vec3<f32>(0.011892, 0.095924, 0.089485),
+    vec3<f32>(0.027636, 0.101689, 0.100326),
+    vec3<f32>(0.046564, 0.109883, 0.114838),
+    vec3<f32>(0.064901, 0.117696, 0.097189),
+    vec3<f32>(0.063761, 0.086895, 0.123646),
+    vec3<f32>(0.084817, 0.111994, 0.166380),
+    vec3<f32>(0.097489, 0.154120, 0.091064),
+    vec3<f32>(0.106152, 0.131144, 0.195191),
+    vec3<f32>(0.097721, 0.110188, 0.187229),
+    vec3<f32>(0.133516, 0.138278, 0.148582),
+    vec3<f32>(0.070006, 0.243332, 0.235792),
+    vec3<f32>(0.196766, 0.142899, 0.214696),
+    vec3<f32>(0.047281, 0.315338, 0.321970),
+    vec3<f32>(0.204675, 0.390010, 0.302066),
+    vec3<f32>(0.080955, 0.314821, 0.661491),
+);
+
+fn ray_portal_projection(clip: vec4<f32>) -> vec4<f32> {
+    return vec4<f32>(
+        clip.x * 0.5 + clip.w * 0.5,
+        clip.y * 0.5 + clip.w * 0.5,
+        clip.z,
+        clip.w,
+    );
+}
+
+fn ray_portal_uv(projected: vec4<f32>, layer: f32, game_time: f32) -> vec2<f32> {
+    let s = projected.x * 0.5 + projected.w * 0.25;
+    let t = projected.y * 0.5 + projected.w * 0.25;
+    let w = projected.w;
+    let tx = s + (17.0 / layer) * w;
+    let ty = t + ((2.0 + layer / 1.5) * (game_time * 1.5)) * w;
+    let angle = radians((layer * layer * 4321.0 + layer * 9.0) * 2.0);
+    let scale = (4.5 - layer / 4.0) * 2.0;
+    let c = cos(angle);
+    let s0 = sin(angle);
+    let uv = vec2<f32>(
+        scale * (tx * c - ty * s0) / max(w, 1e-6),
+        scale * (tx * s0 + ty * c) / max(w, 1e-6),
+    );
+    return fract(uv);
+}
+
+fn ray_layer_color(mat: RayMaterial, world_rel: vec3<f32>, local: vec3<f32>) -> vec3<f32> {
+    let layer = mat.pad0;
+    let clock = globals.env3.z;
+    if (layer == 1u) {
+        let clip = globals.view_proj * vec4<f32>(world_rel, 1.0);
+        let projected = ray_portal_projection(clip);
+        let sky_uv = projected.xy / vec2<f32>(max(projected.w, 1e-6));
+        let sky = textureSampleLevel(end_sky_texture, end_sky_sampler, fract(sky_uv), 0.0);
+        var color = sky.rgb * RAY_PORTAL_COLORS[0];
+        for (var i = 0u; i < 16u; i = i + 1u) {
+            let l = f32(i + 1u);
+            let uv = ray_portal_uv(projected, l, clock);
+            let tex = textureSampleLevel(fx_texture, fx_sampler, uv, 0.0);
+            color = color + tex.rgb * RAY_PORTAL_COLORS[i];
+        }
+        return color * 1.5;
+    }
+    if (layer == 2u) {
+        let uv = fract(local.xy * 2.0 + vec2<f32>(clock * 0.03, clock * 0.11));
+        let tex = textureSampleLevel(fx_texture, fx_sampler, uv, 0.0);
+        return vec3<f32>(0.05, 0.16, 0.14) + tex.rgb * vec3<f32>(0.25, 0.85, 0.65);
+    }
+    if (layer == 3u) {
+        let uv = fract(local.xz * vec2<f32>(2.0, 4.0) + vec2<f32>(0.0, clock * 0.15));
+        let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.y, uv), 0.0);
+        return tex.rgb * vec3<f32>(0.55, 0.3, 0.95) * 1.2;
+    }
+    if (layer == 4u) {
+        let uv = fract(local.xz * vec2<f32>(1.0, 8.0) + vec2<f32>(0.0, clock * 0.3));
+        let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.z, uv), 0.0);
+        return tex.rgb * vec3<f32>(0.85, 0.93, 1.0) * 1.4;
+    }
+    if (layer == 5u) {
+        let uv = fract(local.xz * 1.5 + vec2<f32>(0.0, -clock * 0.12));
+        let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.w, uv), 0.0);
+        return tex.rgb * 0.6;
+    }
+    return unpack_rgb(mat.base_color);
+}
 
 fn atlas_tile_uv(tile: f32, local: vec2<f32>) -> vec2<f32> {
     let size = max(globals.atlas_layout.x, 1.0);
@@ -1651,6 +1792,9 @@ fn shade_hit(mat: RayMaterial, hit: Hit, world_rel: vec3<f32>, view_dir: vec3<f3
     let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow, vec3<f32>(0.0), vec3<f32>(1.0));
     let face = face_from_normal(hit.normal);
     let local = fract(world_rel);
+    if (mat.flags & 32u) != 0u {
+        return ray_layer_color(mat, world_rel, local);
+    }
     var base = material_color(mat, face, local, is_water) * face_shade(face);
     if (globals.env.z > 0.5 && globals.env.z < 1.5) {
         base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -2229,6 +2373,31 @@ fn camera_order_changed(previous: &Camera, current: &Camera) -> bool {
         }
         _ => true,
     }
+}
+
+fn changed_translucent_orders(
+    chunks: &[RenderChunk],
+    gpu_chunks: &HashMap<u64, GpuChunk>,
+    camera: &Camera,
+) -> Vec<(u64, Vec<u32>)> {
+    let mut updates = Vec::new();
+    for chunk in chunks {
+        if chunk.mesh.translucent.indices.len() < 6 {
+            continue;
+        }
+        let Some(gpu_chunk) = gpu_chunks.get(&chunk.id) else {
+            continue;
+        };
+        if gpu_chunk.mesh_ptr != Arc::as_ptr(&chunk.mesh) as usize {
+            continue;
+        }
+        let order = sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
+        if order == gpu_chunk.translucent_order {
+            continue;
+        }
+        updates.push((chunk.id, order));
+    }
+    updates
 }
 
 fn upload_mesh(
@@ -3765,11 +3934,7 @@ impl VoxelRenderer {
             );
             let translucent_indices =
                 sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
-            let translucent_order = if chunk.mesh.has_entities {
-                translucent_indices.clone()
-            } else {
-                Vec::new()
-            };
+            let translucent_order = translucent_indices.clone();
             let translucent = upload_mesh(
                 device,
                 "chunk-water",
@@ -3818,29 +3983,13 @@ impl VoxelRenderer {
         uploaded
     }
 
-    fn resort_entity_chunks(
+    fn resort_translucent_chunks(
         &mut self,
         device: &wgpu::Device,
         chunks: &[RenderChunk],
         camera: &Camera,
     ) -> u64 {
-        let mut updates: Vec<(u64, Vec<u32>)> = Vec::new();
-        for chunk in chunks {
-            if !chunk.mesh.has_entities || chunk.mesh.translucent.indices.len() < 6 {
-                continue;
-            }
-            let Some(gpu_chunk) = self.gpu_chunks.get(&chunk.id) else {
-                continue;
-            };
-            if gpu_chunk.mesh_ptr != Arc::as_ptr(&chunk.mesh) as usize {
-                continue;
-            }
-            let order = sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
-            if order == gpu_chunk.translucent_order {
-                continue;
-            }
-            updates.push((chunk.id, order));
-        }
+        let updates = changed_translucent_orders(chunks, &self.gpu_chunks, camera);
         let mut resorted = 0u64;
         for (id, order) in updates {
             let Some(index_buffer) = upload_index_buffer(device, "chunk-water-resort", &order)
@@ -4172,7 +4321,7 @@ impl VoxelRenderer {
             .is_some_and(|previous| camera_order_changed(previous, camera))
             && self.last_resort.elapsed() >= RESORT_INTERVAL
         {
-            self.resort_count += self.resort_entity_chunks(device, chunks, camera);
+            self.resort_count += self.resort_translucent_chunks(device, chunks, camera);
             self.sort_camera = Some(*camera);
             self.last_resort = Instant::now();
         }
@@ -5369,6 +5518,77 @@ mod tests {
         assert!(!camera_order_changed(&base, &small));
         assert!(camera_order_changed(&base, &moved));
         assert!(camera_order_changed(&base, &turned));
+    }
+
+    #[test]
+    fn terrain_translucent_order_resorts_after_camera_move() {
+        use crate::mesh::Vertex;
+        use crate::voxel::GpuMesh;
+        let vertex = |position: [f32; 3], color: [u8; 4]| Vertex {
+            position,
+            color,
+            uv: [0.25, 0.25],
+            anim: 0.0,
+            light: 1.0,
+            glow: 0.0,
+            anim_pivot: [0.0; 3],
+            anim_parent: [0.0; 3],
+        };
+        let mesh = Arc::new(GpuChunkMesh {
+            origin: [0.0, 0.0, 0.0],
+            translucent: GpuMesh {
+                vertices: vec![
+                    vertex([-2.0, -2.0, 5.0], [255, 0, 0, 160]),
+                    vertex([2.0, -2.0, 5.0], [255, 0, 0, 160]),
+                    vertex([0.0, 2.0, 5.0], [255, 0, 0, 160]),
+                    vertex([-0.5, -0.5, 1.0], [0, 0, 255, 160]),
+                    vertex([0.5, -0.5, 1.0], [0, 0, 255, 160]),
+                    vertex([0.0, 0.5, 1.0], [0, 0, 255, 160]),
+                ],
+                indices: vec![0, 1, 2, 3, 4, 5],
+            },
+            ..GpuChunkMesh::default()
+        });
+        assert!(!mesh.has_entities);
+        let front = Camera::look_at([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], 60.0);
+        let back = Camera::look_at([0.0, 0.0, 10.0], [0.0, 0.0, 0.0], 60.0);
+        let initial = sort_translucent_indices(&mesh.translucent, mesh.origin, &front);
+        assert_eq!(initial, vec![0, 1, 2, 3, 4, 5]);
+        let mut gpu_chunks = HashMap::new();
+        gpu_chunks.insert(
+            7,
+            GpuChunk {
+                mesh_ptr: Arc::as_ptr(&mesh) as usize,
+                origin: mesh.origin,
+                bounds_min: [-1.0, -1.0, 1.0],
+                bounds_max: [1.0, 1.0, 5.0],
+                opaque_vb: None,
+                opaque_ib: None,
+                opaque_indices: 0,
+                translucent_vb: None,
+                translucent_ib: None,
+                translucent_indices: 6,
+                translucent_order: initial,
+                triangles: 2,
+                uploaded_at: Instant::now(),
+            },
+        );
+        let chunk = RenderChunk {
+            id: 7,
+            origin: mesh.origin,
+            bounds_min: [-1.0, -1.0, 1.0],
+            bounds_max: [1.0, 1.0, 5.0],
+            mesh: Arc::clone(&mesh),
+        };
+        let updates = changed_translucent_orders(std::slice::from_ref(&chunk), &gpu_chunks, &back);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].1, vec![3, 4, 5, 0, 1, 2]);
+        let alpha = 160.0 / 255.0;
+        let red_first = 255.0 * alpha * (1.0 - alpha);
+        let blue_first = 255.0 * alpha;
+        assert!(blue_first - red_first > 50.0);
+        gpu_chunks.get_mut(&7).unwrap().translucent_order = updates[0].1.clone();
+        assert!(changed_translucent_orders(&[chunk], &gpu_chunks, &back).is_empty());
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub enum Kind {
     Seagrass,
     /// `SeaPickleBlock`.
     SeaPickle,
+    Cactus,
+    CactusFlower,
     /// `MangrovePropaguleBlock` (hanging ones need supporting leaves above).
     Propagule,
     /// `LeafLitterBlock`: needs a sturdy top face below.
@@ -219,6 +221,10 @@ impl Behaviours {
                 (Kind::Seagrass, veg_support()?)
             } else if has("SeaPickleBlock") {
                 (Kind::SeaPickle, veg_support()?)
+            } else if has("CactusFlowerBlock") {
+                (Kind::CactusFlower, Support::None)
+            } else if has("CactusBlock") {
+                (Kind::Cactus, Support::None)
             } else if has("MangrovePropaguleBlock") {
                 (Kind::Propagule, veg_support()?)
             } else if has("LeafLitterBlock") {
@@ -369,6 +375,24 @@ pub fn can_survive(region: &Region, state: BlockState, pos: BlockPos) -> bool {
             }
         }
         Kind::Vegetation | Kind::Seagrass | Kind::SeaPickle => may_place_on(region, block, pos.below()),
+        Kind::Cactus => {
+            let below = region.get(pos.below());
+            if blocks.block_of(below) != block && !env.t.supports_cactus.contains(below) {
+                return false;
+            }
+            if blocks.flags(region.get(pos.above())).liquid() {
+                return false;
+            }
+            Direction::HORIZONTAL.iter().all(|d| {
+                let n = region.get(pos.relative(*d, 1));
+                !blocks.flags(n).is_solid() && !blocks.flags(n).is_lava_fluid()
+            })
+        }
+        Kind::CactusFlower => {
+            let below = region.get(pos.below());
+            env.t.supports_cactus.contains(below)
+                || env.t.support_override_cactus_flower.contains(below)
+        }
         Kind::Propagule => {
             if prop(blocks, state, "hanging") == Some("true") {
                 beh.supports_hanging_propagule.contains(region.get(pos.above()))
@@ -589,7 +613,12 @@ pub fn update_shape(
             }
             state
         }
-        Kind::Vegetation | Kind::Mushroom | Kind::SnowLayer | Kind::LeafLitter => {
+        Kind::Vegetation
+        | Kind::Mushroom
+        | Kind::SnowLayer
+        | Kind::LeafLitter
+        | Kind::Cactus
+        | Kind::CactusFlower => {
             if can_survive(region, state, pos) {
                 state
             } else {

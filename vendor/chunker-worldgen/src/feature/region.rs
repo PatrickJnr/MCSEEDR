@@ -307,14 +307,8 @@ impl<'a> Region<'a> {
         }
     }
 
-    /// Sky light at a position: chunks in the `features` step have no light data yet; vanilla's
-    /// sky light storage then answers 15 (dimensions with sky light), block light answers 0.
-    pub fn raw_brightness(&self, _p: BlockPos, darkening: i32) -> i32 {
-        if self.env.has_skylight {
-            (15 - darkening).max(0)
-        } else {
-            0
-        }
+    pub fn raw_brightness(&self, _p: BlockPos, _darkening: i32) -> i32 {
+        0
     }
 
     /// `getBrightness(LightLayer.BLOCK, pos)`.

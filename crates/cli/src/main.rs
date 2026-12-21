@@ -233,6 +233,8 @@ enum Command {
         data: DataArgs,
         #[arg(long)]
         json: bool,
+        #[arg(long)]
+        blocks: bool,
     },
     Render {
         #[arg(long)]
@@ -263,6 +265,10 @@ enum Command {
         fog_start: f64,
         #[arg(long, default_value_t = 360.0)]
         fog_end: f64,
+        #[arg(long, default_value_t = 0.0)]
+        time: f64,
+        #[arg(long)]
+        animate: bool,
         #[arg(long, allow_hyphen_values = true)]
         cut_y: Option<i32>,
         #[arg(long)]
@@ -905,9 +911,12 @@ fn cmd_structures(
         }
         let dimension = kind.default_dimension();
         let generator = data.generator(seed, dimension)?;
-        let sites =
-            generator.find_structures(kind, center_x, center_z, radius.max(0.0), 0.0, limit)?;
-        let verification = if verify {
+        let sites = if attempts_only {
+            generator.find_structure_attempts(kind, center_x, center_z, radius.max(0.0), limit)?
+        } else {
+            generator.find_structures(kind, center_x, center_z, radius.max(0.0), 0.0, limit)?
+        };
+        let verification = if verify && !attempts_only {
             sites
                 .first()
                 .map(|site| generator.verify_structure_location(kind, site))
@@ -917,6 +926,8 @@ fn cmd_structures(
         };
         let status = if kind.is_world_spawn() {
             "jar world spawn"
+        } else if attempts_only {
+            "jar placement attempt"
         } else {
             "jar structure start"
         };
@@ -955,6 +966,8 @@ fn cmd_structures(
                     "verification": verified,
                     "note": if kind.is_world_spawn() {
                         format!("Position comes from the official {} jar world spawn search and surface rules. World spawn is not a structure.", entry.id)
+                    } else if attempts_only {
+                        format!("Positions are raw placement attempts from the official {} server jar registry, not confirmed structure starts.", entry.id)
                     } else {
                         format!("Positions come from the official {} server jar structure registry, placement and structure starts.", entry.id)
                     },
@@ -1156,6 +1169,7 @@ fn cmd_structures(
             }
             rows.push(serde_json::json!({
                 "kind": kind.id(),
+                "dimension": "overworld",
                 "x": position.x,
                 "z": position.z,
                 "distance": (distance * 10.0).round() / 10.0,
@@ -1170,6 +1184,7 @@ fn cmd_structures(
                     "version": version.id,
                     "seed": seed.signed(),
                     "kind": kind.id(),
+                    "dimension": "overworld",
                     "first_estimate": {"x": estimate.x, "z": estimate.z},
                     "results": rows,
                     "note": "Stronghold positions come from the ring algorithm with biome checks. Not block-confirmed.",
@@ -1622,7 +1637,7 @@ fn cmd_slime(
         if edition == Edition::Bedrock {
             println!("level: Compatible (fixed Bedrock pattern, independent of the world seed)");
         } else {
-            println!("level: Compatible (slime chunks inside slime chunks are not included yet)");
+            println!("level: Compatible (exact Java slime chunk formula)");
         }
     }
     Ok(())
@@ -1717,6 +1732,7 @@ fn chunk_json(chunk: &ChunkData) -> serde_json::Value {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cmd_terrain(
     version_id: &str,
     seed_text: &str,
@@ -1725,6 +1741,7 @@ fn cmd_terrain(
     chunk_z: i64,
     data: &DataArgs,
     json: bool,
+    blocks_dump: bool,
 ) -> Result<()> {
     require_26_3(version_id)?;
     let seed = parse_java_seed(seed_text)?;
@@ -1735,6 +1752,27 @@ fn cmd_terrain(
     let chunk = generator.generate(chunk_x, chunk_z)?;
     let elapsed = started.elapsed().as_secs_f64();
     if json {
+        let mut chunk_value = chunk_json(&chunk);
+        if blocks_dump {
+            let mut entries: Vec<serde_json::Value> = Vec::new();
+            for y in chunk.min_y..chunk.min_y + chunk.height {
+                for local_z in 0..16 {
+                    for local_x in 0..16 {
+                        if let Some(entry) = chunk.block_at(local_x, y, local_z)
+                            && !entry.air
+                        {
+                            entries.push(serde_json::json!([
+                                chunk.position.block_x() + local_x as i64,
+                                y,
+                                chunk.position.block_z() + local_z as i64,
+                                world.block_state_string(entry),
+                            ]));
+                        }
+                    }
+                }
+            }
+            chunk_value["blocks"] = serde_json::Value::Array(entries);
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -1744,7 +1782,7 @@ fn cmd_terrain(
                 "server_jar": world.jar_origin(),
                 "accuracy": terrain_accuracy(version_id),
                 "elapsed_seconds": elapsed,
-                "chunk": chunk_json(&chunk),
+                "chunk": chunk_value,
             }))?
         );
         return Ok(());
@@ -1841,9 +1879,12 @@ fn cmd_render(
     height: u32,
     fog_start: f64,
     fog_end: f64,
+    time: f64,
+    animate: bool,
     cut_y: Option<i32>,
     out: &Path,
     client_jar: Option<&Path>,
+    jars_dir: Option<&Path>,
     data: &DataArgs,
     json: bool,
 ) -> Result<()> {
@@ -1854,9 +1895,10 @@ fn cmd_render(
         || !fov.is_finite()
         || !fog_start.is_finite()
         || !fog_end.is_finite()
+        || !time.is_finite()
     {
         bail!(
-            "--yaw, --pitch, --distance, --fov, --fog-start and --fog-end must be finite numbers"
+            "--yaw, --pitch, --distance, --fov, --fog-start, --fog-end and --time must be finite numbers"
         );
     }
     if !(0..=12).contains(&chunk_radius) {
@@ -1889,7 +1931,12 @@ fn cmd_render(
     let started = Instant::now();
     let textures = client_jar
         .and_then(BlockTextures::load_from_client_jar)
-        .or_else(|| BlockTextures::load_from_jars_dir(&default_jars_dir(), version_id))
+        .or_else(|| {
+            let dir = jars_dir
+                .map(Path::to_path_buf)
+                .unwrap_or_else(default_jars_dir);
+            BlockTextures::load_from_jars_dir(&dir, version_id)
+        })
         .or_else(BlockTextures::load);
     let world = load_data_textured(data, version_id, textures.clone())?;
     let generator = world.generator(seed, dimension)?;
@@ -1958,6 +2005,8 @@ fn cmd_render(
         fog_start,
         fog_end,
         near: 0.05,
+        time: time.max(0.0) as f32,
+        animate,
         ..RenderOptions::default()
     };
     let meshing_started = Instant::now();
@@ -1989,6 +2038,8 @@ fn cmd_render(
                 "render_triangles": {"opaque": image.opaque_triangles, "translucent": image.translucent_triangles},
                 "image": {"width": width, "height": height, "path": out.display().to_string()},
                 "camera": {"eye": [camera.eye[0], camera.eye[1], camera.eye[2]], "target": camera.target, "fov_y_deg": camera.fov_y_deg},
+                "time": time.max(0.0),
+                "animate": animate,
                 "seconds": {"generation": generation_seconds, "render": render_seconds, "total": total_seconds},
                 "accuracy": if textures.is_some() { "Textured software render of real terrain, jar block models, cross plants, waterlogged blocks, full 15-level lighting and simple entity stand-ins." } else { "Software render of real terrain and jar block models with registry fallback colors, cross plants, full 15-level lighting and simple entity stand-ins; no Minecraft assets were found." },
             }))?
@@ -2646,7 +2697,10 @@ fn run(cli: Cli) -> Result<()> {
             chunk_z,
             data,
             json,
-        } => cmd_terrain(&version, &seed, &dimension, chunk_x, chunk_z, &data, json),
+            blocks,
+        } => cmd_terrain(
+            &version, &seed, &dimension, chunk_x, chunk_z, &data, json, blocks,
+        ),
         Command::Render {
             version,
             seed,
@@ -2662,6 +2716,8 @@ fn run(cli: Cli) -> Result<()> {
             height,
             fog_start,
             fog_end,
+            time,
+            animate,
             cut_y,
             out,
             data,
@@ -2681,9 +2737,12 @@ fn run(cli: Cli) -> Result<()> {
             height,
             fog_start,
             fog_end,
+            time,
+            animate,
             cut_y,
             &out,
             cli.client_jar.as_deref(),
+            cli.jars_dir.as_deref(),
             &data,
             json,
         ),
@@ -2844,29 +2903,9 @@ fn cmd_cache(
         }
         "clear" | "reset" => {
             let chosen = category.unwrap_or("safe");
-            let cleaned = if cache_dir.is_some() && chosen.eq_ignore_ascii_case("chunk-cache") {
-                let stats = cache.stats();
-                cache
-                    .clear()
-                    .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
-                mcseedr_core::cache::CacheCleanup {
-                    files: stats.files,
-                    bytes: stats.bytes,
-                }
-            } else if cache_dir.is_some() && chosen.eq_ignore_ascii_case("safe") {
-                let stats = cache.stats();
-                cache
-                    .clear()
-                    .with_context(|| format!("clearing chunk cache {}", cache.root().display()))?;
-                let temp = mcseedr_core::cache::clean_autoplay_temp();
-                mcseedr_core::cache::CacheCleanup {
-                    files: stats.files + temp.files,
-                    bytes: stats.bytes + temp.bytes,
-                }
-            } else if cache_dir.is_some() {
-                anyhow::bail!(
-                    "--cache-dir with clear only supports chunk-cache and safe; other categories use the default MCSEEDR folders"
-                );
+            let cleaned = if cache_dir.is_some() {
+                mcseedr_core::cache::clear_cache_category_in(chosen, &base)
+                    .map_err(|err| anyhow!(err))?
             } else {
                 mcseedr_core::cache::clear_category(chosen).map_err(|err| anyhow!(err))?
             };
@@ -2875,6 +2914,8 @@ fn cmd_cache(
                 "mappings" => mcseedr_core::cache::default_mappings_dir(),
                 "version-cache" | "all" => default_cache_dir(),
                 "autoplay-temp" => mcseedr_core::cache::autoplay_temp_dir(),
+                "mesh-cache" => base.join("mesh-cache"),
+                "player-skins" => base.join("player-skins"),
                 _ => cache.root().to_path_buf(),
             };
             if json {

@@ -299,6 +299,7 @@ pub(super) fn is_translucent_block(block_path: &str) -> bool {
         || block_path == "glass_pane"
         || block_path == "slime_block"
         || block_path == "honey_block"
+        || block_path == "nether_portal"
         || block_path.contains("stained_glass")
 }
 

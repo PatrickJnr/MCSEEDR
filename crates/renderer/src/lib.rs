@@ -30,9 +30,9 @@ pub use raster::{
     render_meshes, write_png, write_png_rgba,
 };
 pub use raymarch::{
-    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_OPAQUE,
-    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld,
-    RaymarchWorldBuilder,
+    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
+    RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial,
+    RaymarchWorld, RaymarchWorldBuilder,
 };
 pub use voxel::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk, mesh_gpu_lod,

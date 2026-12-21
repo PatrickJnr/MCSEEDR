@@ -78,7 +78,7 @@ const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 52] = [
+const AUTOPLAY_STAGES: [(&str, f32); 59] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -115,7 +115,7 @@ const AUTOPLAY_STAGES: [(&str, f32); 52] = [
     ("view-sunset-glow", 6.5),
     ("view-night-stars", 6.5),
     ("view-dawn-glow", 6.5),
-    ("view-isometric-village", 14.0),
+    ("view-isometric-village", 35.0),
     ("biome-desert", 20.0),
     ("biome-badlands", 20.0),
     ("biome-jungle", 20.0),
@@ -131,6 +131,13 @@ const AUTOPLAY_STAGES: [(&str, f32); 52] = [
     ("ghast-motion-sequence", 12.0),
     ("default-high-vista", 65.0),
     ("default-village-far", 26.0),
+    ("view-desert-farm", 35.0),
+    ("view-desert-cactus", 35.0),
+    ("cache-panel-clear", 150.0),
+    ("view-desert-mushrooms", 35.0),
+    ("view-mansion-grass", 35.0),
+    ("view-mansion-flowers", 35.0),
+    ("view-ray-end-portal", 40.0),
 ];
 
 const PANELS: [(PanelKind, &str); 12] = [
@@ -607,6 +614,7 @@ struct McseedrApp {
     chunk_cache_checked: Option<Instant>,
     cache_report: Option<cache_data::CacheReport>,
     cache_confirm: bool,
+    cache_clear_category: Option<&'static str>,
     cache_message: String,
     trace_draw_logged: bool,
     trace_full_logged: bool,
@@ -1036,6 +1044,7 @@ impl McseedrApp {
             chunk_cache_checked: None,
             cache_report: None,
             cache_confirm: false,
+            cache_clear_category: None,
             cache_message: String::new(),
             trace_draw_logged: false,
             trace_full_logged: false,

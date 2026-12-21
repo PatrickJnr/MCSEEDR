@@ -143,6 +143,8 @@ known_tags! {
     supports_vegetation => "supports_vegetation",
     supports_sugar_cane => "supports_sugar_cane",
     supports_sugar_cane_adjacently => "supports_sugar_cane_adjacently",
+    supports_cactus => "supports_cactus",
+    support_override_cactus_flower => "support_override_cactus_flower",
     overrides_mushroom_light_requirement => "overrides_mushroom_light_requirement",
     cannot_support_snow_layer => "cannot_support_snow_layer",
     support_override_snow_layer => "support_override_snow_layer",

@@ -426,12 +426,24 @@ pub(super) fn check_box(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> eg
     with_focus_ring(response, RADIUS_SMALL)
 }
 
+pub(super) fn ui_thread_partition(logical: usize) -> (usize, usize) {
+    let stream = logical.clamp(2, 8).min(logical.saturating_sub(1).max(1));
+    let search = logical.saturating_sub(stream).max(1);
+    (stream, search)
+}
+
+pub(super) fn ui_stream_threads() -> usize {
+    let logical = thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(4);
+    ui_thread_partition(logical).0
+}
+
 pub(super) fn ui_seed_search_threads() -> usize {
     let logical = thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(4);
-    let stream_workers = logical.clamp(2, 8);
-    logical.saturating_sub(stream_workers).clamp(1, 8)
+    ui_thread_partition(logical).1
 }
 
 pub(super) fn toolbar_divider(ui: &mut egui::Ui) {
@@ -1801,5 +1813,23 @@ pub(super) fn walk_move_axis_with<F>(
             break;
         }
         *pos = next;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ui_thread_partition;
+
+    #[test]
+    fn thread_partition_uses_logical_cpus_without_oversubscription() {
+        assert_eq!(ui_thread_partition(16), (8, 8));
+        assert_eq!(ui_thread_partition(32), (8, 24));
+        assert_eq!(ui_thread_partition(8), (7, 1));
+        assert_eq!(ui_thread_partition(4), (3, 1));
+        assert_eq!(ui_thread_partition(2), (1, 1));
+        for logical in 2..=64 {
+            let (stream, search) = ui_thread_partition(logical);
+            assert_eq!(stream + search, logical);
+        }
     }
 }

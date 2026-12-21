@@ -575,3 +575,24 @@ fn entity_and_block_coverage_across_cached_jars() {
         }
     );
 }
+
+#[test]
+fn end_portal_and_gateway_use_jar_fx_layers_only() {
+    let Some(textures) = BlockTextures::load() else {
+        return;
+    };
+    for name in ["end_portal", "end_gateway"] {
+        let state = textures.appearance_state(name, &[]);
+        assert!(!state.cube);
+        assert_eq!(state.face_tiles, [0; 6]);
+        assert!(state.model.is_none());
+    }
+    let fx = textures.atlas.fx.as_ref().expect("jar end portal texture");
+    assert_eq!((fx.width, fx.height), (256, 256));
+    let sky = textures
+        .atlas
+        .end_sky
+        .as_ref()
+        .expect("jar end sky texture");
+    assert_eq!((sky.width, sky.height), (128, 128));
+}
