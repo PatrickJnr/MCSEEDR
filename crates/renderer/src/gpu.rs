@@ -1,5 +1,6 @@
 use crate::camera::Camera;
 use crate::mesh::Vertex;
+use crate::raymarch::RaymarchWorld;
 use crate::voxel::{GpuChunkMesh, GpuMesh, sort_translucent_indices};
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{AtlasAnimation, AtlasImage};
@@ -14,6 +15,13 @@ const CHUNK_RISE_SECONDS: f32 = 0.6;
 const CHUNK_LEAVE_SECONDS: f32 = 0.22;
 const INITIAL_CHUNK_SLOTS: usize = 512;
 const MSAA_SAMPLES: u32 = 4;
+const SHADOW_SIZE: u32 = 2048;
+const SHADOW_TILE: u32 = 1024;
+const SHADOW_CASCADES: usize = 3;
+const SHADOW_SLOT_BYTES: u64 = 256;
+const MAX_SCENE_PIXELS: u64 = 2560 * 1440;
+const RAYMARCH_SCALE: f32 = 0.75;
+const WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const MAX_UPLOADS_PER_FRAME: usize = 256;
 const UPLOAD_FRAME_BUDGET: Duration = Duration::from_millis(8);
 const RESORT_MOVE_DISTANCE: f64 = 0.25;
@@ -45,6 +53,42 @@ struct Globals {
     sky_extra: [f32; 4],
     eye_pos: [f32; 4],
     atlas_layout: [f32; 4],
+    effects: [f32; 4],
+    shadow_mats: [[[f32; 4]; 4]; 3],
+    shadow_params: [f32; 4],
+    light_data: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PostUniform {
+    params: [f32; 4],
+    flags: [f32; 4],
+    texel: [f32; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    extra: [f32; 4],
+    view_proj: [[f32; 4]; 4],
+    camera: [f32; 4],
+    sky: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct ShadowUniform {
+    view_proj: [[f32; 4]; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct RaymarchUniform {
+    inv_view_proj: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
+    grid_origin: [f32; 4],
+    grid_size: [u32; 4],
+    brick_dims: [u32; 4],
+    prev_anchor_delta: [f32; 4],
+    params: [f32; 4],
+    params2: [f32; 4],
 }
 
 #[repr(C)]
@@ -78,6 +122,10 @@ struct Globals {
     sky_extra: vec4<f32>,
     eye_pos: vec4<f32>,
     atlas_layout: vec4<f32>,
+    effects: vec4<f32>,
+    shadow_mats: array<mat4x4<f32>, 3>,
+    shadow_params: vec4<f32>,
+    light_data: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -98,6 +146,8 @@ struct ChunkU {
 @group(2) @binding(7) var cloud_sampler: sampler;
 @group(2) @binding(8) var celestial_texture: texture_2d<f32>;
 @group(2) @binding(5) var fx_sampler: sampler;
+@group(2) @binding(9) var shadow_texture: texture_depth_2d;
+@group(2) @binding(10) var shadow_sampler: sampler_comparison;
 
 struct VoxelOut {
     @builtin(position) clip: vec4<f32>,
@@ -254,7 +304,7 @@ fn vs_voxel(
     out.rel = world;
     out.uv = uv;
     out.anim = anim;
-    let sky_level = clamp(light, 0.0, 1.0);
+    let sky_level = clamp(light * globals.light_data.x, 0.0, 1.0);
     let block_level = clamp(glow, 0.0, 1.0);
     out.light = sky_level / (4.0 - 3.0 * sky_level);
     out.glow = block_level / (4.0 - 3.0 * block_level);
@@ -274,6 +324,64 @@ fn bayer4(pos: vec2<f32>) -> f32 {
         15.0, 7.0, 13.0, 5.0,
     );
     return (thresholds[y * 4 + x] + 0.5) / 16.0;
+}
+
+fn shadow_cascade(cascade: i32, rel: vec3<f32>) -> f32 {
+    let p = globals.shadow_mats[cascade] * vec4<f32>(rel, 1.0);
+    if (p.x < -1.0 || p.x > 1.0 || p.y < -1.0 || p.y > 1.0 || p.z <= 0.0 || p.z >= 1.0) {
+        return 1.0;
+    }
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    let tile = vec2<f32>(f32(cascade - (cascade / 2) * 2), f32(cascade / 2)) * 0.5;
+    let edge = 2.0 / 1024.0;
+    let base = tile + clamp(uv, vec2<f32>(edge), vec2<f32>(1.0 - edge)) * 0.5;
+    let ref_depth = p.z - globals.shadow_params.w;
+    var sum = 0.0;
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            let coord = base + vec2<f32>(f32(dx), f32(dy)) * (0.5 / 1024.0) * 0.8;
+            sum = sum + textureSampleCompareLevel(shadow_texture, shadow_sampler, coord, ref_depth);
+        }
+    }
+    return sum / 25.0;
+}
+
+fn shadow_visibility(rel: vec3<f32>, view_dist: f32) -> f32 {
+    if (globals.shadow_params.x < 0.5) {
+        return 1.0;
+    }
+    let split1 = globals.shadow_params.y;
+    let split2 = globals.shadow_params.z;
+    let band1 = max(0.75, split1 * 0.04);
+    let band2 = max(0.75, split2 * 0.04);
+    if (view_dist <= split1 - band1) {
+        return shadow_cascade(0, rel);
+    }
+    if (view_dist >= split1 + band1 && view_dist <= split2 - band2) {
+        return shadow_cascade(1, rel);
+    }
+    if (view_dist >= split2 + band2) {
+        return shadow_cascade(2, rel);
+    }
+    if (view_dist < split2) {
+        let t = smoothstep(split1 - band1, split1 + band1, view_dist);
+        return mix(shadow_cascade(0, rel), shadow_cascade(1, rel), t);
+    }
+    let t = smoothstep(split2 - band2, split2 + band2, view_dist);
+    return mix(shadow_cascade(1, rel), shadow_cascade(2, rel), t);
+}
+
+fn face_normal(ddx: vec3<f32>, ddy: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    var n = cross(ddx, ddy);
+    let len = length(n);
+    if (len < 1e-8) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    n = n / len;
+    if (dot(n, view) < 0.0) {
+        n = -n;
+    }
+    return n;
 }
 
 @fragment
@@ -302,17 +410,52 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
             base = base * breeze;
         }
     }
-    var light_color = clamp(
-        vec3<f32>(0.039, 0.039, 0.039)
-            + vec3<f32>(in.light)
-            + vec3<f32>(1.0, 0.92, 0.78) * in.glow,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+    let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
+    let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(in.light)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * in.glow, vec3<f32>(0.0), vec3<f32>(1.0));
     if (globals.env.z > 0.5 && globals.env.z < 1.5) {
-        light_color = max(light_color, vec3<f32>(0.34, 0.15, 0.11));
+        base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (globals.effects.x > 0.5) {
+        let view = normalize(globals.camera_rel.xyz - in.rel);
+        let n = face_normal(dpdx(in.rel), dpdy(in.rel), view);
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let moon_dir = normalize(globals.sun_data2.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun = max(dot(n, sun_dir), 0.0) * day;
+        let moon = max(dot(n, moon_dir), 0.0) * (1.0 - day);
+        let hemi = n.y * 0.5 + 0.5;
+        var directional = 0.84 + 0.16 * sun + 0.10 * moon + 0.08 * hemi;
+        var vis = 1.0;
+        if (globals.shadow_params.x > 0.5) {
+            let view_dist = length(globals.camera_rel.xyz - in.rel);
+            vis = shadow_visibility(in.rel, view_dist);
+            let sky_light_level = clamp(globals.light_data.x, 0.0, 1.0);
+            let shade_floor = mix(0.56, 0.68, sky_light_level);
+            directional = directional * mix(shade_floor, 1.0, vis);
+        }
+        let warm = vec3<f32>(1.03, 1.0, 0.95);
+        let cool = vec3<f32>(0.82, 0.89, 1.06);
+        var tint = mix(cool, warm, clamp(sun * 1.15 + 0.1 * day + 0.1, 0.0, 1.0));
+        if (globals.shadow_params.x > 0.5) {
+            let sky_light_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+            let shaded_tint = cool * mix(vec3<f32>(1.0), sky_light_tint, 0.65);
+            tint = mix(shaded_tint, tint, vis);
+        }
+        let sky_light = clamp(sky_base * directional * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+        base = base * pow(clamp(sky_light + block_light * 1.05, vec3<f32>(0.0), vec3<f32>(1.25)), vec3<f32>(light_gamma));
+        if (in.anim > 1.5 && in.anim < 2.5) {
+            let light_dir = normalize(sun_dir + view);
+            let ndv = clamp(dot(n, view), 0.0, 1.0);
+            let spec = pow(max(dot(n, light_dir), 0.0), 128.0) * day * 0.9;
+            let fresnel = pow(1.0 - ndv, 4.0);
+            base = mix(base, globals.sky_top.rgb, fresnel * 0.35);
+            base = base * mix(vec3<f32>(0.72, 0.86, 0.98), vec3<f32>(1.0), ndv);
+            base = base + vec3<f32>(1.0, 0.95, 0.82) * spec;
+        }
+    } else {
+        base = base * pow(clamp(sky_base + block_light, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(light_gamma));
     }
-    base = base * light_color;
     let delta = in.rel - globals.camera_rel.xyz;
     let dist = select(length(delta), dot(delta, globals.sky_cam.xyz), globals.sky_extra.w > 0.5);
     let span = max(globals.params.y - globals.params.x, 0.001);
@@ -320,8 +463,16 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
     let underwater = globals.fog_color.a > 0.5;
     let fog = select(t * t, clamp(t * 1.8, 0.0, 1.0), underwater);
     let fog_rgb = select(globals.fog_color.rgb, vec3<f32>(0.08, 0.22, 0.42), underwater);
-    let lit = mix(base, fog_rgb, fog);
-    return vec4<f32>(lit, alpha);
+    var lit = mix(base, fog_rgb, fog);
+    if (globals.effects.x > 0.5 && !underwater) {
+        let dir = normalize(delta + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let scatter = max(dot(dir, sun_dir), 0.0) * day;
+        let haze = vec3<f32>(1.0, 0.86, 0.68) * (scatter * 0.05 * fog) + globals.sunrise_data.rgb * (globals.sunrise_data.a * 0.06 * fog);
+        lit = lit + haze;
+    }
+    return vec4<f32>(min(lit, vec3<f32>(1.0)), alpha);
 }
 
 @fragment
@@ -387,17 +538,52 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
             base = base * breeze;
         }
     }
-    var light_color = clamp(
-        vec3<f32>(0.039, 0.039, 0.039)
-            + vec3<f32>(in.light)
-            + vec3<f32>(1.0, 0.92, 0.78) * in.glow,
-        vec3<f32>(0.0),
-        vec3<f32>(1.0),
-    );
+    let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
+    let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(in.light)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * in.glow, vec3<f32>(0.0), vec3<f32>(1.0));
     if (globals.env.z > 0.5 && globals.env.z < 1.5) {
-        light_color = max(light_color, vec3<f32>(0.34, 0.15, 0.11));
+        base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (globals.effects.x > 0.5) {
+        let view = normalize(globals.camera_rel.xyz - in.rel);
+        let n = face_normal(dpdx(in.rel), dpdy(in.rel), view);
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let moon_dir = normalize(globals.sun_data2.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun = max(dot(n, sun_dir), 0.0) * day;
+        let moon = max(dot(n, moon_dir), 0.0) * (1.0 - day);
+        let hemi = n.y * 0.5 + 0.5;
+        var directional = 0.84 + 0.16 * sun + 0.10 * moon + 0.08 * hemi;
+        var vis = 1.0;
+        if (globals.shadow_params.x > 0.5) {
+            let view_dist = length(globals.camera_rel.xyz - in.rel);
+            vis = shadow_visibility(in.rel, view_dist);
+            let sky_light_level = clamp(globals.light_data.x, 0.0, 1.0);
+            let shade_floor = mix(0.56, 0.68, sky_light_level);
+            directional = directional * mix(shade_floor, 1.0, vis);
+        }
+        let warm = vec3<f32>(1.03, 1.0, 0.95);
+        let cool = vec3<f32>(0.82, 0.89, 1.06);
+        var tint = mix(cool, warm, clamp(sun * 1.15 + 0.1 * day + 0.1, 0.0, 1.0));
+        if (globals.shadow_params.x > 0.5) {
+            let sky_light_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+            let shaded_tint = cool * mix(vec3<f32>(1.0), sky_light_tint, 0.65);
+            tint = mix(shaded_tint, tint, vis);
+        }
+        let sky_light = clamp(sky_base * directional * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+        base = base * pow(clamp(sky_light + block_light * 1.05, vec3<f32>(0.0), vec3<f32>(1.25)), vec3<f32>(light_gamma));
+        if (in.anim > 1.5 && in.anim < 2.5) {
+            let light_dir = normalize(sun_dir + view);
+            let ndv = clamp(dot(n, view), 0.0, 1.0);
+            let spec = pow(max(dot(n, light_dir), 0.0), 128.0) * day * 0.9;
+            let fresnel = pow(1.0 - ndv, 4.0);
+            base = mix(base, globals.sky_top.rgb, fresnel * 0.35);
+            base = base * mix(vec3<f32>(0.72, 0.86, 0.98), vec3<f32>(1.0), ndv);
+            base = base + vec3<f32>(1.0, 0.95, 0.82) * spec;
+        }
+    } else {
+        base = base * pow(clamp(sky_base + block_light, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(light_gamma));
     }
-    base = base * light_color;
     let delta = in.rel - globals.camera_rel.xyz;
     let dist = select(length(delta), dot(delta, globals.sky_cam.xyz), globals.sky_extra.w > 0.5);
     let span = max(globals.params.y - globals.params.x, 0.001);
@@ -405,8 +591,33 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     let underwater = globals.fog_color.a > 0.5;
     let fog = select(t * t, clamp(t * 1.8, 0.0, 1.0), underwater);
     let fog_rgb = select(globals.fog_color.rgb, vec3<f32>(0.08, 0.22, 0.42), underwater);
-    let lit = mix(base, fog_rgb, fog);
-    return vec4<f32>(lit, alpha);
+    var lit = mix(base, fog_rgb, fog);
+    if (globals.effects.x > 0.5 && !underwater) {
+        let dir = normalize(delta + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let scatter = max(dot(dir, sun_dir), 0.0) * day;
+        let haze = vec3<f32>(1.0, 0.86, 0.68) * (scatter * 0.05 * fog) + globals.sunrise_data.rgb * (globals.sunrise_data.a * 0.06 * fog);
+        lit = lit + haze;
+    }
+    return vec4<f32>(min(lit, vec3<f32>(1.0)), alpha);
+}
+
+@fragment
+fn fs_water_mask(in: VoxelOut) -> @location(0) vec4<f32> {
+    if (in.fade < 0.999 && bayer4(in.clip.xy) >= in.fade) {
+        discard;
+    }
+    if (globals.effects.x < 0.5 || in.anim <= 1.5 || in.anim >= 2.5) {
+        discard;
+    }
+    let view = normalize(globals.camera_rel.xyz - in.rel);
+    let n = face_normal(dpdx(in.rel), dpdy(in.rel), view);
+    if (n.y <= 0.35) {
+        discard;
+    }
+    let ndc_z = clamp(in.clip.z / max(in.clip.w, 1e-5), 0.0, 1.0);
+    return vec4<f32>(n.x, n.z, ndc_z, 1.0);
 }
 
 struct SkyOut {
@@ -604,9 +815,67 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 }
 "#;
 
-const BLIT_SHADER: &str = r#"
+const BLOOM_SHADER: &str = r#"
 @group(0) @binding(0) var scene_texture: texture_2d<f32>;
 @group(0) @binding(1) var scene_sampler: sampler;
+
+struct BlitOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_bloom(@builtin(vertex_index) vid: u32) -> BlitOut {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[vid];
+    var out: BlitOut;
+    out.clip = vec4<f32>(p, 0.0, 1.0);
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn bright_part(color: vec3<f32>) -> vec3<f32> {
+    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let weight = smoothstep(0.72, 0.98, luma);
+    return color * weight;
+}
+
+@fragment
+fn fs_bloom(in: BlitOut) -> @location(0) vec4<f32> {
+    let dims = vec2<f32>(textureDimensions(scene_texture));
+    let off = 1.0 / dims;
+    let a = textureSampleLevel(scene_texture, scene_sampler, in.uv + off * vec2<f32>(-1.0, -1.0), 0.0).rgb;
+    let b = textureSampleLevel(scene_texture, scene_sampler, in.uv + off * vec2<f32>(1.0, -1.0), 0.0).rgb;
+    let c = textureSampleLevel(scene_texture, scene_sampler, in.uv + off * vec2<f32>(-1.0, 1.0), 0.0).rgb;
+    let d = textureSampleLevel(scene_texture, scene_sampler, in.uv + off * vec2<f32>(1.0, 1.0), 0.0).rgb;
+    let color = (bright_part(a) + bright_part(b) + bright_part(c) + bright_part(d)) * 0.25;
+    return vec4<f32>(color, 1.0);
+}
+"#;
+
+const POST_SHADER: &str = r#"
+struct PostU {
+    params: vec4<f32>,
+    flags: vec4<f32>,
+    texel: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    extra: vec4<f32>,
+    view_proj: mat4x4<f32>,
+    camera: vec4<f32>,
+    sky: vec4<f32>,
+};
+
+@group(0) @binding(0) var scene_texture: texture_2d<f32>;
+@group(0) @binding(1) var scene_sampler: sampler;
+@group(0) @binding(2) var bloom_texture: texture_2d<f32>;
+@group(0) @binding(3) var bloom_sampler: sampler;
+@group(0) @binding(4) var<uniform> post: PostU;
+@group(0) @binding(5) var depth_texture: texture_depth_multisampled_2d;
+@group(0) @binding(6) var water_texture: texture_2d<f32>;
 
 struct BlitOut {
     @builtin(position) clip: vec4<f32>,
@@ -627,9 +896,1067 @@ fn vs_blit(@builtin(vertex_index) vid: u32) -> BlitOut {
     return out;
 }
 
+fn khronos_neutral(color: vec3<f32>) -> vec3<f32> {
+    let start_compression = 0.8 - 0.04;
+    let desaturation = 0.15;
+    let x = min(color.r, min(color.g, color.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    var c = max(color - vec3<f32>(offset), vec3<f32>(0.0));
+    let peak = max(c.r, max(c.g, c.b));
+    if (peak < start_compression) {
+        return c;
+    }
+    let d = 1.0 - start_compression;
+    let new_peak = 1.0 - d * d / (peak + d - start_compression);
+    c = c * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return mix(c, vec3<f32>(new_peak), g);
+}
+
+fn hash12(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(443.897, 441.423));
+    let r = q + dot(q, q.yx + 19.19);
+    return fract((r.x + r.y) * r.x);
+}
+
+fn ssao(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(depth_texture));
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let cpx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+    let depth = textureLoad(depth_texture, cpx, 0);
+    if (depth >= 0.99999) {
+        return 1.0;
+    }
+    let inv = post.inv_view_proj;
+    let texel = vec2<f32>(1.0) / dims;
+    let cuv = (vec2<f32>(f32(cpx.x), f32(cpx.y)) + vec2<f32>(0.5)) * texel;
+    let hc = inv * vec4<f32>(cuv.x * 2.0 - 1.0, 1.0 - cuv.y * 2.0, depth, 1.0);
+    let center = hc.xyz / hc.w;
+    let dist = length(center);
+    let view_dir = center / max(dist, 0.0001);
+    let fade = 1.0 - smoothstep(post.extra.x * 0.55, post.extra.x * 0.95, dist);
+    if (fade <= 0.001) {
+        return 1.0;
+    }
+    let right_uv = clamp(cuv + vec2<f32>(texel.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0));
+    let up_uv = clamp(cuv + vec2<f32>(0.0, texel.y), vec2<f32>(0.0), vec2<f32>(1.0));
+    let right_px = clamp(vec2<i32>(right_uv * dims), vec2<i32>(0), max_px);
+    let up_px = clamp(vec2<i32>(up_uv * dims), vec2<i32>(0), max_px);
+    let right_depth = textureLoad(depth_texture, right_px, 0);
+    let up_depth = textureLoad(depth_texture, up_px, 0);
+    var normal = -view_dir;
+    if (right_depth < 0.99999 && up_depth < 0.99999) {
+        let right = world_from_uv(right_uv, right_depth);
+        let up = world_from_uv(up_uv, up_depth);
+        var geometric = cross(right - center, up - center);
+        let nlen = length(geometric);
+        if (nlen > 1e-6) {
+            geometric = geometric / nlen;
+            if (dot(geometric, view_dir) > 0.0) {
+                geometric = -geometric;
+            }
+            normal = geometric;
+        }
+    }
+    let radius = 1.5;
+    let radius_px = clamp(240.0 / max(dist, 1.0), 3.5, 18.0);
+    let rot = hash12(uv * dims) * 6.2831853;
+    var occ = 0.0;
+    for (var i = 0; i < 8; i = i + 1) {
+        let angle = rot + f32(i) * 0.78539816;
+        let suv = cuv + vec2<f32>(cos(angle), sin(angle)) * radius_px * texel;
+        if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) {
+            continue;
+        }
+        let sp = clamp(vec2<i32>(suv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(depth_texture, sp, 0);
+        if (sd >= 0.99999) {
+            continue;
+        }
+        let suv_c = (vec2<f32>(f32(sp.x), f32(sp.y)) + vec2<f32>(0.5)) * texel;
+        let neighbor = world_from_uv(suv_c, sd);
+        let diff = neighbor - center;
+        let dlen = length(diff);
+        if (dlen > 0.03 && dlen < radius) {
+            let facing = max(dot(diff / dlen, normal), 0.0);
+            let range = 1.0 - dlen / radius;
+            occ = occ + facing * range * range;
+        }
+    }
+    let occlusion = occ / 8.0;
+    return 1.0 - clamp(occlusion * post.extra.z, 0.0, 0.35) * fade;
+}
+
+fn world_from_uv(uv: vec2<f32>, depth: f32) -> vec3<f32> {
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let h = post.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
+    return h.xyz / h.w;
+}
+
+fn reflection_color(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let dims = vec2<f32>(textureDimensions(scene_texture));
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+    let w = textureLoad(water_texture, spx, 0);
+    if (w.a < 0.5) {
+        return base;
+    }
+    let inv_a = 1.0 / max(w.a, 0.001);
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let hp = post.inv_view_proj * vec4<f32>(ndc, clamp(w.b * inv_a, 0.0, 0.9999), 1.0);
+    let point = hp.xyz / hp.w;
+    let cam = post.camera.xyz;
+    let to_point = point - cam;
+    let dist = length(to_point);
+    if (dist < 0.001) {
+        return base;
+    }
+    let v = to_point / dist;
+    let nx = w.r * inv_a;
+    let nz = w.g * inv_a;
+    let ny = sqrt(max(0.05, 1.0 - nx * nx - nz * nz));
+    let n = normalize(vec3<f32>(nx, ny, nz));
+    let ndv = clamp(dot(-v, n), 0.0, 1.0);
+    let fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
+    let soft = clamp((dist - 6.0) / 54.0, 0.0, 1.0);
+    let strength = clamp(0.12 + fresnel * 0.8, 0.0, 0.74) * mix(1.0, 0.82, soft);
+    let r = reflect(v, n);
+    if (r.y < 0.01) {
+        return base;
+    }
+    var t = 0.3;
+    var hit = false;
+    var hit_uv = uv;
+    var edge = 1.0;
+    for (var i = 0; i < 28; i = i + 1) {
+        let pos = point + r * t;
+        let clip = post.view_proj * vec4<f32>(pos, 1.0);
+        if (clip.w <= 0.0001) {
+            edge = 0.0;
+            break;
+        }
+        let pndc = clip.xyz / clip.w;
+        let puv = vec2<f32>(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
+        if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
+            edge = 0.0;
+            break;
+        }
+        let pp = clamp(vec2<i32>(puv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(depth_texture, pp, 0);
+        if (sd < 0.99999 && pndc.z > sd) {
+            let scene_pos = world_from_uv(puv, sd);
+            let tol = 0.35 + t * 0.045;
+            if (length(scene_pos - pos) < tol) {
+                hit = true;
+                hit_uv = puv;
+                break;
+            }
+        }
+        t = t + 0.35 + t * 0.075;
+        if (t > 56.0) {
+            break;
+        }
+    }
+    var reflected = base;
+    if (hit) {
+        edge = smoothstep(0.0, 0.10, min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)));
+        let rad = (0.6 + soft * 3.4 + dist * 0.02) / dims;
+        let c0 = textureSampleLevel(scene_texture, scene_sampler, hit_uv, 0.0).rgb;
+        let c1 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv + vec2<f32>(rad.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+        let c2 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv - vec2<f32>(rad.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+        let c3 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv + vec2<f32>(0.0, rad.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+        let c4 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv - vec2<f32>(0.0, rad.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+        reflected = c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
+    } else {
+        reflected = mix(base, post.sky.rgb, clamp(0.35 + r.y * 0.45, 0.0, 0.8));
+        edge = 0.65;
+    }
+    return mix(base, reflected, strength * edge);
+}
+
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-    return textureSample(scene_texture, scene_sampler, in.uv);
+    var base = textureSampleLevel(scene_texture, scene_sampler, in.uv, 0.0).rgb;
+    if (post.flags.w > 0.5) {
+        base = reflection_color(in.uv, base);
+    }
+    var color = base;
+    let bloom_strength = post.flags.y;
+    if (bloom_strength > 0.001) {
+        let o = post.texel.xy * 1.5;
+        var glow = textureSampleLevel(bloom_texture, bloom_sampler, in.uv, 0.0).rgb * 0.36;
+        glow += textureSampleLevel(bloom_texture, bloom_sampler, in.uv + vec2<f32>(o.x, 0.0), 0.0).rgb * 0.16;
+        glow += textureSampleLevel(bloom_texture, bloom_sampler, in.uv - vec2<f32>(o.x, 0.0), 0.0).rgb * 0.16;
+        glow += textureSampleLevel(bloom_texture, bloom_sampler, in.uv + vec2<f32>(0.0, o.y), 0.0).rgb * 0.16;
+        glow += textureSampleLevel(bloom_texture, bloom_sampler, in.uv - vec2<f32>(0.0, o.y), 0.0).rgb * 0.16;
+        color += glow * bloom_strength;
+    }
+    if (post.flags.x > 0.5) {
+        color = khronos_neutral(color * post.params.x);
+    } else {
+        color = color * post.params.x;
+    }
+    let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
+    color = mix(vec3<f32>(luma), color, post.params.y);
+    color = (color - vec3<f32>(0.5)) * post.params.z + vec3<f32>(0.5);
+    if (post.flags.z > 0.5) {
+        color = color * ssao(in.uv);
+    }
+    let centered = in.uv * 2.0 - 1.0;
+    let vignette = 1.0 - post.params.w * smoothstep(0.25, 1.25, length(centered * vec2<f32>(1.0, 0.86)));
+    color *= vignette;
+    return vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+}
+"#;
+
+const RAYMARCH_SHADER: &str = r#"
+struct Globals {
+    view_proj: mat4x4<f32>,
+    camera_rel: vec4<f32>,
+    fog_color: vec4<f32>,
+    params: vec4<f32>,
+    sky_top: vec4<f32>,
+    sky_bottom: vec4<f32>,
+    sky_cam: vec4<f32>,
+    sky_right: vec4<f32>,
+    sky_up: vec4<f32>,
+    env: vec4<f32>,
+    env2: vec4<f32>,
+    env3: vec4<f32>,
+    sun_data: vec4<f32>,
+    sun_data2: vec4<f32>,
+    layer_data: vec4<f32>,
+    flash_data: vec4<f32>,
+    sunrise_data: vec4<f32>,
+    cloud_data: vec4<f32>,
+    star_data: vec4<f32>,
+    sky_extra: vec4<f32>,
+    eye_pos: vec4<f32>,
+    atlas_layout: vec4<f32>,
+    effects: vec4<f32>,
+    shadow_mats: array<mat4x4<f32>, 3>,
+    shadow_params: vec4<f32>,
+    light_data: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> globals: Globals;
+
+struct RaymarchU {
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
+    grid_origin: vec4<f32>,
+    grid_size: vec4<u32>,
+    brick_dims: vec4<u32>,
+    prev_anchor_delta: vec4<f32>,
+    params: vec4<f32>,
+    params2: vec4<f32>,
+};
+
+struct RayMaterial {
+    base_color: u32,
+    tint: u32,
+    top_tint: u32,
+    tiles0: u32,
+    tiles1: u32,
+    tiles2: u32,
+    plant_tile: u32,
+    fluid_tile: u32,
+    flags: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
+};
+
+struct Hit {
+    hit: bool,
+    t: f32,
+    mat: u32,
+    normal: vec3<f32>,
+    data: u32,
+};
+
+@group(1) @binding(0) var<uniform> ray: RaymarchU;
+@group(1) @binding(1) var<storage, read> brick_index: array<u32>;
+@group(1) @binding(2) var<storage, read> brick_voxels: array<u32>;
+@group(1) @binding(3) var<storage, read> materials: array<RayMaterial>;
+@group(1) @binding(4) var output_color: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(5) var history_color: texture_2d<f32>;
+@group(1) @binding(6) var gi_output: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(7) var gi_history: texture_2d<f32>;
+
+@group(0) @binding(0) var<uniform> denoise_ray: RaymarchU;
+@group(0) @binding(1) var denoise_input: texture_2d<f32>;
+@group(0) @binding(2) var denoise_direct: texture_2d<f32>;
+@group(0) @binding(3) var denoise_output: texture_storage_2d<rgba16float, write>;
+
+@group(2) @binding(0) var atlas_texture: texture_2d<f32>;
+@group(2) @binding(1) var atlas_sampler: sampler;
+@group(2) @binding(2) var end_sky_texture: texture_2d<f32>;
+@group(2) @binding(3) var end_sky_sampler: sampler;
+@group(2) @binding(6) var cloud_texture: texture_2d<f32>;
+@group(2) @binding(7) var cloud_sampler: sampler;
+@group(2) @binding(8) var celestial_texture: texture_2d<f32>;
+
+fn atlas_tile_uv(tile: f32, local: vec2<f32>) -> vec2<f32> {
+    let size = max(globals.atlas_layout.x, 1.0);
+    let cell = max(globals.atlas_layout.y, 1.0);
+    let pad = globals.atlas_layout.z;
+    let cols = max(globals.atlas_layout.w, 1.0);
+    let col = tile - floor(tile / cols) * cols;
+    let row = floor(tile / cols);
+    let origin = vec2<f32>(col * cell + pad, row * cell + pad);
+    let pixel = clamp(local, vec2<f32>(0.001), vec2<f32>(0.999)) * 16.0;
+    return (origin + pixel) / size;
+}
+
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = fract(p * vec2<f32>(123.34, 456.21));
+    let r = q + dot(q, q + 45.32);
+    return fract(r.x * r.y);
+}
+
+fn sky_color(ray_dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
+    let dimension = globals.env.z;
+    if (dimension > 0.5 && dimension < 1.5) {
+        let nether = globals.sky_bottom.rgb;
+        return mix(nether, globals.fog_color.rgb, 0.35);
+    }
+    let clock = globals.env3.z;
+    if (dimension > 1.5) {
+        let ax = abs(ray_dir.x);
+        let ay = abs(ray_dir.y);
+        let az = abs(ray_dir.z);
+        var uv = vec2<f32>(0.0);
+        if (ay >= ax && ay >= az) {
+            uv = vec2<f32>(ray_dir.x / max(ay, 1e-4), ray_dir.z / max(ay, 1e-4)) * 0.5 + 0.5;
+        } else if (ax >= az) {
+            uv = vec2<f32>(ray_dir.z / max(ax, 1e-4), ray_dir.y / max(ax, 1e-4)) * 0.5 + 0.5;
+        } else {
+            uv = vec2<f32>(ray_dir.x / max(az, 1e-4), ray_dir.y / max(az, 1e-4)) * 0.5 + 0.5;
+        }
+        let tex = textureSampleLevel(end_sky_texture, end_sky_sampler, fract(uv * 16.0), 0.0);
+        var color = tex.rgb * (40.0 / 255.0);
+        let intensity = globals.flash_data.y;
+        if (intensity > 1.0e-5 && globals.flash_data.x > 0.5) {
+            let xr = radians(-90.0 - globals.flash_data.z);
+            let yr = radians(180.0 - globals.flash_data.w);
+            let sx = sin(xr);
+            let cx = cos(xr);
+            let sy = sin(yr);
+            let cy = cos(yr);
+            let dir = normalize(vec3<f32>(sx * sy, cx, sx * cy));
+            let tx = vec3<f32>(cy, 0.0, -sy);
+            let tz = normalize(vec3<f32>(sy * cx, -sx, cy * cx));
+            let d = dot(ray_dir, dir);
+            if (d > 0.05) {
+                let p = ray_dir * (100.0 / d);
+                let lx = dot(p, tx) / 60.0;
+                let lz = dot(p, tz) / 60.0;
+                if (abs(lx) <= 1.0 && abs(lz) <= 1.0) {
+                    let f = textureSampleLevel(
+                        atlas_texture,
+                        atlas_sampler,
+                        atlas_tile_uv(globals.flash_data.x, vec2<f32>(lx * 0.5 + 0.5, lz * 0.5 + 0.5)),
+                        0.0,
+                    );
+                    color += f.rgb * f.a * intensity;
+                }
+            }
+        }
+        return color;
+    }
+    let sun_dir = normalize(globals.sun_data.xyz);
+    let day = globals.sun_data.w;
+    let moon_dir = normalize(globals.sun_data2.xyz);
+    var top = globals.sky_top.rgb;
+    var bottom = globals.sky_bottom.rgb;
+    let sunrise = globals.sunrise_data;
+    let sun_az = normalize(vec2<f32>(sun_dir.x, sun_dir.z) + vec2<f32>(1e-4, 0.0));
+    let ray_az = normalize(ray_dir.xz + vec2<f32>(1e-4, 0.0));
+    let az = max(dot(sun_az, ray_az), 0.0);
+    let up_mix = clamp((ray_dir.y + 0.05) / 0.7, 0.0, 1.0);
+    var color = mix(bottom, top, up_mix * up_mix * (3.0 - 2.0 * up_mix));
+    let glow_band = exp(-max(ray_dir.y, 0.0) * 9.0);
+    color += sunrise.rgb * sunrise.a * glow_band * (0.08 + 0.92 * pow(az, 4.0)) * 1.6;
+    if (globals.env.y > 0.5) {
+        color = color * 0.62 + globals.fog_color.rgb * 0.10;
+    }
+    let star_angle = radians(globals.star_data.x);
+    let star_brightness = globals.star_data.y;
+    if (star_brightness > 0.0001) {
+        let sr = vec3<f32>(
+            ray_dir.x,
+            ray_dir.y * cos(star_angle) - ray_dir.z * sin(star_angle),
+            ray_dir.y * sin(star_angle) + ray_dir.z * cos(star_angle),
+        );
+        let star_field = step(0.9975, hash21(floor(sr.xz * 400.0 / max(abs(sr.y), 0.12))));
+        color += vec3<f32>(star_field * star_brightness * 2.0 * step(0.0, ray_dir.y));
+    }
+    let cloud_tile = globals.env3.x;
+    let cloud_height = globals.env.w;
+    let eye_y = globals.sky_extra.x;
+    let cloud_cell = max(globals.star_data.z, 1.0);
+    let cloud_thickness = globals.star_data.w;
+    let cloud_speed = globals.cloud_data.w;
+    if (cloud_tile > 0.5 && abs(ray_dir.y) > 0.001) {
+        let t0 = (cloud_height - eye_y) / ray_dir.y;
+        let t1 = (cloud_height + cloud_thickness - eye_y) / ray_dir.y;
+        let t = min(t0, t1);
+        if (t > 0.0) {
+            let world_xz = globals.eye_pos.xz + ray_dir.xz * t;
+            let cell = world_xz / cloud_cell;
+            let uv = fract((cell + vec2<f32>(clock * cloud_speed / cloud_cell, 0.0)) / 256.0);
+            let cloud_tex = textureSampleLevel(cloud_texture, cloud_sampler, uv, 0.0);
+            let occupied = step(10.0 / 255.0, cloud_tex.a);
+            if (occupied > 0.5) {
+                let shade = select(0.72, 1.0, ray_dir.y > 0.0);
+                let cloud_lit = globals.cloud_data.rgb * shade;
+                color = mix(color, cloud_lit, 0.92);
+            }
+        }
+    }
+    let sun_dot = dot(ray_dir, sun_dir);
+    if (sun_dot > 0.01) {
+        let rel = ray_dir * (100.0 / sun_dot) - sun_dir * 100.0;
+        let axis_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(sun_dir.y) > 0.99);
+        let right = normalize(cross(sun_dir, axis_ref));
+        let up = cross(right, sun_dir);
+        let local = vec2<f32>(dot(rel, right), dot(rel, up)) / 30.0 + 0.5;
+        if (local.x >= 0.0 && local.x <= 1.0 && local.y >= 0.0 && local.y <= 1.0) {
+            let tex = textureSampleLevel(celestial_texture, cloud_sampler, vec2<f32>(local.x, local.y / 9.0), 0.0);
+            color += max(tex.rgb - vec3<f32>(0.11), vec3<f32>(0.0)) * vec3<f32>(1.3, 1.2, 1.0) * smoothstep(-0.05, 0.08, sun_dir.y);
+        }
+    }
+    let moon_dot = dot(ray_dir, moon_dir);
+    if (moon_dot > 0.01) {
+        let rel = ray_dir * (100.0 / moon_dot) - moon_dir * 100.0;
+        let axis_ref = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(moon_dir.y) > 0.99);
+        let right = normalize(cross(moon_dir, axis_ref));
+        let up = cross(right, moon_dir);
+        let local = vec2<f32>(dot(rel, right), dot(rel, up)) / 20.0 + 0.5;
+        if (local.x >= 0.0 && local.x <= 1.0 && local.y >= 0.0 && local.y <= 1.0) {
+            let phase = globals.sky_extra.z;
+            let tex = textureSampleLevel(celestial_texture, cloud_sampler, vec2<f32>(local.x, (1.0 + phase + local.y) / 9.0), 0.0);
+            color += max(tex.rgb - vec3<f32>(0.13), vec3<f32>(0.0)) * vec3<f32>(2.2, 2.3, 2.5) * (1.0 - day);
+        }
+    }
+    if (globals.env.y > 0.5) {
+        let aspect = globals.sky_right.w;
+        let screen = ndc * vec2<f32>(aspect, 1.0);
+        let wind = vec2<f32>(0.07, 3.2) * clock;
+        let weather_uv = fract(screen * vec2<f32>(14.0, 10.0) + wind);
+        let tex = textureSampleLevel(
+            atlas_texture,
+            atlas_sampler,
+            atlas_tile_uv(globals.env2.w, weather_uv),
+            0.0,
+        );
+        let tint = select(vec3<f32>(0.72, 0.80, 1.0), vec3<f32>(0.90, 0.93, 1.0), globals.env3.y > 0.5);
+        color = mix(color, tint, clamp(tex.a * 0.55, 0.0, 0.75));
+    }
+    if (globals.env3.w > 0.5) {
+        let below = clamp(-ray_dir.y / 0.08, 0.0, 1.0);
+        color = mix(color, vec3<f32>(0.02, 0.02, 0.03), below);
+    }
+    return color;
+}
+
+fn inv_dir(dir: vec3<f32>) -> vec3<f32> {
+    var d = dir;
+    if (abs(d.x) < 1e-6) { d.x = 1e-6; }
+    if (abs(d.y) < 1e-6) { d.y = 1e-6; }
+    if (abs(d.z) < 1e-6) { d.z = 1e-6; }
+    return 1.0 / d;
+}
+
+fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, want_water: bool, skip_solid_start: bool) -> Hit {
+    var result: Hit;
+    result.hit = false;
+    result.t = 0.0;
+    result.mat = 0u;
+    result.normal = vec3<f32>(0.0, 1.0, 0.0);
+    result.data = 0u;
+    let inv = inv_dir(dir);
+    let hi = vec3<f32>(ray.grid_size.xyz);
+    let enter_v = (vec3<f32>(0.0) - origin) * inv;
+    let exit_v = (hi - origin) * inv;
+    let tmin = min(enter_v, exit_v);
+    let tmax = max(enter_v, exit_v);
+    let t_enter = max(max(tmin.x, tmin.y), tmin.z);
+    let t_exit = min(min(tmax.x, tmax.y), tmax.z);
+    if (t_exit <= max(t_enter, 0.0) || t_enter >= max_t) {
+        return result;
+    }
+    let bdims = vec3<i32>(ray.brick_dims.xyz);
+    let start_t = max(t_enter, 0.0) + 0.0001;
+    if (start_t > t_exit) {
+        return result;
+    }
+    let start = origin + dir * start_t;
+    var brick = clamp(vec3<i32>(floor(start / 16.0)), vec3<i32>(0), bdims - vec3<i32>(1));
+    var bstep = vec3<i32>(0);
+    if (dir.x > 0.0) { bstep.x = 1; } else if (dir.x < 0.0) { bstep.x = -1; }
+    if (dir.y > 0.0) { bstep.y = 1; } else if (dir.y < 0.0) { bstep.y = -1; }
+    if (dir.z > 0.0) { bstep.z = 1; } else if (dir.z < 0.0) { bstep.z = -1; }
+    var btmax = vec3<f32>(1e30);
+    var btdelta = vec3<f32>(1e30);
+    if (bstep.x > 0) {
+        btmax.x = (f32(brick.x + 1) * 16.0 - origin.x) * inv.x;
+        btdelta.x = 16.0 * inv.x;
+    } else if (bstep.x < 0) {
+        btmax.x = (f32(brick.x) * 16.0 - origin.x) * inv.x;
+        btdelta.x = -16.0 * inv.x;
+    }
+    if (bstep.y > 0) {
+        btmax.y = (f32(brick.y + 1) * 16.0 - origin.y) * inv.y;
+        btdelta.y = 16.0 * inv.y;
+    } else if (bstep.y < 0) {
+        btmax.y = (f32(brick.y) * 16.0 - origin.y) * inv.y;
+        btdelta.y = -16.0 * inv.y;
+    }
+    if (bstep.z > 0) {
+        btmax.z = (f32(brick.z + 1) * 16.0 - origin.z) * inv.z;
+        btdelta.z = 16.0 * inv.z;
+    } else if (bstep.z < 0) {
+        btmax.z = (f32(brick.z) * 16.0 - origin.z) * inv.z;
+        btdelta.z = -16.0 * inv.z;
+    }
+    var t_brick = start_t;
+    var skipping = skip_solid_start;
+    var entering_normal = vec3<f32>(0.0, 1.0, 0.0);
+    for (var bi_iter = 0; bi_iter < 256; bi_iter = bi_iter + 1) {
+        if (brick.x < 0 || brick.y < 0 || brick.z < 0 || brick.x >= bdims.x || brick.y >= bdims.y || brick.z >= bdims.z) {
+            break;
+        }
+        let bslot = (u32(brick.z) * ray.brick_dims.y + u32(brick.y)) * ray.brick_dims.x + u32(brick.x);
+        let brick_id = brick_index[bslot];
+        let next_brick_t = min(min(btmax.x, btmax.y), btmax.z);
+        if (brick_id != 0xffffffffu) {
+            let brick_lo = brick * 16;
+            let pos_b = origin + dir * t_brick;
+            var cell = clamp(vec3<i32>(floor(pos_b)), brick_lo, brick_lo + vec3<i32>(15));
+            var vtmax = vec3<f32>(1e30);
+            var vtdelta = vec3<f32>(1e30);
+            if (bstep.x > 0) {
+                vtmax.x = (f32(cell.x + 1) - origin.x) * inv.x;
+                vtdelta.x = inv.x;
+            } else if (bstep.x < 0) {
+                vtmax.x = (f32(cell.x) - origin.x) * inv.x;
+                vtdelta.x = -inv.x;
+            }
+            if (bstep.y > 0) {
+                vtmax.y = (f32(cell.y + 1) - origin.y) * inv.y;
+                vtdelta.y = inv.y;
+            } else if (bstep.y < 0) {
+                vtmax.y = (f32(cell.y) - origin.y) * inv.y;
+                vtdelta.y = -inv.y;
+            }
+            if (bstep.z > 0) {
+                vtmax.z = (f32(cell.z + 1) - origin.z) * inv.z;
+                vtdelta.z = inv.z;
+            } else if (bstep.z < 0) {
+                vtmax.z = (f32(cell.z) - origin.z) * inv.z;
+                vtdelta.z = -inv.z;
+            }
+            var t_voxel = t_brick;
+            var vox_normal = entering_normal;
+            for (var vi_iter = 0; vi_iter < 64; vi_iter = vi_iter + 1) {
+                if (cell.x < brick_lo.x || cell.x > brick_lo.x + 15 || cell.y < brick_lo.y || cell.y > brick_lo.y + 15 || cell.z < brick_lo.z || cell.z > brick_lo.z + 15) {
+                    break;
+                }
+                let lx = u32(cell.x - brick_lo.x);
+                let ly = u32(cell.y - brick_lo.y);
+                let lz = u32(cell.z - brick_lo.z);
+                let data = brick_voxels[brick_id * 4096u + (ly * 16u + lz) * 16u + lx];
+                if (skipping) {
+                    if (data == 0u) {
+                        skipping = false;
+                    } else {
+                        let mat_id = data & 0xffffu;
+                        if (mat_id == 0u || (materials[mat_id].flags & 1u) != 0u) {
+                            skipping = false;
+                        }
+                    }
+                }
+                if (!skipping && data != 0u) {
+                    let mat_id = data & 0xffffu;
+                    if (mat_id != 0u) {
+                        let flags = materials[mat_id].flags;
+                        let is_water = (flags & 1u) != 0u;
+                        if (want_water == is_water) {
+                            result.hit = true;
+                            result.t = t_voxel;
+                            result.mat = mat_id;
+                            result.normal = vox_normal;
+                            result.data = data;
+                            return result;
+                        }
+                    }
+                }
+                let next_t = min(min(vtmax.x, vtmax.y), vtmax.z);
+                if (next_t > next_brick_t || next_t > max_t) {
+                    break;
+                }
+                if (vtmax.x <= vtmax.y && vtmax.x <= vtmax.z) {
+                    cell.x += bstep.x;
+                    t_voxel = vtmax.x;
+                    vtmax.x += vtdelta.x;
+                    if (bstep.x > 0) {
+                        vox_normal = vec3<f32>(-1.0, 0.0, 0.0);
+                    } else {
+                        vox_normal = vec3<f32>(1.0, 0.0, 0.0);
+                    }
+                } else if (vtmax.y <= vtmax.z) {
+                    cell.y += bstep.y;
+                    t_voxel = vtmax.y;
+                    vtmax.y += vtdelta.y;
+                    if (bstep.y > 0) {
+                        vox_normal = vec3<f32>(0.0, -1.0, 0.0);
+                    } else {
+                        vox_normal = vec3<f32>(0.0, 1.0, 0.0);
+                    }
+                } else {
+                    cell.z += bstep.z;
+                    t_voxel = vtmax.z;
+                    vtmax.z += vtdelta.z;
+                    if (bstep.z > 0) {
+                        vox_normal = vec3<f32>(0.0, 0.0, -1.0);
+                    } else {
+                        vox_normal = vec3<f32>(0.0, 0.0, 1.0);
+                    }
+                }
+            }
+        }
+        if (next_brick_t > t_exit || next_brick_t > max_t) {
+            break;
+        }
+        if (btmax.x <= btmax.y && btmax.x <= btmax.z) {
+            brick.x += bstep.x;
+            btmax.x += btdelta.x;
+            entering_normal = vec3<f32>(select(1.0, -1.0, bstep.x > 0), 0.0, 0.0);
+        } else if (btmax.y <= btmax.z) {
+            brick.y += bstep.y;
+            btmax.y += btdelta.y;
+            entering_normal = vec3<f32>(0.0, select(1.0, -1.0, bstep.y > 0), 0.0);
+        } else {
+            brick.z += bstep.z;
+            btmax.z += btdelta.z;
+            entering_normal = vec3<f32>(0.0, 0.0, select(1.0, -1.0, bstep.z > 0));
+        }
+        t_brick = next_brick_t + 0.0001;
+        if (t_brick > t_exit || t_brick > max_t) {
+            break;
+        }
+    }
+    return result;
+}
+
+fn unpack_rgb(value: u32) -> vec3<f32> {
+    return vec3<f32>(
+        f32((value >> 16u) & 255u) / 255.0,
+        f32((value >> 8u) & 255u) / 255.0,
+        f32(value & 255u) / 255.0,
+    );
+}
+
+fn face_from_normal(n: vec3<f32>) -> u32 {
+    if (n.x > 0.5) { return 0u; }
+    if (n.x < -0.5) { return 1u; }
+    if (n.y > 0.5) { return 2u; }
+    if (n.y < -0.5) { return 3u; }
+    if (n.z > 0.5) { return 4u; }
+    return 5u;
+}
+
+fn face_shade(face: u32) -> f32 {
+    switch (face) {
+        case 0u: { return 0.91; }
+        case 1u: { return 0.77; }
+        case 2u: { return 1.0; }
+        case 3u: { return 0.54; }
+        case 4u: { return 0.87; }
+        default: { return 0.71; }
+    }
+}
+
+fn face_tile(mat: RayMaterial, face: u32, is_water: bool) -> u32 {
+    if (mat.fluid_tile != 0u && (is_water || (mat.flags & 2u) != 0u)) {
+        return mat.fluid_tile;
+    }
+    switch (face) {
+        case 0u: { return mat.tiles0 & 0xffffu; }
+        case 1u: { return (mat.tiles0 >> 16u) & 0xffffu; }
+        case 2u: { return mat.tiles1 & 0xffffu; }
+        case 3u: { return (mat.tiles1 >> 16u) & 0xffffu; }
+        case 4u: { return mat.tiles2 & 0xffffu; }
+        default: { return (mat.tiles2 >> 16u) & 0xffffu; }
+    }
+}
+
+fn face_uv(face: u32, local: vec3<f32>) -> vec2<f32> {
+    if (face <= 1u) {
+        return vec2<f32>(local.z, 1.0 - local.y);
+    }
+    if (face <= 3u) {
+        return vec2<f32>(local.x, local.z);
+    }
+    return vec2<f32>(local.x, 1.0 - local.y);
+}
+
+fn material_color(mat: RayMaterial, face: u32, local: vec3<f32>, is_water: bool) -> vec3<f32> {
+    let tile = face_tile(mat, face, is_water);
+    if (tile == 0u) {
+        return unpack_rgb(mat.base_color);
+    }
+    let tint = select(unpack_rgb(mat.tint), unpack_rgb(mat.top_tint), face == 2u);
+    let uv = face_uv(face, local);
+    let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(f32(tile), uv), 0.0);
+    return tex.rgb * tint;
+}
+
+fn apply_fog(lit: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
+    let delta = rel - globals.camera_rel.xyz;
+    let dist = select(length(delta), dot(delta, globals.sky_cam.xyz), globals.sky_extra.w > 0.5);
+    let span = max(globals.params.y - globals.params.x, 0.001);
+    let t = clamp((dist - globals.params.x) / span, 0.0, 1.0);
+    let underwater = globals.fog_color.a > 0.5;
+    let fog = select(t * t, clamp(t * 1.8, 0.0, 1.0), underwater);
+    let fog_rgb = select(globals.fog_color.rgb, vec3<f32>(0.08, 0.22, 0.42), underwater);
+    var out = mix(lit, fog_rgb, fog);
+    if (globals.effects.x > 0.5 && !underwater) {
+        let dir = normalize(delta + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let scatter = max(dot(dir, sun_dir), 0.0) * day;
+        let haze = vec3<f32>(1.0, 0.86, 0.68) * (scatter * 0.05 * fog) + globals.sunrise_data.rgb * (globals.sunrise_data.a * 0.06 * fog);
+        out = out + haze;
+    }
+    return out;
+}
+
+fn shade_hit(mat: RayMaterial, hit: Hit, world_rel: vec3<f32>, view_dir: vec3<f32>, is_water: bool) -> vec3<f32> {
+    let water = (mat.flags & 1u) != 0u;
+    let lava = (mat.flags & 2u) != 0u;
+    let emission = f32((mat.flags >> 8u) & 0xffu) / 15.0;
+    let stored_level = f32((hit.data >> 24u) & 0x0fu) / 15.0;
+    let raw_level = max(stored_level, emission);
+    let glow = raw_level / (4.0 - 3.0 * raw_level);
+    let sky_level = f32((hit.data >> 16u) & 0xffu) / 255.0;
+    let sky_factor = clamp(globals.light_data.x, 0.0, 1.0);
+    let sky_level_eff = clamp(sky_level * sky_factor, 0.0, 1.0);
+    let sky_curve = sky_level_eff / (4.0 - 3.0 * sky_level_eff);
+    let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
+    let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(sky_curve)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow, vec3<f32>(0.0), vec3<f32>(1.0));
+    let face = face_from_normal(hit.normal);
+    let local = fract(world_rel);
+    var base = material_color(mat, face, local, is_water) * face_shade(face);
+    if (globals.env.z > 0.5 && globals.env.z < 1.5) {
+        base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
+    } else if (globals.effects.x > 0.5) {
+        var n = hit.normal;
+        if (length(n) < 0.5) {
+            n = -view_dir;
+        }
+        let day = clamp(globals.sun_data.w, 0.0, 1.0);
+        let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let moon_dir = normalize(globals.sun_data2.xyz + vec3<f32>(1e-5, 0.0, 0.0));
+        let sun = max(dot(n, sun_dir), 0.0) * day;
+        let moon = max(dot(n, moon_dir), 0.0) * (1.0 - day);
+        let hemi = n.y * 0.5 + 0.5;
+        var directional = 0.84 + 0.16 * sun + 0.10 * moon + 0.08 * hemi;
+        if (globals.shadow_params.x > 0.5) {
+            let light_dir = select(moon_dir, sun_dir, day >= 0.5);
+            let shadow_origin = (world_rel + n * 0.002 - ray.grid_origin.xyz) + light_dir * 0.002;
+            let blocked = trace_world(shadow_origin, light_dir, 256.0, false, false);
+            let vis = select(1.0, 0.0, blocked.hit);
+            directional = 0.74 + (0.26 * sun + 0.16 * moon) * vis + 0.10 * hemi;
+        }
+        let warm = vec3<f32>(1.03, 1.0, 0.95);
+        let cool = vec3<f32>(0.82, 0.89, 1.06);
+        let tint = mix(cool, warm, clamp(sun * 1.15 + 0.1 * day + 0.1, 0.0, 1.0));
+        let sky_light = clamp(sky_base * directional * tint, vec3<f32>(0.0), vec3<f32>(1.0));
+        base = base * pow(clamp(sky_light + block_light * 1.05, vec3<f32>(0.0), vec3<f32>(1.25)), vec3<f32>(light_gamma));
+        if (water) {
+            let light_dir = normalize(sun_dir + view_dir);
+            let ndv = clamp(dot(n, view_dir), 0.0, 1.0);
+            let spec = pow(max(dot(n, light_dir), 0.0), 128.0) * day * 0.9;
+            let fresnel = pow(1.0 - ndv, 4.0);
+            base = mix(base, globals.sky_top.rgb, fresnel * 0.35);
+            base = base * mix(vec3<f32>(0.72, 0.86, 0.98), vec3<f32>(1.0), ndv);
+            base = base + vec3<f32>(1.0, 0.95, 0.82) * spec;
+        }
+    } else {
+        base = base * pow(clamp(sky_base + block_light, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(light_gamma));
+    }
+    return base;
+}
+
+fn noise_seed(gid: vec2<u32>, frame: f32) -> vec2<f32> {
+    let base = vec2<f32>(f32(gid.x), f32(gid.y)) + vec2<f32>(frame * 37.0, frame * 91.0);
+    return vec2<f32>(
+        hash21(base + vec2<f32>(11.3, 5.7)),
+        hash21(base + vec2<f32>(3.1, 17.9)),
+    );
+}
+
+fn cosine_hemisphere(normal: vec3<f32>, rnd: vec2<f32>) -> vec3<f32> {
+    let n = normalize(normal);
+    let phi = rnd.y * 6.2831853;
+    let cos_theta = sqrt(max(1.0 - rnd.x, 0.0));
+    let sin_theta = sqrt(max(rnd.x, 0.0));
+    let axis = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.99);
+    let tangent = normalize(cross(n, axis));
+    let bitangent = cross(n, tangent);
+    return normalize(
+        tangent * (cos(phi) * sin_theta) + bitangent * (sin(phi) * sin_theta) + n * cos_theta
+    );
+}
+
+fn bounce_light(
+    rel: vec3<f32>,
+    normal: vec3<f32>,
+    mat: RayMaterial,
+    ndc: vec2<f32>,
+    gid: vec2<u32>,
+    frame: f32,
+) -> vec3<f32> {
+    let n = normalize(normal);
+    let face = face_from_normal(n);
+    let albedo = material_color(mat, face, fract(rel), false);
+    let dir = cosine_hemisphere(n, noise_seed(gid, frame));
+    let origin = rel + n * 0.015;
+    let bounce = trace_world(origin - ray.grid_origin.xyz, dir, 28.0, false, false);
+    var light = vec3<f32>(0.0);
+    if (bounce.hit) {
+        let brel = origin + dir * bounce.t;
+        let bmat = materials[bounce.mat];
+        let bshade = shade_hit(bmat, bounce, brel, -dir, false);
+        let falloff = 1.0 / (1.0 + 0.006 * bounce.t * bounce.t);
+        light = bshade * falloff;
+    } else {
+        let sky = sky_color(dir, ndc);
+        light = min(sky, vec3<f32>(0.85)) * 0.7;
+    }
+    return albedo * light * ray.params.w;
+}
+
+fn reproject_pixel(
+    world_rel: vec3<f32>,
+    is_sky: bool,
+    origin: vec3<f32>,
+    dir: vec3<f32>,
+) -> vec2<i32> {
+    let point_rel = select(
+        world_rel + ray.prev_anchor_delta.xyz,
+        origin + dir * 300.0 + ray.prev_anchor_delta.xyz,
+        is_sky,
+    );
+    let prev_clip = ray.prev_view_proj * vec4<f32>(point_rel, 1.0);
+    if (prev_clip.w <= 0.0001) {
+        return vec2<i32>(-1, -1);
+    }
+    let ndc = prev_clip.xyz / prev_clip.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+        return vec2<i32>(-1, -1);
+    }
+    let hdims = vec2<i32>(textureDimensions(history_color));
+    return clamp(
+        vec2<i32>(floor(uv * vec2<f32>(hdims))),
+        vec2<i32>(0),
+        hdims - vec2<i32>(1),
+    );
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_raytrace(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = vec2<u32>(textureDimensions(output_color));
+    if (gid.x >= dims.x || gid.y >= dims.y) {
+        return;
+    }
+    let frame = ray.params.x;
+    let history_valid = ray.params.y > 0.5;
+    let still = ray.params.z > 0.5;
+    let pixel = vec2<i32>(gid.xy);
+    let workgroup = gid.xy / vec2<u32>(8u);
+    if (history_valid
+        && still
+        && ((workgroup.x + workgroup.y * 2u + u32(frame)) & 3u) != 0u)
+    {
+        textureStore(output_color, pixel, textureLoad(history_color, pixel, 0));
+        textureStore(gi_output, pixel, textureLoad(gi_history, pixel, 0));
+        return;
+    }
+    let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) / vec2<f32>(dims);
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let near_clip = vec4<f32>(ndc, 0.0, 1.0);
+    let far_clip = vec4<f32>(ndc, 1.0, 1.0);
+    let near_h = ray.inv_view_proj * near_clip;
+    let far_h = ray.inv_view_proj * far_clip;
+    let near_p = near_h.xyz / near_h.w;
+    let far_p = far_h.xyz / far_h.w;
+    var origin = globals.camera_rel.xyz;
+    var dir = normalize(far_p - origin);
+    if (globals.sky_extra.w > 0.5) {
+        origin = near_p;
+        dir = normalize(far_p - near_p);
+    }
+    let grid_origin = ray.grid_origin.xyz;
+    let origin_grid = origin - grid_origin;
+    let hit_solid = trace_world(origin_grid, dir, 2048.0, false, true);
+    let hit_water = trace_world(origin_grid, dir, 2048.0, true, true);
+    var color = sky_color(dir, ndc);
+    var depth = 1.0;
+    var nearest_t = 2048.0;
+    var has_hit = false;
+    var hit_rel = origin + dir * 2048.0;
+    var gi_sample = vec3<f32>(0.0);
+    if (hit_solid.hit) {
+        let rel = origin + dir * hit_solid.t;
+        let mat = materials[hit_solid.mat];
+        let lit = shade_hit(mat, hit_solid, rel, -dir, false);
+        color = apply_fog(lit, rel);
+        gi_sample = bounce_light(rel, hit_solid.normal, mat, ndc, gid.xy, frame);
+        depth = clamp(hit_solid.t / 512.0, 0.0, 0.999);
+        nearest_t = hit_solid.t;
+        has_hit = true;
+        hit_rel = rel;
+    }
+    if (hit_water.hit && hit_water.t < nearest_t) {
+        let rel = origin + dir * hit_water.t;
+        let mat = materials[hit_water.mat];
+        let lit = apply_fog(shade_hit(mat, hit_water, rel, -dir, true), rel);
+        color = mix(color, lit, 0.69);
+        gi_sample = gi_sample * select(0.0, 0.31, hit_solid.hit);
+        depth = clamp(hit_water.t / 512.0, 0.0, 0.999);
+        has_hit = true;
+        hit_rel = rel;
+    }
+    let direct = vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), depth);
+    let gi = vec4<f32>(clamp(gi_sample, vec3<f32>(0.0), vec3<f32>(1.0)), depth);
+    var out_direct = direct;
+    var out_gi = gi;
+    if (history_valid) {
+        var prev_direct = vec4<f32>(0.0);
+        var prev_gi = vec4<f32>(0.0);
+        var valid = false;
+        if (still) {
+            prev_direct = textureLoad(history_color, pixel, 0);
+            prev_gi = textureLoad(gi_history, pixel, 0);
+            valid = true;
+        } else {
+            let hp = reproject_pixel(hit_rel, !has_hit, origin, dir);
+            if (hp.x >= 0) {
+                prev_direct = textureLoad(history_color, hp, 0);
+                prev_gi = textureLoad(gi_history, hp, 0);
+                if (has_hit) {
+                    let tol = max(0.2, nearest_t * 0.05);
+                    valid =
+                        prev_direct.a < 0.999
+                        && abs(prev_direct.a * 512.0 - nearest_t) <= tol;
+                } else {
+                    valid = prev_direct.a >= 0.999;
+                }
+            }
+        }
+        if (valid) {
+            let max_frames = select(4.0, 24.0, still);
+            let alpha = 1.0 / min(frame + 1.0, max_frames);
+            let sky_clamp = !has_hit;
+            let delta = vec3<f32>(select(0.35, 0.14, sky_clamp));
+            let clamped_direct = clamp(prev_direct.rgb, direct.rgb - delta, direct.rgb + delta);
+            let gi_delta = vec3<f32>(0.25);
+            let clamped_gi = clamp(prev_gi.rgb, gi.rgb - gi_delta, gi.rgb + gi_delta);
+            out_direct = vec4<f32>(mix(clamped_direct, direct.rgb, alpha), depth);
+            out_gi = vec4<f32>(mix(clamped_gi, gi.rgb, alpha), depth);
+        }
+    }
+    textureStore(output_color, pixel, out_direct);
+    textureStore(gi_output, pixel, out_gi);
+}
+
+fn denoise_step(gid: vec3<u32>, step: i32, combine: bool) {
+    let dims = vec2<i32>(textureDimensions(denoise_input));
+    if (gid.x >= u32(dims.x) || gid.y >= u32(dims.y)) {
+        return;
+    }
+    let center_p = vec2<i32>(gid.xy);
+    let center = textureLoad(denoise_input, center_p, 0);
+    let direct_center = textureLoad(denoise_direct, center_p, 0);
+    let center_linear = center.a * 512.0;
+    var gi_sum = center.rgb * 0.25;
+    var weight_sum = 0.25;
+    let offsets = array<vec2<i32>, 8>(
+        vec2<i32>(-1, -1),
+        vec2<i32>(0, -1),
+        vec2<i32>(1, -1),
+        vec2<i32>(-1, 0),
+        vec2<i32>(1, 0),
+        vec2<i32>(-1, 1),
+        vec2<i32>(0, 1),
+        vec2<i32>(1, 1),
+    );
+    for (var i = 0; i < 8; i = i + 1) {
+        let offset = offsets[i];
+        let np = clamp(
+            center_p + offset * step,
+            vec2<i32>(0),
+            dims - vec2<i32>(1),
+        );
+        let n = textureLoad(denoise_input, np, 0);
+        let spatial = select(0.0625, 0.125, offset.x == 0 || offset.y == 0);
+        var wd = 1.0;
+        if ((center.a >= 0.999) != (n.a >= 0.999)) {
+            wd = 0.0;
+        } else if (center.a < 0.999) {
+            let dz = abs(n.a * 512.0 - center_linear);
+            let depth_scale = max(0.35, center_linear * 0.025) + denoise_ray.params2.x;
+            wd = exp(-dz / depth_scale);
+        }
+        let w = spatial * wd;
+        gi_sum = gi_sum + n.rgb * w;
+        weight_sum = weight_sum + w;
+    }
+    let gi = clamp(gi_sum / max(weight_sum, 0.0001), vec3<f32>(0.0), vec3<f32>(1.0));
+    var result = gi;
+    if (combine) {
+        result = clamp(direct_center.rgb + gi, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    textureStore(denoise_output, center_p, vec4<f32>(result, center.a));
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_denoise1(@builtin(global_invocation_id) gid: vec3<u32>) {
+    denoise_step(gid, 1, false);
+}
+
+@compute @workgroup_size(8, 8, 1)
+fn cs_denoise2(@builtin(global_invocation_id) gid: vec3<u32>) {
+    denoise_step(gid, 2, true);
+}
+
+"#;
+
+const SHADOW_SHADER: &str = r#"
+struct ShadowU {
+    view_proj: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> shadow: ShadowU;
+
+struct ChunkU {
+    offset: vec4<f32>,
+    anim: vec4<f32>,
+};
+
+@group(1) @binding(0) var<uniform> chunk: ChunkU;
+
+@vertex
+fn vs_shadow(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
+    let world = chunk.offset.xyz + position;
+    return shadow.view_proj * vec4<f32>(world, 1.0);
 }
 "#;
 
@@ -684,6 +2011,8 @@ pub struct FrameGlobals {
     pub star_angle: f32,
     pub star_brightness: f32,
     pub sky_light_factor: f32,
+    pub sky_light_level: f32,
+    pub sky_light_color: [f32; 3],
     pub moon_phase: f32,
     pub sun_angle: f32,
     pub moon_angle: f32,
@@ -691,6 +2020,12 @@ pub struct FrameGlobals {
     pub cloud_cell: f32,
     pub cloud_thickness: f32,
     pub ortho: bool,
+    pub visual_effects: bool,
+    pub bloom: bool,
+    pub shadows: bool,
+    pub ssao: bool,
+    pub reflections: bool,
+    pub raymarch: bool,
 }
 
 #[derive(Clone)]
@@ -753,11 +2088,32 @@ struct LeavingChunk {
 
 struct ViewportTargets {
     size: [u32; 2],
+    scene_size: [u32; 2],
+    ray_size: [u32; 2],
     msaa_view: wgpu::TextureView,
     resolved_texture: wgpu::Texture,
     resolved_view: wgpu::TextureView,
+    water_msaa_view: wgpu::TextureView,
+    water_resolved_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    raymarch_texture: wgpu::Texture,
+    raymarch_view: wgpu::TextureView,
+    #[allow(dead_code)]
+    raymarch_accum_textures: [wgpu::Texture; 2],
+    raymarch_accum_views: [wgpu::TextureView; 2],
+    #[allow(dead_code)]
+    raymarch_gi_textures: [wgpu::Texture; 2],
+    raymarch_gi_views: [wgpu::TextureView; 2],
+    #[allow(dead_code)]
+    raymarch_denoise_texture: wgpu::Texture,
+    raymarch_denoise_view: wgpu::TextureView,
+    raymarch_bloom_bind_group: wgpu::BindGroup,
+    raymarch_post_bind_group: wgpu::BindGroup,
     depth_view: wgpu::TextureView,
-    blit_bind_group: wgpu::BindGroup,
+    bloom_view: wgpu::TextureView,
+    bloom_size: [u32; 2],
+    bloom_bind_group: wgpu::BindGroup,
+    post_bind_group: wgpu::BindGroup,
 }
 
 pub struct VoxelRenderer {
@@ -786,11 +2142,48 @@ pub struct VoxelRenderer {
     animation_keys: Vec<u64>,
     opaque_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
     translucency: TranslucencyState,
     sky_pipeline: wgpu::RenderPipeline,
     blit_pipeline: wgpu::RenderPipeline,
     blit_layout: wgpu::BindGroupLayout,
     blit_sampler: wgpu::Sampler,
+    bloom_pipeline: wgpu::RenderPipeline,
+    bloom_layout: wgpu::BindGroupLayout,
+    post_buffer: wgpu::Buffer,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_bind_group: wgpu::BindGroup,
+    shadow_buffer: wgpu::Buffer,
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    raymarch_pipeline: wgpu::ComputePipeline,
+    raymarch_denoise_layout: wgpu::BindGroupLayout,
+    raymarch_denoise_pipelines: [wgpu::ComputePipeline; 2],
+    raymarch_layout: wgpu::BindGroupLayout,
+    raymarch_uniform_buffer: wgpu::Buffer,
+    raymarch_world_id: u64,
+    raymarch_buffers: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::Buffer)>,
+    raymarch_active: bool,
+    raymarch_accum_parity: bool,
+    raymarch_history_valid: bool,
+    raymarch_history_frames: u32,
+    raymarch_last_view_proj: [[f32; 4]; 4],
+    raymarch_last_anchor: [f64; 3],
+    raymarch_last_camera: Option<Camera>,
+    raymarch_last_world_id: u64,
+    raymarch_last_time: f32,
+    raymarch_last_dimension: f32,
+    raymarch_last_effects: bool,
+    raymarch_last_shadows: bool,
+    profile_raymarch_last: bool,
+    profile_scene_last: bool,
+    profile_queries: Option<wgpu::QuerySet>,
+    profile_resolve: wgpu::Buffer,
+    profile_readback: wgpu::Buffer,
+    profile_has_copy: bool,
+    profile_samples: u64,
+    profile_sums: [f64; 4],
+    profile_period: f32,
     viewport: Option<ViewportTargets>,
     gpu_chunks: HashMap<u64, GpuChunk>,
     leaving_chunks: HashMap<u64, LeavingChunk>,
@@ -865,6 +2258,8 @@ fn make_atlas_bind_group(
     layout: &wgpu::BindGroupLayout,
     sampler: &wgpu::Sampler,
     textures: [&wgpu::Texture; 5],
+    shadow_view: &wgpu::TextureView,
+    shadow_sampler: &wgpu::Sampler,
 ) -> wgpu::BindGroup {
     let views = [
         textures[0].create_view(&wgpu::TextureViewDescriptor::default()),
@@ -912,6 +2307,14 @@ fn make_atlas_bind_group(
             wgpu::BindGroupEntry {
                 binding: 8,
                 resource: wgpu::BindingResource::TextureView(&views[4]),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(shadow_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::Sampler(shadow_sampler),
             },
         ],
     })
@@ -997,21 +2400,39 @@ fn make_chunk_bind_group(
 }
 
 impl VoxelRenderer {
-    pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+    ) -> Self {
         let scene_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-scene-shader"),
             source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
         });
-        let blit_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mcseedr-blit-shader"),
-            source: wgpu::ShaderSource::Wgsl(BLIT_SHADER.into()),
+        let bloom_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mcseedr-bloom-shader"),
+            source: wgpu::ShaderSource::Wgsl(BLOOM_SHADER.into()),
+        });
+        let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mcseedr-post-shader"),
+            source: wgpu::ShaderSource::Wgsl(POST_SHADER.into()),
+        });
+        let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mcseedr-shadow-shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_SHADER.into()),
+        });
+        let raymarch_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mcseedr-raymarch-shader"),
+            source: wgpu::ShaderSource::Wgsl(RAYMARCH_SHADER.into()),
         });
 
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("voxel-globals-layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX
+                    | wgpu::ShaderStages::FRAGMENT
+                    | wgpu::ShaderStages::COMPUTE,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -1063,7 +2484,7 @@ impl VoxelRenderer {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1073,13 +2494,13 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1089,13 +2510,13 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 4,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1105,13 +2526,13 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 6,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -1121,18 +2542,34 @@ impl VoxelRenderer {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 8,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
                     ty: wgpu::BindingType::Texture {
                         multisampled: false,
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
                         view_dimension: wgpu::TextureViewDimension::D2,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 10,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
@@ -1217,6 +2654,31 @@ impl VoxelRenderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let shadow_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("voxel-shadow-map"),
+            size: wgpu::Extent3d {
+                width: SHADOW_SIZE,
+                height: SHADOW_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("voxel-shadow-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
         let atlas_bind_group = make_atlas_bind_group(
             device,
             &atlas_layout,
@@ -1228,6 +2690,8 @@ impl VoxelRenderer {
                 &cloud_texture,
                 &celestial_texture,
             ],
+            &shadow_view,
+            &shadow_sampler,
         );
 
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1328,28 +2792,114 @@ impl VoxelRenderer {
             depth_state(false, wgpu::CompareFunction::LessEqual),
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
-
-        let blit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("voxel-blit-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        multisampled: false,
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+        let water_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel-water-pipeline"),
+            layout: Some(&scene_layout),
+            vertex: wgpu::VertexState {
+                module: &scene_module,
+                entry_point: Some("vs_voxel"),
+                buffers: &vertex_buffers,
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: Some(wgpu::Face::Back),
+                unclipped_depth: false,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                conservative: false,
+            },
+            depth_stencil: Some(depth_state(false, wgpu::CompareFunction::LessEqual)),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &scene_module,
+                entry_point: Some("fs_water_mask"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: WATER_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
         });
+
+        let blit_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("voxel-blit-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<PostUniform>() as u64
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: true,
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 6,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                ],
+            });
         let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("voxel-blit-sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1365,10 +2915,10 @@ impl VoxelRenderer {
             immediate_size: 0,
         });
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("voxel-blit-pipeline"),
+            label: Some("voxel-post-pipeline"),
             layout: Some(&blit_pipeline_layout),
             vertex: wgpu::VertexState {
-                module: &blit_module,
+                module: &post_module,
                 entry_point: Some("vs_blit"),
                 buffers: &[],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
@@ -1381,7 +2931,7 @@ impl VoxelRenderer {
                 alpha_to_coverage_enabled: false,
             },
             fragment: Some(wgpu::FragmentState {
-                module: &blit_module,
+                module: &post_module,
                 entry_point: Some("fs_blit"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
@@ -1393,6 +2943,348 @@ impl VoxelRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let raymarch_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel-raymarch-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(
+                            std::mem::size_of::<RaymarchUniform>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(4),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(4),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: NonZeroU64::new(std::mem::size_of::<
+                            crate::raymarch::RaymarchMaterial,
+                        >() as u64),
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::StorageTexture {
+                        access: wgpu::StorageTextureAccess::WriteOnly,
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let raymarch_denoise_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("voxel-raymarch-denoise-layout"),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: NonZeroU64::new(
+                                std::mem::size_of::<RaymarchUniform>() as u64,
+                            ),
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::StorageTexture {
+                            access: wgpu::StorageTextureAccess::WriteOnly,
+                            format: wgpu::TextureFormat::Rgba16Float,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
+                ],
+            });
+        let raymarch_denoise_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("voxel-raymarch-denoise-pipeline-layout"),
+                bind_group_layouts: &[Some(&raymarch_denoise_layout)],
+                immediate_size: 0,
+            });
+        let make_denoise_pipeline = |entry: &'static str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&raymarch_denoise_pipeline_layout),
+                module: &raymarch_module,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let raymarch_denoise_pipelines = [
+            make_denoise_pipeline("cs_denoise1"),
+            make_denoise_pipeline("cs_denoise2"),
+        ];
+        let raymarch_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("voxel-raymarch-pipeline-layout"),
+                bind_group_layouts: &[
+                    Some(&globals_layout),
+                    Some(&raymarch_layout),
+                    Some(&atlas_layout),
+                ],
+                immediate_size: 0,
+            });
+        let raymarch_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("voxel-raymarch-pipeline"),
+            layout: Some(&raymarch_pipeline_layout),
+            module: &raymarch_module,
+            entry_point: Some("cs_raytrace"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
+        let raymarch_uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel-raymarch-uniform"),
+            size: std::mem::size_of::<RaymarchUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel-bloom-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        multisampled: false,
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let bloom_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("voxel-bloom-pipeline-layout"),
+                bind_group_layouts: &[Some(&bloom_layout)],
+                immediate_size: 0,
+            });
+        let bloom_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel-bloom-pipeline"),
+            layout: Some(&bloom_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &bloom_module,
+                entry_point: Some("vs_bloom"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState {
+                count: 1,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &bloom_module,
+                entry_point: Some("fs_bloom"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba16Float,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel-post-uniform"),
+            size: std::mem::size_of::<PostUniform>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("voxel-shadow-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(std::mem::size_of::<ShadowUniform>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let shadow_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel-shadow-uniforms"),
+            size: SHADOW_SLOT_BYTES * SHADOW_CASCADES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let shadow_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel-shadow-bind-group"),
+            layout: &shadow_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &shadow_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(std::mem::size_of::<ShadowUniform>() as u64),
+                }),
+            }],
+        });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("voxel-shadow-pipeline-layout"),
+                bind_group_layouts: &[Some(&shadow_layout), Some(&chunk_layout)],
+                immediate_size: 0,
+            });
+        let shadow_attributes = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x3,
+            offset: 0,
+            shader_location: 0,
+        }];
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("voxel-shadow-pipeline"),
+            layout: Some(&shadow_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_module,
+                entry_point: Some("vs_shadow"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &shadow_attributes,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let profile_on = std::env::var_os("MCSEEDR_GPU_PROFILE").is_some()
+            && device.features().contains(
+                wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES,
+            );
+        let profile_queries = profile_on.then(|| {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("voxel-profile-queries"),
+                ty: wgpu::QueryType::Timestamp,
+                count: 8,
+            })
+        });
+        let profile_resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel-profile-resolve"),
+            size: 64,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let profile_readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("voxel-profile-readback"),
+            size: 64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let profile_period = queue.get_timestamp_period();
 
         Self {
             target_format,
@@ -1420,6 +3312,7 @@ impl VoxelRenderer {
             animation_keys: Vec::new(),
             opaque_pipeline,
             translucent_pipeline,
+            water_pipeline,
             translucency: TranslucencyState {
                 blend: "alpha",
                 depth_write: false,
@@ -1433,6 +3326,42 @@ impl VoxelRenderer {
             blit_pipeline,
             blit_layout,
             blit_sampler,
+            bloom_pipeline,
+            bloom_layout,
+            post_buffer,
+            shadow_pipeline,
+            shadow_bind_group,
+            shadow_buffer,
+            shadow_view,
+            shadow_sampler,
+            raymarch_pipeline,
+            raymarch_denoise_layout,
+            raymarch_denoise_pipelines,
+            raymarch_layout,
+            raymarch_uniform_buffer,
+            raymarch_world_id: 0,
+            raymarch_buffers: None,
+            raymarch_active: false,
+            raymarch_accum_parity: false,
+            raymarch_history_valid: false,
+            raymarch_history_frames: 0,
+            raymarch_last_view_proj: [[0.0; 4]; 4],
+            raymarch_last_anchor: [0.0; 3],
+            raymarch_last_camera: None,
+            raymarch_last_world_id: 0,
+            raymarch_last_time: 0.0,
+            raymarch_last_dimension: 0.0,
+            raymarch_last_effects: false,
+            raymarch_last_shadows: false,
+            profile_raymarch_last: false,
+            profile_scene_last: false,
+            profile_queries,
+            profile_resolve,
+            profile_readback,
+            profile_has_copy: false,
+            profile_samples: 0,
+            profile_sums: [0.0; 4],
+            profile_period,
             viewport: None,
             gpu_chunks: HashMap::new(),
             leaving_chunks: HashMap::new(),
@@ -1465,12 +3394,16 @@ impl VoxelRenderer {
         {
             return;
         }
-        let make_texture = |label: &str, format: wgpu::TextureFormat, samples: u32, usage| {
+        let make_texture = |label: &str,
+                            texture_size: [u32; 2],
+                            format: wgpu::TextureFormat,
+                            samples: u32,
+                            usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width,
-                    height,
+                    width: texture_size[0],
+                    height: texture_size[1],
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -1481,8 +3414,23 @@ impl VoxelRenderer {
                 view_formats: &[],
             })
         };
+        let requested_pixels = width as u64 * height as u64;
+        let scale = if requested_pixels > MAX_SCENE_PIXELS {
+            (MAX_SCENE_PIXELS as f32 / requested_pixels as f32).sqrt()
+        } else {
+            1.0
+        };
+        let scene_size = [
+            ((width as f32 * scale).round() as u32).max(64),
+            ((height as f32 * scale).round() as u32).max(64),
+        ];
+        let ray_size = [
+            ((scene_size[0] as f32 * RAYMARCH_SCALE).round() as u32).max(64),
+            ((scene_size[1] as f32 * RAYMARCH_SCALE).round() as u32).max(64),
+        ];
         let resolved = make_texture(
             "voxel-resolved",
+            scene_size,
             self.target_format,
             1,
             wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -1491,22 +3439,104 @@ impl VoxelRenderer {
         );
         let msaa = make_texture(
             "voxel-msaa",
+            scene_size,
             self.target_format,
             MSAA_SAMPLES,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
         let depth = make_texture(
             "voxel-depth",
+            scene_size,
             wgpu::TextureFormat::Depth32Float,
             MSAA_SAMPLES,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let water = make_texture(
+            "voxel-water",
+            scene_size,
+            WATER_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let water_msaa = make_texture(
+            "voxel-water-msaa",
+            scene_size,
+            WATER_FORMAT,
+            MSAA_SAMPLES,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let bloom_size = [scene_size[0].div_ceil(4), scene_size[1].div_ceil(4)];
+        let bloom = make_texture(
+            "voxel-bloom",
+            bloom_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let msaa_view = msaa.create_view(&wgpu::TextureViewDescriptor::default());
         let resolved_view = resolved.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
-        let blit_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("voxel-blit-bind-group"),
-            layout: &self.blit_layout,
+        let water_msaa_view = water_msaa.create_view(&wgpu::TextureViewDescriptor::default());
+        let water_resolved_view = water.create_view(&wgpu::TextureViewDescriptor::default());
+        let raymarch_texture = make_texture(
+            "voxel-raymarch",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+        );
+        let raymarch_view = raymarch_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let raymarch_accum_a = make_texture(
+            "voxel-raymarch-accum-a",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let raymarch_accum_b = make_texture(
+            "voxel-raymarch-accum-b",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let raymarch_accum_views = [
+            raymarch_accum_a.create_view(&wgpu::TextureViewDescriptor::default()),
+            raymarch_accum_b.create_view(&wgpu::TextureViewDescriptor::default()),
+        ];
+        let raymarch_gi_a = make_texture(
+            "voxel-raymarch-gi-a",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let raymarch_gi_b = make_texture(
+            "voxel-raymarch-gi-b",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let raymarch_gi_views = [
+            raymarch_gi_a.create_view(&wgpu::TextureViewDescriptor::default()),
+            raymarch_gi_b.create_view(&wgpu::TextureViewDescriptor::default()),
+        ];
+        let raymarch_denoise_texture = make_texture(
+            "voxel-raymarch-denoise",
+            ray_size,
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let raymarch_denoise_view =
+            raymarch_denoise_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bloom_view = bloom.create_view(&wgpu::TextureViewDescriptor::default());
+        let bloom_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel-bloom-bind-group"),
+            layout: &self.bloom_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -1518,13 +3548,117 @@ impl VoxelRenderer {
                 },
             ],
         });
+        let post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel-post-bind-group"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&resolved_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&water_resolved_view),
+                },
+            ],
+        });
+        let raymarch_bloom_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel-raymarch-bloom-bind-group"),
+            layout: &self.bloom_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&raymarch_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+            ],
+        });
+        let raymarch_post_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("voxel-raymarch-post-bind-group"),
+            layout: &self.blit_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&raymarch_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&bloom_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: self.post_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&water_resolved_view),
+                },
+            ],
+        });
+        self.raymarch_history_valid = false;
+        self.raymarch_history_frames = 0;
+        self.raymarch_last_camera = None;
+        self.raymarch_world_id = 0;
+        self.raymarch_buffers = None;
         self.viewport = Some(ViewportTargets {
             size,
+            scene_size,
+            ray_size,
             msaa_view,
-            resolved_texture: resolved.clone(),
+            resolved_texture: resolved,
             resolved_view,
+            water_msaa_view,
+            water_resolved_view,
+            raymarch_texture,
+            raymarch_view,
+            raymarch_accum_textures: [raymarch_accum_a, raymarch_accum_b],
+            raymarch_accum_views,
+            raymarch_gi_textures: [raymarch_gi_a, raymarch_gi_b],
+            raymarch_gi_views,
+            raymarch_denoise_texture,
+            raymarch_denoise_view,
+            raymarch_bloom_bind_group,
+            raymarch_post_bind_group,
             depth_view,
-            blit_bind_group,
+            bloom_view,
+            bloom_size,
+            bloom_bind_group,
+            post_bind_group,
         });
     }
 
@@ -1806,6 +3940,8 @@ impl VoxelRenderer {
                 &self.atlas_layout,
                 &self.atlas_sampler,
                 [&texture, &end_sky, &fx, &clouds, &celestial],
+                &self.shadow_view,
+                &self.shadow_sampler,
             );
             self.atlas_texture = texture;
             self.end_sky_texture = end_sky;
@@ -1870,6 +4006,8 @@ impl VoxelRenderer {
             &self.atlas_layout,
             &self.atlas_sampler,
             [&texture, &end_sky, &fx, &clouds, &celestial],
+            &self.shadow_view,
+            &self.shadow_sampler,
         );
         self.atlas_texture = texture;
         self.end_sky_texture = end_sky;
@@ -1968,10 +4106,59 @@ impl VoxelRenderer {
         viewport_size: [u32; 2],
         globals: &FrameGlobals,
         chunks: &[RenderChunk],
+        raymarch_world: Option<&RaymarchWorld>,
         atlas_id: u64,
         atlas: Option<&AtlasImage>,
         camera: &Camera,
     ) -> FrameStats {
+        let raymarch_enabled = globals.raymarch && raymarch_world.is_some();
+        if let Some(queries) = &self.profile_queries {
+            if self.profile_has_copy {
+                let slice = self.profile_readback.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                let _ = device.poll(wgpu::PollType::wait_indefinitely());
+                let stamps: Vec<u64> = slice
+                    .get_mapped_range()
+                    .ok()
+                    .map(|bytes| bytemuck::cast_slice::<u8, u64>(bytes.as_ref()).to_vec())
+                    .unwrap_or_default();
+                if stamps.len() >= 8 {
+                    let scale = self.profile_period as f64 * 1e-6;
+                    for i in 0..4 {
+                        if stamps[i * 2 + 1] >= stamps[i * 2] {
+                            let active = match i {
+                                0 => self.profile_scene_last,
+                                3 => self.profile_raymarch_last,
+                                _ => true,
+                            };
+                            if active {
+                                self.profile_sums[i] +=
+                                    (stamps[i * 2 + 1] - stamps[i * 2]) as f64 * scale;
+                            }
+                        }
+                    }
+                    self.profile_samples += 1;
+                    if self.profile_samples.is_multiple_of(30) {
+                        let count = self.profile_samples as f64;
+                        eprintln!(
+                            "GPU_PROFILE scene_ms={:.3} bloom_ms={:.3} post_ms={:.3} raymarch_ms={:.3} samples={}",
+                            self.profile_sums[0] / count,
+                            self.profile_sums[1] / count,
+                            self.profile_sums[2] / count,
+                            self.profile_sums[3] / count,
+                            self.profile_samples
+                        );
+                    }
+                }
+                self.profile_readback.unmap();
+            }
+            encoder.resolve_query_set(queries, 0..8, &self.profile_resolve, 0);
+            encoder.copy_buffer_to_buffer(&self.profile_resolve, 0, &self.profile_readback, 0, 64);
+            self.profile_has_copy = true;
+        }
+        self.profile_scene_last = !raymarch_enabled;
+        self.profile_raymarch_last = false;
+        self.raymarch_active = raymarch_enabled;
         self.ensure_viewport(device, viewport_size);
         self.ensure_atlas(device, queue, atlas_id, atlas);
         self.update_atlas_animations(queue, globals);
@@ -2104,6 +4291,20 @@ impl VoxelRenderer {
             }
             queue.write_buffer(&self.chunk_buffer, 0, bytemuck::cast_slice(&packed));
         }
+        let inv_view_proj = mat4_invert(&globals.view_proj);
+        let shadow_data = if globals.visual_effects && globals.shadows {
+            compute_shadow_cascades(globals)
+        } else {
+            None
+        };
+        let shadow_mats = shadow_data
+            .as_ref()
+            .map(|(mats, _)| *mats)
+            .unwrap_or([[[0.0; 4]; 4]; SHADOW_CASCADES]);
+        let shadow_params = shadow_data
+            .as_ref()
+            .map(|(_, params)| *params)
+            .unwrap_or([0.0; 4]);
         let uniform = Globals {
             view_proj: globals.view_proj,
             camera_rel: [
@@ -2225,10 +4426,403 @@ impl VoxelRenderer {
                 self.atlas_pad as f32,
                 (self.atlas_width / self.atlas_cell_size.max(1)).max(1) as f32,
             ],
+            effects: [
+                if globals.visual_effects { 1.0 } else { 0.0 },
+                if globals.visual_effects && globals.bloom {
+                    1.0
+                } else {
+                    0.0
+                },
+                1.0,
+                0.0,
+            ],
+            shadow_mats,
+            shadow_params,
+            light_data: [
+                globals.sky_light_level.clamp(0.0, 1.0),
+                globals.sky_light_color[0],
+                globals.sky_light_color[1],
+                globals.sky_light_color[2],
+            ],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&uniform));
-
+        for (index, view_proj) in shadow_mats.iter().enumerate() {
+            if shadow_data.is_some() {
+                queue.write_buffer(
+                    &self.shadow_buffer,
+                    index as u64 * SHADOW_SLOT_BYTES,
+                    bytemuck::bytes_of(&ShadowUniform {
+                        view_proj: *view_proj,
+                    }),
+                );
+            }
+        }
+        let visual_effects = globals.visual_effects;
+        let bloom_enabled = visual_effects && globals.bloom;
+        let ssao_enabled = visual_effects && globals.ssao && !raymarch_enabled;
+        let reflections_enabled = visual_effects && globals.reflections && !raymarch_enabled;
         if let Some(targets) = &self.viewport {
+            let post = PostUniform {
+                params: if visual_effects {
+                    [1.05, 1.08, 1.04, 0.10]
+                } else {
+                    [1.0, 1.0, 1.0, 0.0]
+                },
+                flags: [
+                    if visual_effects { 1.0 } else { 0.0 },
+                    if bloom_enabled { 0.38 } else { 0.0 },
+                    if ssao_enabled { 1.0 } else { 0.0 },
+                    if reflections_enabled { 1.0 } else { 0.0 },
+                ],
+                texel: [
+                    1.0 / targets.bloom_size[0] as f32,
+                    1.0 / targets.bloom_size[1] as f32,
+                    0.0,
+                    0.0,
+                ],
+                inv_view_proj,
+                extra: [globals.fog_start, globals.fog_end, 1.0, 0.0],
+                view_proj: globals.view_proj,
+                camera: [
+                    (globals.eye[0] - anchor[0]) as f32,
+                    (globals.eye[1] - anchor[1]) as f32,
+                    (globals.eye[2] - anchor[2]) as f32,
+                    0.0,
+                ],
+                sky: [
+                    globals.sky_top[0],
+                    globals.sky_top[1],
+                    globals.sky_top[2],
+                    1.0,
+                ],
+            };
+            queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
+        }
+
+        let raymarch_targets = self.viewport.as_ref().map(|targets| {
+            (
+                targets.ray_size,
+                targets.raymarch_accum_views[0].clone(),
+                targets.raymarch_accum_views[1].clone(),
+                targets.raymarch_gi_views[0].clone(),
+                targets.raymarch_gi_views[1].clone(),
+                targets.raymarch_denoise_view.clone(),
+                targets.raymarch_view.clone(),
+            )
+        });
+        if raymarch_enabled
+            && let Some(world) = raymarch_world
+            && let Some((ray_size, accum_a, accum_b, gi_a, gi_b, denoise_temp, final_view)) =
+                raymarch_targets
+        {
+            let world_changed = self.raymarch_last_world_id != world.id;
+            let delta_time = (globals.time_of_day - self.raymarch_last_time).abs();
+            let mut camera_cut = true;
+            let mut still = false;
+            if let Some(previous) = self.raymarch_last_camera {
+                let dx = camera.eye[0] - previous.eye[0];
+                let dy = camera.eye[1] - previous.eye[1];
+                let dz = camera.eye[2] - previous.eye[2];
+                let distance_sq = dx * dx + dy * dy + dz * dz;
+                let forward_dot = match (previous.basis(), camera.basis()) {
+                    (Some(a), Some(b)) => {
+                        a.forward[0] * b.forward[0]
+                            + a.forward[1] * b.forward[1]
+                            + a.forward[2] * b.forward[2]
+                    }
+                    _ => 0.0,
+                };
+                let fov_delta = (previous.fov_y_deg - camera.fov_y_deg).abs();
+                camera_cut = distance_sq > 4.0 || forward_dot < 0.99939 || fov_delta > 0.01;
+                still = distance_sq < 1e-10 && forward_dot > 0.9999999 && fov_delta < 1e-5;
+            }
+            let reset = !self.raymarch_history_valid
+                || world_changed
+                || camera_cut
+                || delta_time > 0.01
+                || self.raymarch_last_dimension != globals.dimension_id
+                || self.raymarch_last_effects != globals.visual_effects
+                || self.raymarch_last_shadows != globals.shadows;
+            let history_valid = !reset;
+            let still_use = history_valid && still;
+            let accum_index = if history_valid {
+                self.raymarch_history_frames
+            } else {
+                0
+            };
+            if self.raymarch_world_id != world.id || self.raymarch_buffers.is_none() {
+                let make = |label: &str, bytes: &[u8]| {
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some(label),
+                        contents: bytes,
+                        usage: wgpu::BufferUsages::STORAGE,
+                    })
+                };
+                let lookup = make(
+                    "voxel-raymarch-bricks",
+                    bytemuck::cast_slice(&world.brick_index),
+                );
+                let dummy = [0u8; 16];
+                let voxels_bytes: &[u8] = if world.brick_voxels.is_empty() {
+                    &dummy
+                } else {
+                    bytemuck::cast_slice(&world.brick_voxels)
+                };
+                let voxels = make("voxel-raymarch-voxels", voxels_bytes);
+                let materials = make(
+                    "voxel-raymarch-materials",
+                    bytemuck::cast_slice(&world.materials),
+                );
+                self.raymarch_world_id = world.id;
+                self.raymarch_buffers = Some((lookup, voxels, materials));
+            }
+            let write_idx = usize::from(self.raymarch_accum_parity);
+            let read_idx = 1 - write_idx;
+            let accum_views = [accum_a, accum_b];
+            let gi_views = [gi_a, gi_b];
+            let uniform = RaymarchUniform {
+                inv_view_proj,
+                prev_view_proj: self.raymarch_last_view_proj,
+                grid_origin: [
+                    (f64::from(world.origin[0]) - anchor[0]) as f32,
+                    (f64::from(world.origin[1]) - anchor[1]) as f32,
+                    (f64::from(world.origin[2]) - anchor[2]) as f32,
+                    0.0,
+                ],
+                grid_size: [
+                    world.size[0],
+                    world.size[1],
+                    world.size[2],
+                    world.materials.len() as u32,
+                ],
+                brick_dims: [
+                    world.brick_dims[0],
+                    world.brick_dims[1],
+                    world.brick_dims[2],
+                    0,
+                ],
+                prev_anchor_delta: if history_valid {
+                    [
+                        (anchor[0] - self.raymarch_last_anchor[0]) as f32,
+                        (anchor[1] - self.raymarch_last_anchor[1]) as f32,
+                        (anchor[2] - self.raymarch_last_anchor[2]) as f32,
+                        0.0,
+                    ]
+                } else {
+                    [0.0; 4]
+                },
+                params: [
+                    accum_index as f32,
+                    if history_valid { 1.0 } else { 0.0 },
+                    if still_use { 1.0 } else { 0.0 },
+                    0.12,
+                ],
+                params2: [0.0; 4],
+            };
+            queue.write_buffer(
+                &self.raymarch_uniform_buffer,
+                0,
+                bytemuck::bytes_of(&uniform),
+            );
+            let (ray_bind_group, denoise_bind_groups) = {
+                let (lookup, voxels, materials) =
+                    self.raymarch_buffers.as_ref().expect("raymarch buffers");
+                let ray_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("voxel-raymarch-bind-group"),
+                    layout: &self.raymarch_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.raymarch_uniform_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: lookup.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: voxels.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: materials.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::TextureView(&accum_views[write_idx]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::TextureView(&accum_views[read_idx]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: wgpu::BindingResource::TextureView(&gi_views[write_idx]),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 7,
+                            resource: wgpu::BindingResource::TextureView(&gi_views[read_idx]),
+                        },
+                    ],
+                });
+                let make_denoise =
+                    |label: &str, input: &wgpu::TextureView, output: &wgpu::TextureView| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some(label),
+                            layout: &self.raymarch_denoise_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: self.raymarch_uniform_buffer.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(input),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::TextureView(
+                                        &accum_views[write_idx],
+                                    ),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: wgpu::BindingResource::TextureView(output),
+                                },
+                            ],
+                        })
+                    };
+                let denoise_bind_groups = [
+                    make_denoise(
+                        "voxel-raymarch-denoise-a",
+                        &gi_views[write_idx],
+                        &denoise_temp,
+                    ),
+                    make_denoise("voxel-raymarch-denoise-b", &denoise_temp, &final_view),
+                ];
+                (ray_bind_group, denoise_bind_groups)
+            };
+            let groups = (ray_size[0].div_ceil(8), ray_size[1].div_ceil(8), 1);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("voxel-raymarch-trace-pass"),
+                    timestamp_writes: self.profile_queries.as_ref().map(|queries| {
+                        wgpu::ComputePassTimestampWrites {
+                            query_set: queries,
+                            beginning_of_pass_write_index: Some(6),
+                            end_of_pass_write_index: None,
+                        }
+                    }),
+                });
+                pass.set_pipeline(&self.raymarch_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(1, &ray_bind_group, &[]);
+                pass.set_bind_group(2, &self.atlas_bind_group, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+            }
+            for (index, bind_group) in denoise_bind_groups.iter().enumerate() {
+                let timestamp_writes = if index == 1 {
+                    self.profile_queries
+                        .as_ref()
+                        .map(|queries| wgpu::ComputePassTimestampWrites {
+                            query_set: queries,
+                            beginning_of_pass_write_index: None,
+                            end_of_pass_write_index: Some(7),
+                        })
+                } else {
+                    None
+                };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("voxel-raymarch-denoise-pass"),
+                    timestamp_writes,
+                });
+                pass.set_pipeline(&self.raymarch_denoise_pipelines[index]);
+                pass.set_bind_group(0, bind_group, &[]);
+                pass.dispatch_workgroups(groups.0, groups.1, groups.2);
+            }
+            self.raymarch_accum_parity = !self.raymarch_accum_parity;
+            self.raymarch_history_valid = true;
+            self.raymarch_history_frames = (accum_index + 1).min(1000);
+            self.raymarch_last_view_proj = globals.view_proj;
+            self.raymarch_last_anchor = anchor;
+            self.raymarch_last_camera = Some(*camera);
+            self.raymarch_last_world_id = world.id;
+            self.raymarch_last_time = globals.time_of_day;
+            self.raymarch_last_dimension = globals.dimension_id;
+            self.raymarch_last_effects = globals.visual_effects;
+            self.raymarch_last_shadows = globals.shadows;
+            self.profile_raymarch_last = true;
+        } else if !raymarch_enabled && self.raymarch_history_valid {
+            self.raymarch_history_valid = false;
+            self.raymarch_history_frames = 0;
+            self.raymarch_last_camera = None;
+        }
+
+        if shadow_data.is_some() && !draw_list.is_empty() && !raymarch_enabled {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voxel-shadow-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.shadow_pipeline);
+            for (cascade, shadow_mat) in shadow_mats.iter().enumerate() {
+                let tile = SHADOW_TILE as f32;
+                let tile_x = (cascade % 2) as f32 * tile;
+                let tile_y = (cascade / 2) as f32 * tile;
+                pass.set_viewport(tile_x, tile_y, tile, tile, 0.0, 1.0);
+                pass.set_bind_group(
+                    0,
+                    &self.shadow_bind_group,
+                    &[(cascade as u32) * SHADOW_SLOT_BYTES as u32],
+                );
+                for (id, slot, has_opaque, _) in &draw_list {
+                    if !*has_opaque {
+                        continue;
+                    }
+                    let Some(gpu_chunk) = self.chunk_for_draw(*id) else {
+                        continue;
+                    };
+                    let min = [
+                        (gpu_chunk.origin[0] - anchor[0]) as f32 + gpu_chunk.bounds_min[0],
+                        (gpu_chunk.origin[1] - anchor[1]) as f32 + gpu_chunk.bounds_min[1],
+                        (gpu_chunk.origin[2] - anchor[2]) as f32 + gpu_chunk.bounds_min[2],
+                    ];
+                    let max = [
+                        (gpu_chunk.origin[0] - anchor[0]) as f32 + gpu_chunk.bounds_max[0],
+                        (gpu_chunk.origin[1] - anchor[1]) as f32 + gpu_chunk.bounds_max[1],
+                        (gpu_chunk.origin[2] - anchor[2]) as f32 + gpu_chunk.bounds_max[2],
+                    ];
+                    if !aabb_in_frustum(shadow_mat, min, max) {
+                        continue;
+                    }
+                    let (Some(vb), Some(ib)) = (&gpu_chunk.opaque_vb, &gpu_chunk.opaque_ib) else {
+                        continue;
+                    };
+                    pass.set_bind_group(
+                        1,
+                        &self.chunk_bind_group,
+                        &[slot * CHUNK_SLOT_BYTES as u32],
+                    );
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..gpu_chunk.opaque_indices, 0, 0..1);
+                }
+            }
+        }
+
+        if let Some(targets) = &self.viewport
+            && !raymarch_enabled
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("voxel-scene-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2244,11 +4838,17 @@ impl VoxelRenderer {
                     view: &targets.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: None,
+                timestamp_writes: self.profile_queries.as_ref().map(|queries| {
+                    wgpu::RenderPassTimestampWrites {
+                        query_set: queries,
+                        beginning_of_pass_write_index: Some(0),
+                        end_of_pass_write_index: Some(1),
+                    }
+                }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -2313,6 +4913,85 @@ impl VoxelRenderer {
                 pass.draw_indexed(0..gpu_chunk.translucent_indices, 0, 0..1);
                 translucent_triangles_drawn += (gpu_chunk.translucent_indices / 3) as u64;
             }
+            drop(pass);
+            if reflections_enabled {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("voxel-water-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.water_msaa_view,
+                        depth_slice: None,
+                        resolve_target: Some(&targets.water_resolved_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Discard,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &targets.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.water_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_bind_group(2, &self.atlas_bind_group, &[]);
+                for (_, id, slot) in &water_order {
+                    let Some(gpu_chunk) = self.chunk_for_draw(*id) else {
+                        continue;
+                    };
+                    let (Some(vb), Some(ib)) =
+                        (&gpu_chunk.translucent_vb, &gpu_chunk.translucent_ib)
+                    else {
+                        continue;
+                    };
+                    pass.set_bind_group(
+                        1,
+                        &self.chunk_bind_group,
+                        &[slot * CHUNK_SLOT_BYTES as u32],
+                    );
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..gpu_chunk.translucent_indices, 0, 0..1);
+                }
+            }
+        }
+
+        if bloom_enabled && let Some(targets) = &self.viewport {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voxel-bloom-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.bloom_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: self.profile_queries.as_ref().map(|queries| {
+                    wgpu::RenderPassTimestampWrites {
+                        query_set: queries,
+                        beginning_of_pass_write_index: Some(2),
+                        end_of_pass_write_index: Some(3),
+                    }
+                }),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.bloom_pipeline);
+            if raymarch_enabled {
+                pass.set_bind_group(0, &targets.raymarch_bloom_bind_group, &[]);
+            } else {
+                pass.set_bind_group(0, &targets.bloom_bind_group, &[]);
+            }
+            pass.draw(0..3, 0..1);
         }
 
         FrameStats {
@@ -2381,16 +5060,26 @@ impl VoxelRenderer {
             self.target_format,
             wgpu::TextureFormat::Rgba8UnormSrgb | wgpu::TextureFormat::Bgra8UnormSrgb
         );
-        Some((buffer, viewport.size, bytes_per_row, bgra, srgb))
+        Some((buffer, viewport.scene_size, bytes_per_row, bgra, srgb))
     }
 
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>) {
         let Some(targets) = &self.viewport else {
             return;
         };
+        if let Some(queries) = &self.profile_queries {
+            pass.write_timestamp(queries, 4);
+        }
         pass.set_pipeline(&self.blit_pipeline);
-        pass.set_bind_group(0, &targets.blit_bind_group, &[]);
+        if self.raymarch_active {
+            pass.set_bind_group(0, &targets.raymarch_post_bind_group, &[]);
+        } else {
+            pass.set_bind_group(0, &targets.post_bind_group, &[]);
+        }
         pass.draw(0..3, 0..1);
+        if let Some(queries) = &self.profile_queries {
+            pass.write_timestamp(queries, 5);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -2398,6 +5087,11 @@ impl VoxelRenderer {
         self.leaving_chunks.clear();
         self.upload_queue.clear();
         self.empty_chunks.clear();
+        self.raymarch_history_valid = false;
+        self.raymarch_history_frames = 0;
+        self.raymarch_last_camera = None;
+        self.raymarch_world_id = 0;
+        self.raymarch_buffers = None;
     }
 
     pub fn gpu_chunk_count(&self) -> usize {
@@ -2407,6 +5101,220 @@ impl VoxelRenderer {
     pub fn queued_upload_count(&self) -> usize {
         self.upload_queue.len()
     }
+}
+
+fn mat4_invert(m: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut a = [[0.0f32; 8]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            a[row][col] = m[col][row];
+        }
+        a[row][4 + row] = 1.0;
+    }
+    for col in 0..4 {
+        let mut pivot = col;
+        for row in col + 1..4 {
+            if a[row][col].abs() > a[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if a[pivot][col].abs() < 1e-12 {
+            return [
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ];
+        }
+        a.swap(col, pivot);
+        let div = a[col][col];
+        for value in &mut a[col] {
+            *value /= div;
+        }
+        for row in 0..4 {
+            if row != col {
+                let factor = a[row][col];
+                if factor != 0.0 {
+                    for c in 0..8 {
+                        a[row][c] -= factor * a[col][c];
+                    }
+                }
+            }
+        }
+    }
+    let mut out = [[0.0f32; 4]; 4];
+    for row in 0..4 {
+        for col in 0..4 {
+            out[col][row] = a[row][4 + col];
+        }
+    }
+    out
+}
+
+fn mat4_mul_gpu(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
+    let mut out = [[0.0f32; 4]; 4];
+    for col in 0..4 {
+        for row in 0..4 {
+            let mut sum = 0.0f32;
+            for k in 0..4 {
+                sum += a[k][row] * b[col][k];
+            }
+            out[col][row] = sum;
+        }
+    }
+    out
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn normalize3(v: [f32; 3]) -> [f32; 3] {
+    let len = dot3(v, v).sqrt().max(1e-6);
+    [v[0] / len, v[1] / len, v[2] / len]
+}
+
+type ShadowCascades = ([[[f32; 4]; 4]; SHADOW_CASCADES], [f32; 4]);
+
+fn compute_shadow_cascades(globals: &FrameGlobals) -> Option<ShadowCascades> {
+    let day = globals.sky_light_factor.clamp(0.0, 1.0);
+    let (angle, strength) = if day >= 0.5 {
+        (globals.sun_angle, day)
+    } else {
+        (globals.moon_angle, 1.0 - day)
+    };
+    if strength <= 0.02 {
+        return None;
+    }
+    let a = angle.to_radians();
+    let l = normalize3([-a.sin(), a.cos(), 0.0]);
+    if l[1] <= 0.04 {
+        return None;
+    }
+    let f = [-l[0], -l[1], -l[2]];
+    let up_ref = if f[1].abs() > 0.95 {
+        [0.0, 0.0, 1.0]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let right = normalize3(cross3(f, up_ref));
+    let up = cross3(right, f);
+    let view = [
+        [right[0], up[0], f[0], 0.0],
+        [right[1], up[1], f[1], 0.0],
+        [right[2], up[2], f[2], 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ];
+    let cam = [
+        (globals.eye[0] - globals.anchor[0]) as f32,
+        (globals.eye[1] - globals.anchor[1]) as f32,
+        (globals.eye[2] - globals.anchor[2]) as f32,
+    ];
+    let far = globals.fog_end.max(96.0);
+    let inv_vp = mat4_invert(&globals.view_proj);
+    let fracs = [0.10f32, 0.32, 1.0];
+    let mut mats = [[[0.0f32; 4]; 4]; SHADOW_CASCADES];
+    for cascade in 0..SHADOW_CASCADES {
+        let mut corners = [[0.0f32; 3]; 8];
+        let mut index = 0usize;
+        if !globals.ortho {
+            let d0 = if cascade == 0 {
+                0.25
+            } else {
+                far * fracs[cascade - 1] * 0.96
+            };
+            let d1 = if cascade == 2 {
+                far
+            } else {
+                far * fracs[cascade] * 1.04
+            };
+            let tan_y = globals.tan_half_fov.max(0.01);
+            let tan_x = tan_y * globals.aspect.max(0.1);
+            for d in [d0, d1] {
+                for sy in [-1.0f32, 1.0] {
+                    for sx in [-1.0f32, 1.0] {
+                        let mut p = [0.0f32; 3];
+                        for axis in 0..3 {
+                            let dir = globals.camera_forward[axis]
+                                + globals.camera_right[axis] * sx * tan_x
+                                + globals.camera_up[axis] * sy * tan_y;
+                            p[axis] = cam[axis] + dir * d;
+                        }
+                        corners[index] = p;
+                        index += 1;
+                    }
+                }
+            }
+        } else {
+            let zs = [0.0f32, 0.3333, 0.6666, 1.0];
+            for z in [zs[cascade], zs[cascade + 1]] {
+                for sy in [-1.0f32, 1.0] {
+                    for sx in [-1.0f32, 1.0] {
+                        let clip = [sx, sy, z, 1.0f32];
+                        let mut out = [0.0f32; 4];
+                        for row in 0..4 {
+                            out[row] = inv_vp[0][row] * clip[0]
+                                + inv_vp[1][row] * clip[1]
+                                + inv_vp[2][row] * clip[2]
+                                + inv_vp[3][row] * clip[3];
+                        }
+                        let w = if out[3].abs() > 1e-6 { out[3] } else { 1.0 };
+                        corners[index] = [out[0] / w, out[1] / w, out[2] / w];
+                        index += 1;
+                    }
+                }
+            }
+        }
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut min_z = f32::INFINITY;
+        let mut max_z = f32::NEG_INFINITY;
+        for c in corners {
+            let x = dot3(right, c);
+            let y = dot3(up, c);
+            let z = dot3(f, c);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
+        }
+        let half_x = ((max_x - min_x) * 0.5 + 2.0).max(1.0);
+        let half_y = ((max_y - min_y) * 0.5 + 2.0).max(1.0);
+        let mut center_x = (min_x + max_x) * 0.5;
+        let mut center_y = (min_y + max_y) * 0.5;
+        let texel_x = 2.0 * half_x / SHADOW_TILE as f32;
+        let texel_y = 2.0 * half_y / SHADOW_TILE as f32;
+        center_x = (center_x / texel_x).floor() * texel_x;
+        center_y = (center_y / texel_y).floor() * texel_y;
+        let z_min = min_z - 256.0;
+        let z_max = max_z + 256.0;
+        let z_range = (z_max - z_min).max(64.0);
+        let ortho = [
+            [1.0 / half_x, 0.0, 0.0, 0.0],
+            [0.0, 1.0 / half_y, 0.0, 0.0],
+            [0.0, 0.0, 1.0 / z_range, 0.0],
+            [
+                -center_x / half_x,
+                -center_y / half_y,
+                -z_min / z_range,
+                1.0,
+            ],
+        ];
+        mats[cascade] = mat4_mul_gpu(&ortho, &view);
+    }
+    Some((mats, [1.0, far * 0.10, far * 0.32, 0.0012]))
 }
 
 fn aabb_in_frustum(view_proj: &[[f32; 4]; 4], min: [f32; 3], max: [f32; 3]) -> bool {
@@ -2461,5 +5369,26 @@ mod tests {
         assert!(!camera_order_changed(&base, &small));
         assert!(camera_order_changed(&base, &moved));
         assert!(camera_order_changed(&base, &turned));
+    }
+
+    #[test]
+    fn shaders_validate_with_naga() {
+        for (name, source) in [
+            ("scene", SCENE_SHADER),
+            ("bloom", BLOOM_SHADER),
+            ("post", POST_SHADER),
+            ("shadow", SHADOW_SHADER),
+            ("raymarch", RAYMARCH_SHADER),
+        ] {
+            let module = naga::front::wgsl::parse_str(source)
+                .unwrap_or_else(|err| panic!("{name} shader parse: {err}"));
+            let mut validator = naga::valid::Validator::new(
+                naga::valid::ValidationFlags::all(),
+                naga::valid::Capabilities::all(),
+            );
+            validator
+                .validate(&module)
+                .unwrap_or_else(|err| panic!("{name} shader validation: {err}"));
+        }
     }
 }

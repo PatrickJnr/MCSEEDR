@@ -116,10 +116,28 @@ fn version_list_includes_every_registered_entry() {
 fn bedrock_map_marks_fixed_slime_chunks() {
     let version = find(Edition::Bedrock, "1.21").expect("Bedrock 1.21");
     let seed = Seed::parse(Edition::Bedrock, "dasboot").expect("seed");
-    let plain = compute_cubiomes_map(version, seed, Dimension::Overworld, (0, 0), false, false)
-        .expect("plain map");
-    let marked = compute_cubiomes_map(version, seed, Dimension::Overworld, (0, 0), false, true)
-        .expect("slime map");
+    let plain = compute_cubiomes_map(
+        version,
+        seed,
+        Dimension::Overworld,
+        (0, 0),
+        false,
+        false,
+        false,
+        false,
+    )
+    .expect("plain map");
+    let marked = compute_cubiomes_map(
+        version,
+        seed,
+        Dimension::Overworld,
+        (0, 0),
+        false,
+        true,
+        false,
+        false,
+    )
+    .expect("slime map");
     assert!(!plain.note.contains("green overlay"));
     assert!(
         marked
@@ -315,6 +333,22 @@ fn ui_settings_round_trip_and_sanitize() {
         show_player_marker: true,
         fov: 80.0,
         iso_enabled: true,
+        visual_effects: false,
+        visual_effects_bloom: false,
+        shadows: false,
+        ambient_occlusion: false,
+        reflections: false,
+        raymarch: true,
+        player_slim: true,
+        player_turntable: true,
+        player_idle: false,
+        player_username: "Tester".to_string(),
+        player_skin_path: "C:/skin.png".to_string(),
+        player_yaw: 123.0,
+        player_pitch: -12.0,
+        player_distance: 5.5,
+        player_target: [1.0, 2.0, 3.0],
+        player_yaw_angle: 45.0,
     };
     settings.save(&path).expect("save settings");
     let loaded = UiSettings::load(&path);
@@ -347,6 +381,7 @@ fn ui_settings_defaults_max_graphics() {
     assert!(!defaults.show_player_marker);
     assert_eq!(defaults.fov, 62.0);
     assert!(!defaults.iso_enabled);
+    assert!(!defaults.raymarch);
     let mut high = UiSettings {
         view_distance: 2,
         ..UiSettings::default()

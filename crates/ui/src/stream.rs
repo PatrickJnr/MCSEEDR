@@ -6,8 +6,10 @@ use mcseedr_java::{
     chunk_cache_key, jar_fingerprint,
 };
 use mcseedr_renderer::{
-    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RenderChunk, Vertex, mesh_gpu_chunk,
-    mesh_gpu_lod_with, model_version_key,
+    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS,
+    RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_WATER,
+    RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld, RaymarchWorldBuilder, RenderChunk,
+    Vertex, mesh_gpu_chunk, mesh_gpu_lod_with, model_version_key,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -650,6 +652,7 @@ pub struct ChunkStreamer {
     config: Option<ActiveConfig>,
     config_id: u64,
     data: HashMap<DataKey, Arc<ChunkData>>,
+    terrain_only: HashSet<DataKey>,
     data_order: VecDeque<DataKey>,
     meshes: HashMap<MeshKey, Arc<GpuChunkMesh>>,
     mesh_order: VecDeque<MeshKey>,
@@ -690,6 +693,7 @@ pub struct ChunkStreamer {
     trace_mesh_cache_ms: f64,
     trace_mesh_hits: u64,
     trace_mesh_regenerated: u64,
+    raymarch_cache: Option<(u64, Arc<RaymarchWorld>)>,
 }
 
 impl ChunkStreamer {
@@ -729,6 +733,7 @@ impl ChunkStreamer {
             config: None,
             config_id: 0,
             data: HashMap::new(),
+            terrain_only: HashSet::new(),
             data_order: VecDeque::new(),
             meshes: HashMap::new(),
             mesh_order: VecDeque::new(),
@@ -769,6 +774,7 @@ impl ChunkStreamer {
             trace_mesh_cache_ms: 0.0,
             trace_mesh_hits: 0,
             trace_mesh_regenerated: 0,
+            raymarch_cache: None,
         }
     }
 
@@ -798,6 +804,7 @@ impl ChunkStreamer {
         });
         self.bump_epoch();
         self.data.clear();
+        self.terrain_only.clear();
         self.data_order.clear();
         self.meshes.clear();
         self.mesh_order.clear();
@@ -833,6 +840,7 @@ impl ChunkStreamer {
         self.trace_mesh_cache_ms = 0.0;
         self.trace_mesh_hits = 0;
         self.trace_mesh_regenerated = 0;
+        self.raymarch_cache = None;
     }
 
     pub fn invalidate_meshes(&mut self) {
@@ -853,6 +861,7 @@ impl ChunkStreamer {
         self.config = None;
         self.bump_epoch();
         self.data.clear();
+        self.terrain_only.clear();
         self.data_order.clear();
         self.meshes.clear();
         self.mesh_order.clear();
@@ -867,6 +876,7 @@ impl ChunkStreamer {
         self.last_center = None;
         self.failed_keys.clear();
         self.last_error = None;
+        self.raymarch_cache = None;
     }
 
     pub fn active_seed(&self) -> Option<(Seed, Dimension)> {
@@ -1113,7 +1123,7 @@ impl ChunkStreamer {
         let mut tiles: Vec<(i64, i64)> = Vec::new();
         let mut seen_tiles: HashSet<(i64, i64)> = HashSet::new();
         for key in &wanted.data_all {
-            if self.data.contains_key(key)
+            if (self.data.contains_key(key) && !self.terrain_only.contains(key))
                 || self.failed_keys.contains(key)
                 || self.inflight_data.contains(key)
             {
@@ -1132,7 +1142,7 @@ impl ChunkStreamer {
             }
             let mut any_missing = false;
             for key in &keys {
-                if !self.data.contains_key(key) {
+                if !self.data.contains_key(key) || self.terrain_only.contains(key) {
                     self.inflight_data.insert(key.clone());
                     any_missing = true;
                 }
@@ -1201,6 +1211,7 @@ impl ChunkStreamer {
                     }
                     for (key, data) in keys.into_iter().zip(chunks) {
                         self.inflight_data.remove(&key);
+                        self.terrain_only.remove(&key);
                         self.insert_data(key, Arc::new(data));
                         self.generated += 1;
                     }
@@ -1232,7 +1243,12 @@ impl ChunkStreamer {
                             Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
                     }
                     self.generated += 1;
-                    self.insert_data(key, Arc::new(data));
+                    let keep_full =
+                        self.data.contains_key(&key) && !self.terrain_only.contains(&key);
+                    if !keep_full {
+                        self.terrain_only.insert(key.clone());
+                        self.insert_data(key, Arc::new(data));
+                    }
                 }
                 JobResult::Meshed {
                     epoch: _,
@@ -1357,6 +1373,9 @@ impl ChunkStreamer {
                 continue;
             }
             let center_key = mesh_key.data.clone();
+            if self.terrain_only.contains(&center_key) {
+                continue;
+            }
             let Some(center) = self.data.get(&center_key).cloned() else {
                 continue;
             };
@@ -1378,7 +1397,15 @@ impl ChunkStreamer {
                         ),
                     };
                     match self.data.get(&neighbor_key) {
-                        Some(neighbor) => neighbors[index] = Some(neighbor.clone()),
+                        Some(neighbor) => {
+                            if self.terrain_only.contains(&neighbor_key)
+                                && self.wanted_data.contains(&neighbor_key)
+                            {
+                                complete = false;
+                            } else {
+                                neighbors[index] = Some(neighbor.clone());
+                            }
+                        }
                         None => {
                             if self.wanted_data.contains(&neighbor_key) {
                                 complete = false;
@@ -1577,6 +1604,46 @@ impl ChunkStreamer {
             workers: self.workers,
             last_error: self.last_error.clone(),
         }
+    }
+
+    pub fn raymarch_world(&mut self, cut: Option<i32>) -> Arc<RaymarchWorld> {
+        let Some(config) = self.config.as_ref() else {
+            return Arc::new(RaymarchWorld::empty());
+        };
+        let seed = config.seed.bits();
+        let dimension = config.dimension;
+        let mut seen = HashSet::new();
+        let mut chunks: Vec<Arc<ChunkData>> = Vec::new();
+        for mesh_key in &self.wanted_near_render {
+            let key = &mesh_key.data;
+            if key.seed != seed
+                || key.dimension != dimension
+                || self.terrain_only.contains(key)
+                || !seen.insert(key.pos)
+            {
+                continue;
+            }
+            if let Some(chunk) = self.data.get(key) {
+                chunks.push(chunk.clone());
+            }
+        }
+        chunks.sort_by_key(|chunk| (chunk.position.x, chunk.position.z));
+        let mut hasher = DefaultHasher::new();
+        seed.hash(&mut hasher);
+        dimension.hash(&mut hasher);
+        cut.hash(&mut hasher);
+        for chunk in &chunks {
+            chunk.position.hash(&mut hasher);
+        }
+        let signature = hasher.finish();
+        if let Some((cached, world)) = &self.raymarch_cache
+            && *cached == signature
+        {
+            return world.clone();
+        }
+        let world = Arc::new(build_raymarch_world(&chunks, cut));
+        self.raymarch_cache = Some((signature, world.clone()));
+        world
     }
 
     pub fn render_chunks(&self) -> Vec<RenderChunk> {
@@ -1790,6 +1857,256 @@ impl Drop for ChunkStreamer {
             let _ = handle.join();
         }
     }
+}
+
+fn pack_rgb(color: [u8; 3]) -> u32 {
+    (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
+}
+
+fn build_raymarch_world(chunks: &[Arc<ChunkData>], cut: Option<i32>) -> RaymarchWorld {
+    let Some(first) = chunks.first() else {
+        return RaymarchWorld::empty();
+    };
+    let min_cx = chunks
+        .iter()
+        .map(|chunk| chunk.position.x)
+        .min()
+        .unwrap_or(0);
+    let max_cx = chunks
+        .iter()
+        .map(|chunk| chunk.position.x)
+        .max()
+        .unwrap_or(0);
+    let min_cz = chunks
+        .iter()
+        .map(|chunk| chunk.position.z)
+        .min()
+        .unwrap_or(0);
+    let max_cz = chunks
+        .iter()
+        .map(|chunk| chunk.position.z)
+        .max()
+        .unwrap_or(0);
+    let min_y = first.min_y;
+    let height = first.height.max(16) as u32;
+    let size_x = ((max_cx - min_cx + 1) * 16).max(16) as u32;
+    let size_z = ((max_cz - min_cz + 1) * 16).max(16) as u32;
+    let origin_x = (min_cx * 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let origin_z = (min_cz * 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let total = size_x as usize * height as usize * size_z as usize;
+    let mut opaque = vec![false; total];
+    let mut block_light = vec![0u8; total];
+    let mut light_queue: VecDeque<u32> = VecDeque::new();
+    for chunk in chunks {
+        let max_y = chunk.min_y + chunk.height;
+        let palette = &chunk.block_palette;
+        let blocks = &chunk.blocks;
+        if palette.is_empty() || blocks.len() < (chunk.height.max(0) as usize) * 256 {
+            continue;
+        }
+        let off_x = ((chunk.position.x - min_cx) * 16) as usize;
+        let off_z = ((chunk.position.z - min_cz) * 16) as usize;
+        for y in chunk.min_y..max_y {
+            if cut.is_some_and(|limit| y > limit) {
+                break;
+            }
+            if y < min_y {
+                continue;
+            }
+            let wy = (y - min_y) as usize;
+            for lz in 0..16usize {
+                for lx in 0..16usize {
+                    let index = ((y - chunk.min_y) as usize) * 256 + lz * 16 + lx;
+                    let Some(&palette_index) = blocks.get(index) else {
+                        continue;
+                    };
+                    let Some(entry) = palette.get(palette_index as usize) else {
+                        continue;
+                    };
+                    if entry.air {
+                        continue;
+                    }
+                    let wx = off_x + lx;
+                    let wz = off_z + lz;
+                    if wx >= size_x as usize || wz >= size_z as usize {
+                        continue;
+                    }
+                    let wi = (wy * size_z as usize + wz) * size_x as usize + wx;
+                    let lava = entry.fluid == FluidKind::Lava;
+                    opaque[wi] = entry.opaque || lava;
+                    let emission = entry.emission.max(if lava { 15 } else { 0 });
+                    if emission > 0 {
+                        block_light[wi] = emission;
+                        light_queue.push_back(wi as u32);
+                    }
+                }
+            }
+        }
+    }
+    let sx = size_x as usize;
+    let sz = size_z as usize;
+    let sy = height as usize;
+    let light_y_max = cut
+        .map(|limit| (limit - min_y).clamp(0, height as i32 - 1) as usize)
+        .unwrap_or(sy - 1);
+    while let Some(packed) = light_queue.pop_front() {
+        let i = packed as usize;
+        let level = block_light[i];
+        if level <= 1 {
+            continue;
+        }
+        let next = level - 1;
+        let x = i % sx;
+        let rem = i / sx;
+        let z = rem % sz;
+        let y = rem / sz;
+        let mut spread = |ni: usize| {
+            if !opaque[ni] && block_light[ni] < next {
+                block_light[ni] = next;
+                light_queue.push_back(ni as u32);
+            }
+        };
+        if x > 0 {
+            spread(i - 1);
+        }
+        if x + 1 < sx {
+            spread(i + 1);
+        }
+        if z > 0 {
+            spread(i - sx);
+        }
+        if z + 1 < sz {
+            spread(i + sx);
+        }
+        if y > 0 {
+            spread(i - sx * sz);
+        }
+        if y < light_y_max {
+            spread(i + sx * sz);
+        }
+    }
+    let mut builder = RaymarchWorldBuilder::new(origin_x, min_y, origin_z, size_x, height, size_z);
+    let sections = height.div_ceil(16);
+    for chunk in chunks {
+        let max_y = chunk.min_y + chunk.height;
+        let palette = &chunk.block_palette;
+        let blocks = &chunk.blocks;
+        if palette.is_empty() || blocks.len() < (chunk.height.max(0) as usize) * 256 {
+            continue;
+        }
+        let mut sky_tops = [[chunk.min_y - 1i32; 16]; 16];
+        for (z, row) in sky_tops.iter_mut().enumerate() {
+            for (x, top) in row.iter_mut().enumerate() {
+                for y in (chunk.min_y..max_y).rev() {
+                    let index = ((y - chunk.min_y) as usize) * 256 + z * 16 + x;
+                    let Some(&palette_index) = blocks.get(index) else {
+                        break;
+                    };
+                    let Some(entry) = palette.get(palette_index as usize) else {
+                        continue;
+                    };
+                    if entry.opaque {
+                        *top = y;
+                        break;
+                    }
+                }
+            }
+        }
+        let chunk_bx = (chunk.position.x - min_cx) as u32;
+        let chunk_bz = (chunk.position.z - min_cz) as u32;
+        for section in 0..sections {
+            let mut brick = [0u32; RAYMARCH_BRICK_VOXELS];
+            let mut any = false;
+            let y0 = chunk.min_y + (section * 16) as i32;
+            if cut.is_some_and(|limit| y0 > limit) {
+                continue;
+            }
+            for ly in 0..16usize {
+                let y = y0 + ly as i32;
+                if y < chunk.min_y || y >= max_y || cut.is_some_and(|limit| y > limit) {
+                    continue;
+                }
+                for lz in 0..16usize {
+                    for lx in 0..16usize {
+                        let index = ((y - chunk.min_y) as usize) * 256 + lz * 16 + lx;
+                        let Some(&palette_index) = blocks.get(index) else {
+                            continue;
+                        };
+                        let Some(entry) = palette.get(palette_index as usize) else {
+                            continue;
+                        };
+                        if entry.air || (!entry.full_cube && entry.fluid == FluidKind::None) {
+                            continue;
+                        }
+                        let (tint, top_tint) = if entry.tint_kind == 0 {
+                            ([255u8, 255, 255], [255u8, 255, 255])
+                        } else {
+                            chunk
+                                .voxel(lx as i32, y, lz as i32)
+                                .map(|block| (block.tint, block.top_tint))
+                                .unwrap_or(([255, 255, 255], [255, 255, 255]))
+                        };
+                        let water = entry.fluid == FluidKind::Water;
+                        let lava = entry.fluid == FluidKind::Lava;
+                        let mut flags = (u32::from(entry.emission) & 0xFF) << 8;
+                        if water {
+                            flags |= RAYMARCH_FLAG_WATER;
+                        }
+                        if lava {
+                            flags |= RAYMARCH_FLAG_LAVA;
+                        }
+                        if entry.opaque {
+                            flags |= RAYMARCH_FLAG_OPAQUE;
+                        }
+                        if entry.full_cube {
+                            flags |= RAYMARCH_FLAG_FULL_CUBE;
+                        }
+                        if entry.waterlogged {
+                            flags |= RAYMARCH_FLAG_WATERLOGGED;
+                        }
+                        let material = RaymarchMaterial {
+                            base_color: pack_rgb(entry.color),
+                            tint: pack_rgb(tint),
+                            top_tint: pack_rgb(top_tint),
+                            tiles0: u32::from(entry.face_tiles[0])
+                                | (u32::from(entry.face_tiles[1]) << 16),
+                            tiles1: u32::from(entry.face_tiles[2])
+                                | (u32::from(entry.face_tiles[3]) << 16),
+                            tiles2: u32::from(entry.face_tiles[4])
+                                | (u32::from(entry.face_tiles[5]) << 16),
+                            plant_tile: u32::from(entry.plant_tile),
+                            fluid_tile: u32::from(entry.fluid_tile),
+                            flags,
+                            ..Default::default()
+                        };
+                        let material_id = builder.intern_material(material);
+                        if material_id == 0 {
+                            continue;
+                        }
+                        let sky = if entry.emission > 0 || lava {
+                            1.0
+                        } else {
+                            let depth = sky_tops[lz][lx] - y;
+                            (1.0 - depth.max(0) as f32 * 0.055).clamp(0.22, 1.0)
+                        };
+                        let sky_byte = (sky * 255.0).round() as u32;
+                        let wx = (chunk_bx as usize) * 16 + lx;
+                        let wz = (chunk_bz as usize) * 16 + lz;
+                        let wy = (y - min_y) as usize;
+                        let wi = (wy * size_z as usize + wz) * size_x as usize + wx;
+                        let light_bits = (u32::from(block_light[wi]) & 0x0f) << 24;
+                        brick[(ly * 16 + lz) * 16 + lx] =
+                            material_id | (sky_byte << 16) | light_bits;
+                        any = true;
+                    }
+                }
+            }
+            if any {
+                builder.set_brick(chunk_bx, section, chunk_bz, &brick);
+            }
+        }
+    }
+    builder.finish()
 }
 
 fn encode_mesh(mesh: &GpuChunkMesh) -> Vec<u8> {

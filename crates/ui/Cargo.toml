@@ -12,7 +12,8 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 chunker-data.workspace = true
-eframe = { version = "=0.38.1", default-features = false, features = ["wgpu", "default_fonts", "x11"] }
+crossbeam-channel.workspace = true
+eframe = { version = "=0.38.1", default-features = false, features = ["wgpu_no_default_features", "default_fonts", "x11"] }
 mcseedr-core.workspace = true
 mcseedr-cubiomes.workspace = true
 mcseedr-export.workspace = true
@@ -21,6 +22,16 @@ mcseedr-renderer.workspace = true
 png.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+ureq.workspace = true
 
 [build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "dx12"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "metal"] }
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }

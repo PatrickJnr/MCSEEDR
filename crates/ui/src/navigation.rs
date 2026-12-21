@@ -6,6 +6,58 @@ impl McseedrApp {
         self.search_active_id = self.search_next_id;
         self.search_loading = false;
         self.search_rx = None;
+        self.cancel_seed_search();
+    }
+
+    pub(super) fn execute_seed_search(&mut self) {
+        self.seed_search_error = None;
+        let first = match Seed::parse(Edition::Java, self.seed_search_start.trim()) {
+            Ok(seed) => seed.signed(),
+            Err(err) => {
+                self.seed_search_error = Some(err.to_string());
+                return;
+            }
+        };
+        let Some(version) = self.current_entry() else {
+            self.seed_search_error = Some("No version selected".to_string());
+            return;
+        };
+        let threads = ui_seed_search_threads();
+        let request = SeedSearchRequest {
+            version,
+            kind: self.find_kind,
+            first_seed: first,
+            count: self.seed_search_count.max(1),
+            center: [0.0, 0.0],
+            radius: self.find_radius,
+            min_distance: self.find_min_distance,
+            limit_per_seed: 1,
+            ordered: self.seed_search_ordered,
+            threads,
+        };
+        match start_seed_search(request) {
+            Ok(handle) => {
+                self.seed_search_handle = Some(handle);
+                self.seed_search_running = true;
+                self.seed_search_rows.clear();
+                self.seed_search_progress = (0, request.count);
+                self.seed_search_note = format!(
+                    "Searching {} seeds near origin on {} threads...",
+                    request.count, threads
+                );
+            }
+            Err(message) => {
+                self.seed_search_error = Some(message);
+                self.seed_search_rows.clear();
+                self.seed_search_note.clear();
+            }
+        }
+    }
+
+    pub(super) fn cancel_seed_search(&mut self) {
+        if let Some(handle) = &self.seed_search_handle {
+            handle.cancel();
+        }
     }
 
     pub(super) fn reset_camera_home(&mut self) {
@@ -436,6 +488,9 @@ impl McseedrApp {
     }
 
     pub(super) fn show_panel(&mut self, panel: PanelKind) {
+        if self.panel == PanelKind::Player && self.panel != panel {
+            self.save_ui_settings();
+        }
         self.panel = panel;
         self.panel_open = true;
     }
@@ -443,6 +498,9 @@ impl McseedrApp {
     pub(super) fn toggle_panel(&mut self, panel: PanelKind) {
         if self.panel == panel && self.panel_open {
             self.panel_open = false;
+            if panel == PanelKind::Player {
+                self.save_ui_settings();
+            }
         } else {
             self.show_panel(panel);
         }

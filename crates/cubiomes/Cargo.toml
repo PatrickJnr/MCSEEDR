@@ -6,7 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+crossbeam-channel.workspace = true
 mcseedr-core.workspace = true
+rayon.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]

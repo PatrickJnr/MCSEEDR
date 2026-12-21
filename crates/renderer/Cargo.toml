@@ -11,3 +11,6 @@ bytemuck.workspace = true
 mcseedr-core.workspace = true
 png.workspace = true
 wgpu.workspace = true
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

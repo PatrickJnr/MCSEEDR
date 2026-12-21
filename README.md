@@ -31,6 +31,7 @@ MCSEEDR is a desktop Minecraft seed explorer. It generates real Java worlds from
 - **Seed compare**: search two Java seeds side by side for the same structure.
 - **3D viewer**: orbit, fly, walk and isometric cameras, with day/night, weather and full block lighting.
 - **Entities**: 98 entity kinds and 41 variants, using client jar textures where available.
+- **Player skin viewer**: open the **Player** panel to load a 64x64 or 64x32 skin or cape PNG, or look up a Minecraft username through Mojang, then orbit, zoom, pan, pose and export transparent PNGs at 1024x1024 or window size.
 - **Saved seeds and PNG export**: reopen saved seeds, save the view with **F2**, export top-down maps, or batch export every saved Java seed.
 - **Fast reloads**: generated chunks are cached on disk, so a warm region loads much faster.
 - **Command line**: `mcseedr` exposes terrain, structures, biomes, slime chunks, atlases, entity sheets and PNG export without the window.
@@ -75,7 +76,7 @@ A local Windows x64 zip can be built with `powershell -NoProfile -ExecutionPolic
 
 ## Controls and data
 
-Left-drag orbits, the wheel zooms, **F** and **G** switch Orbit, Fly and Walk, **O** toggles the isometric view, and **F1** lists every key. Settings, saved seeds and cached jars live under `%LOCALAPPDATA%\MCSEEDR`; exports and screenshots go to `%USERPROFILE%\Pictures\MCSEEDR`.
+Left-drag orbits, the wheel zooms, **F** and **G** switch Orbit, Fly and Walk, **O** toggles the isometric view, and **F1** lists every key. The **Player** panel uses the same drag, right-drag pan and wheel zoom controls for the player model. Settings, saved seeds and cached jars live under `%LOCALAPPDATA%\MCSEEDR`; downloaded player skins are cached there too and are never bundled. Exports and screenshots go to `%USERPROFILE%\Pictures\MCSEEDR`.
 
 ## Honest limits
 

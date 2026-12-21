@@ -1,7 +1,9 @@
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use mcseedr_core::AtlasImage;
-use mcseedr_renderer::{Camera, FrameGlobals, RenderChunk, TranslucencyState, VoxelRenderer};
+use mcseedr_renderer::{
+    Camera, FrameGlobals, RaymarchWorld, RenderChunk, TranslucencyState, VoxelRenderer,
+};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -75,6 +77,7 @@ pub struct ViewportCallback {
     pub size_px: [u32; 2],
     pub globals: FrameGlobals,
     pub chunks: Arc<Vec<RenderChunk>>,
+    pub raymarch_world: Option<Arc<RaymarchWorld>>,
     pub stats: Arc<Mutex<GpuStats>>,
     pub atlas_id: u64,
     pub atlas: Option<Arc<AtlasImage>>,
@@ -102,6 +105,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             self.size_px,
             &self.globals,
             &self.chunks,
+            self.raymarch_world.as_deref(),
             self.atlas_id,
             self.atlas.as_deref(),
             &self.camera,
@@ -215,7 +219,11 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
 }
 
 pub fn install_renderer(render_state: &egui_wgpu::RenderState) {
-    let renderer = VoxelRenderer::new(&render_state.device, render_state.target_format);
+    let renderer = VoxelRenderer::new(
+        &render_state.device,
+        &render_state.queue,
+        render_state.target_format,
+    );
     render_state
         .renderer
         .write()

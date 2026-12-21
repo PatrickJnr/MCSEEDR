@@ -94,6 +94,10 @@ impl McseedrApp {
     }
 
     pub(super) fn viewport_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.panel == PanelKind::Player && self.panel_open {
+            self.player_viewport(ui, ctx);
+            return;
+        }
         let available = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
         if let Some(error) = &self.load_error
@@ -467,6 +471,8 @@ impl McseedrApp {
             star_angle: sky_state.star_angle,
             star_brightness: sky_state.star_brightness,
             sky_light_factor: sky_state.sky_light_factor,
+            sky_light_level: sky_state.sky_light_level,
+            sky_light_color: sky_state.sky_light_color,
             moon_phase: moon_index as f32,
             sun_angle: sky_state.sun_angle,
             moon_angle: sky_state.moon_angle,
@@ -474,6 +480,17 @@ impl McseedrApp {
             cloud_cell: 12.0,
             cloud_thickness: 4.0,
             ortho: self.iso_enabled,
+            visual_effects: self.visual_effects,
+            bloom: self.visual_effects_bloom,
+            shadows: self.shadows,
+            ssao: self.ambient_occlusion,
+            reflections: self.reflections,
+            raymarch: self.raymarch,
+        };
+        let raymarch_world = if self.raymarch {
+            Some(self.streamer.raymarch_world(self.effective_cut()))
+        } else {
+            None
         };
         let mut render_chunks = self.streamer.render_chunks();
         if self.autoplay.is_some()
@@ -493,6 +510,7 @@ impl McseedrApp {
                 size_px,
                 globals,
                 chunks: chunks.clone(),
+                raymarch_world,
                 stats: self.gpu_stats.clone(),
                 atlas_id: self.atlas.as_ref().map(|atlas| atlas.id).unwrap_or(0),
                 atlas: self.atlas.clone(),

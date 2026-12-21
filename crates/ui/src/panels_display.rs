@@ -334,6 +334,33 @@ impl McseedrApp {
                 )
                 .changed();
         });
+        section_label(ui, "Visual effects");
+        card(ui, |ui| {
+            changed |= check_box(ui, &mut self.visual_effects, "Enhanced lighting and post-processing")
+                .on_hover_text("Adds directional sun and moon shading on sky light from face normals, day cycle tint, water specular and fresnel tint, warm distance haze, Khronos PBR neutral tonemap, saturation, contrast and vignette. Turn off for the plain fast path on weak GPUs.")
+                .changed();
+            if self.visual_effects {
+                changed |= check_box(ui, &mut self.visual_effects_bloom, "Bloom")
+                    .on_hover_text("Adds a quarter-resolution bright-pass bloom pass before tonemapping. Turn off to keep the lighting and grade without bloom.")
+                    .changed();
+                changed |= check_box(ui, &mut self.shadows, "Sun and moon shadows (enhancement, not in vanilla Java)")
+                    .on_hover_text("Adds cascaded directional shadow maps chosen from the jar sun and moon angles, with 5x5 PCF soft edges, blended cascade transitions, a cool sky light tint and sky light based strength that leaves shaded sand coloured. This is an enhancement that vanilla Java does not have.")
+                    .changed();
+                changed |= check_box(ui, &mut self.ambient_occlusion, "Ambient occlusion (enhancement, not in vanilla Java)")
+                    .on_hover_text("Adds screen-space contact darkening in caves, interiors, corners and under overhangs from scene depth and reconstructed surface normals. It fades out with distance fog and never darkens the sky. This is an enhancement that vanilla Java does not have.")
+                    .changed();
+                changed |= check_box(ui, &mut self.reflections, "Water reflections (enhancement, not in vanilla Java)")
+                    .on_hover_text("Adds screen-space reflections of banks, trees and sky on still water, softened with distance and faded at the screen edge. This is an enhancement that vanilla Java does not have.")
+                    .changed();
+            }
+            changed |= check_box(ui, &mut self.raymarch, "Ray traced lighting (experimental)")
+                .on_hover_text("Experimental prototype: replaces the raster block scene pass with a GPU voxel ray march and sun shadow rays. Block colours and face textures come from the loaded near chunks; sky, sun, moon, clouds, fog, bloom and tonemap still run. It does not do diffuse global illumination, temporal denoise, entities, plant crosses, layers, chunk rise animation or distant LOD terrain yet, and turns off screen-space ambient occlusion and water reflections while it is on.")
+                .changed();
+            hint(
+                ui,
+                "Block and item textures stay nearest-neighbour sampled. Turn this off for the plain fast path; shadows, ambient occlusion and water reflections are skipped when it is off. Ray traced lighting is experimental and off by default.",
+            );
+        });
         section_label(ui, "Camera");
         card(ui, |ui| {
             changed |= with_focus_ring(
@@ -1165,6 +1192,7 @@ impl McseedrApp {
             ui.label("Walk (G): first-person movement with gravity, collision, jump, sprint and half-block step-up.");
             ui.label("B saves a camera bookmark, V cycles bookmarks, and PageUp or PageDown moves the camera or focus vertically. Display has a player position marker option.");
             ui.label("Hover terrain for block coordinates, biome and block name. F2 saves a screenshot, F3 toggles frame stats, and F1 or Menu > Keys opens the full shortcut list.");
+            ui.label("Player: load a 64x64 or 64x32 skin or cape PNG, or look up a Minecraft username through Mojang; drag orbits, right-drag pans, the wheel zooms and the panel exports transparent PNGs at 1024x1024 or the window size.");
         });
         ui.add_space(8.0);
         section_label(ui, "Capability labels");

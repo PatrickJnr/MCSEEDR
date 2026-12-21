@@ -7,9 +7,9 @@ use mcseedr_core::{
     matrix_markdown,
 };
 use mcseedr_cubiomes::{
-    BiomeGrid, CubiomesGenerator, GenFlags, GridPos, biome_color, biome_name,
-    is_structure_supported, shaded_relief_color, structure_config, structure_pos,
-    supported_structures,
+    BiomeGrid, CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest,
+    biome_color, biome_name, is_structure_supported, shaded_relief_color, start_seed_search,
+    structure_config, structure_pos, supported_structures,
 };
 use mcseedr_export::{ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready};
 use mcseedr_java::{
@@ -163,6 +163,32 @@ enum Command {
         limit: usize,
         #[arg(long)]
         verify: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    Search {
+        #[arg(long)]
+        version: String,
+        #[arg(long, allow_hyphen_values = true)]
+        start: String,
+        #[arg(long, default_value_t = 1000)]
+        count: u64,
+        #[arg(long, default_value = "village")]
+        kind: String,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        center_x: f64,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        center_z: f64,
+        #[arg(long, default_value_t = 1024.0)]
+        radius: f64,
+        #[arg(long, default_value_t = 0.0)]
+        min_distance: f64,
+        #[arg(long, default_value_t = 1)]
+        limit: usize,
+        #[arg(long)]
+        threads: Option<usize>,
+        #[arg(long)]
+        unordered: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1312,6 +1338,147 @@ fn cmd_structures(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn cmd_search(
+    version_id: &str,
+    start_text: &str,
+    count: u64,
+    kind_text: &str,
+    center_x: f64,
+    center_z: f64,
+    radius: f64,
+    min_distance: f64,
+    limit: usize,
+    threads: Option<usize>,
+    unordered: bool,
+    json: bool,
+) -> Result<()> {
+    let version = cubiomes_version(version_id)?;
+    let start = parse_java_seed(start_text)?;
+    let kind = StructureKind::parse(kind_text)
+        .ok_or_else(|| anyhow!("unknown structure kind {kind_text}"))?;
+    let threads = match threads {
+        Some(0) => bail!("--threads must be at least 1"),
+        Some(value) => value,
+        None => std::thread::available_parallelism()
+            .map(|value| value.get())
+            .unwrap_or(1),
+    };
+    let request = SeedSearchRequest {
+        version,
+        kind,
+        first_seed: start.signed(),
+        count,
+        center: [center_x, center_z],
+        radius,
+        min_distance,
+        limit_per_seed: limit,
+        ordered: !unordered,
+        threads,
+    };
+    let handle = start_seed_search(request).map_err(|message| anyhow!(message))?;
+    let mut rows = Vec::new();
+    let mut summary = None;
+    let mut error = None;
+    let mut progress_printed = false;
+    loop {
+        match handle.receiver().recv() {
+            Ok(SeedSearchEvent::Progress { completed, total }) => {
+                if !json {
+                    eprint!("\rsearched {completed}/{total} seeds");
+                    progress_printed = true;
+                }
+            }
+            Ok(SeedSearchEvent::Match(row)) => rows.push(row),
+            Ok(SeedSearchEvent::Failed(message)) => error = Some(message),
+            Ok(SeedSearchEvent::Finished(done)) => {
+                summary = Some(done);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    if progress_printed {
+        eprintln!();
+    }
+    handle.finish();
+    if let Some(message) = error {
+        bail!("search failed: {message}");
+    }
+    let summary = summary.ok_or_else(|| anyhow!("search worker stopped before finishing"))?;
+    let per_second = if summary.elapsed_ms > 0.0 {
+        summary.searched as f64 * 1000.0 / summary.elapsed_ms
+    } else {
+        0.0
+    };
+    if json {
+        let results: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "seed": row.seed,
+                    "kind": row.kind.id(),
+                    "dimension": row.dimension.id(),
+                    "x": row.x,
+                    "z": row.z,
+                    "distance": (row.distance * 10.0).round() / 10.0,
+                    "status": row.status,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "version": version.id,
+                "kind": kind.id(),
+                "dimension": kind.default_dimension().id(),
+                "center": {"x": center_x, "z": center_z},
+                "radius": radius,
+                "min_distance": min_distance,
+                "seeds": {"first": start.signed(), "count": count},
+                "threads": threads,
+                "ordered": !unordered,
+                "searched": summary.searched,
+                "cancelled": summary.cancelled,
+                "matches": summary.matches,
+                "elapsed_ms": (summary.elapsed_ms * 10.0).round() / 10.0,
+                "seeds_per_second": (per_second * 10.0).round() / 10.0,
+                "results": results,
+                "note": "Structure positions come from the Cubiomes structure finder and biome viability checks, not block confirmation.",
+            }))?
+        );
+    } else {
+        println!(
+            "Java {} | seeds {} to {} ({} seeds) | {} | center ({center_x}, {center_z}), radius {radius}",
+            version.id,
+            start.signed(),
+            start.signed().wrapping_add(count.saturating_sub(1) as i64),
+            count,
+            kind.label()
+        );
+        for row in &rows {
+            println!(
+                "  seed {:>12}  ({:>8}, {:>8})  {:>8.1} blocks  {}",
+                row.seed, row.x, row.z, row.distance, row.status
+            );
+        }
+        println!(
+            "searched {} seeds in {:.0} ms ({:.0} seeds/s) | {} matches | {} threads{}",
+            summary.searched,
+            summary.elapsed_ms,
+            per_second,
+            summary.matches,
+            threads,
+            if summary.cancelled {
+                " | cancelled"
+            } else {
+                ""
+            }
+        );
+    }
+    Ok(())
+}
+
 fn cmd_spawn(version_id: &str, seed_text: &str, data: &DataArgs, json: bool) -> Result<()> {
     let entry = java_version(version_id)?;
     let seed = parse_java_seed(seed_text)?;
@@ -2419,6 +2586,33 @@ fn run(cli: Cli) -> Result<()> {
             list,
             limit,
             verify,
+            json,
+        ),
+        Command::Search {
+            version,
+            start,
+            count,
+            kind,
+            center_x,
+            center_z,
+            radius,
+            min_distance,
+            limit,
+            threads,
+            unordered,
+            json,
+        } => cmd_search(
+            &version,
+            &start,
+            count,
+            &kind,
+            center_x,
+            center_z,
+            radius,
+            min_distance,
+            limit,
+            threads,
+            unordered,
             json,
         ),
         Command::Spawn {

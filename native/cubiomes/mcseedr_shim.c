@@ -40,6 +40,14 @@ McseedrGen *mcseedr_gen_create(int mc, uint32_t flags, int dim, uint64_t seed) {
     return handle;
 }
 
+int mcseedr_gen_apply_seed(McseedrGen *gen, int dim, uint64_t seed) {
+    if (!gen) {
+        return 0;
+    }
+    applySeed(&gen->g, dim, seed);
+    return 1;
+}
+
 void mcseedr_gen_destroy(McseedrGen *gen) {
     free(gen);
 }

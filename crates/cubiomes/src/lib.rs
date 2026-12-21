@@ -7,6 +7,13 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 use thiserror::Error;
 
+mod search;
+
+pub use search::{
+    SeedSearchEvent, SeedSearchHandle, SeedSearchRequest, SeedSearchRow, SeedSearchSummary,
+    run_seed_search, start_seed_search,
+};
+
 #[repr(C)]
 struct RawGen {
     _private: [u8; 0],
@@ -22,6 +29,7 @@ unsafe extern "C" {
     fn mcseedr_mc_from_name(name: *const c_char) -> c_int;
     fn mcseedr_mc_name(mc: c_int) -> *const c_char;
     fn mcseedr_gen_create(mc: c_int, flags: c_uint, dim: c_int, seed: u64) -> *mut RawGen;
+    fn mcseedr_gen_apply_seed(handle: *mut RawGen, dim: c_int, seed: u64) -> c_int;
     fn mcseedr_gen_destroy(handle: *mut RawGen);
     fn mcseedr_gen_biome_at(
         handle: *const RawGen,
@@ -275,6 +283,17 @@ impl CubiomesGenerator {
 
     pub const fn flags(&self) -> u32 {
         self.flags
+    }
+
+    pub fn apply_seed(&mut self, seed: Seed) -> Result<(), CubiomesError> {
+        let ok = unsafe {
+            mcseedr_gen_apply_seed(self.raw.as_ptr(), self.dimension.cubiomes_id(), seed.bits())
+        };
+        if ok == 0 {
+            return Err(CubiomesError::Ffi("mcseedr_gen_apply_seed", 0));
+        }
+        self.seed = seed;
+        Ok(())
     }
 
     pub fn biome_at(&self, scale: i32, x: i32, y: i32, z: i32) -> Result<BiomeId, CubiomesError> {

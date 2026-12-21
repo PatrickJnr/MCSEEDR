@@ -4,6 +4,7 @@ mod helpers;
 mod navigation;
 mod panels_display;
 mod panels_world;
+mod player;
 mod saved_seeds;
 mod stream;
 #[cfg(test)]
@@ -28,8 +29,9 @@ use mcseedr_core::{
     for_edition, is_bedrock_slime_chunk, is_slime_chunk, jar_version_ids,
 };
 use mcseedr_cubiomes::{
-    CubiomesGenerator, GenFlags, GridPos, biome_color, biome_name, is_structure_supported,
-    shaded_relief_color, structure_config, structure_pos, supported_structures,
+    CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchHandle, SeedSearchRequest,
+    SeedSearchRow, biome_color, biome_name, is_structure_supported, shaded_relief_color,
+    start_seed_search, structure_config, structure_pos, supported_structures,
 };
 use mcseedr_export::{
     ExportConfig, ExportProgress, ExportSummary, JarDownloadProgress, JarDownloadSummary,
@@ -59,6 +61,7 @@ use viewport::{GpuStats, ReadbackImage, ReadbackState, ViewportCallback};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PanelKind {
     World,
+    Player,
     Biomes,
     Structures,
     Find,
@@ -130,8 +133,9 @@ const AUTOPLAY_STAGES: [(&str, f32); 52] = [
     ("default-village-far", 26.0),
 ];
 
-const PANELS: [(PanelKind, &str); 11] = [
+const PANELS: [(PanelKind, &str); 12] = [
     (PanelKind::World, "World"),
+    (PanelKind::Player, "Player"),
     (PanelKind::Biomes, "Biomes"),
     (PanelKind::Structures, "Structures"),
     (PanelKind::Find, "Find"),
@@ -241,6 +245,8 @@ struct MapKey {
     terrain_version: u64,
     relief: bool,
     slime: bool,
+    contours: bool,
+    markers: bool,
 }
 
 impl PartialEq for MapKey {
@@ -253,6 +259,8 @@ impl PartialEq for MapKey {
             && self.terrain_version == other.terrain_version
             && self.relief == other.relief
             && self.slime == other.slime
+            && self.contours == other.contours
+            && self.markers == other.markers
     }
 }
 
@@ -264,6 +272,7 @@ struct MapPayload {
     note: String,
     center_world: [f64; 2],
     blocks_per_pixel: f64,
+    markers: Vec<(f64, f64, &'static str)>,
 }
 
 struct MapState {
@@ -277,6 +286,7 @@ struct MapState {
     loading: bool,
     center_world: [f64; 2],
     blocks_per_pixel: f64,
+    markers: Vec<(f64, f64, &'static str)>,
 }
 
 impl MapState {
@@ -292,6 +302,7 @@ impl MapState {
             loading: false,
             center_world: [0.0, 0.0],
             blocks_per_pixel: 1.0,
+            markers: Vec::new(),
         }
     }
 }
@@ -435,8 +446,48 @@ struct McseedrApp {
     textures_tried: bool,
     textures_failed: bool,
     map: MapState,
+    player_skin: Option<mcseedr_renderer::PlayerSkin>,
+    player_skin_default: bool,
+    player_cape: Option<mcseedr_renderer::PlayerCape>,
+    player_skin_name: String,
+    player_skin_path: String,
+    player_slim: bool,
+    player_turntable: bool,
+    player_idle: bool,
+    player_username: String,
+    player_message: String,
+    player_message_error: bool,
+    player_export_message: String,
+    player_dirty: bool,
+    player_texture: Option<egui::TextureHandle>,
+    player_preview_size: [usize; 2],
+    player_time: f32,
+    player_last_render: f32,
+    player_yaw: f64,
+    player_pitch: f64,
+    player_distance: f64,
+    player_goal_yaw: f64,
+    player_goal_pitch: f64,
+    player_goal_distance: f64,
+    player_target: [f64; 3],
+    player_goal_target: [f64; 3],
+    player_yaw_angle: f64,
+    player_lookup_rx: Option<mpsc::Receiver<player::PlayerLookupResult>>,
+    player_lookup_busy: bool,
+    player_browse_open: bool,
+    player_browse_mode: player::PlayerFileMode,
+    player_browse_dir: PathBuf,
+    player_browse_path: String,
     map_relief: bool,
     map_slime: bool,
+    map_contours: bool,
+    map_markers: bool,
+    visual_effects: bool,
+    visual_effects_bloom: bool,
+    shadows: bool,
+    ambient_occlusion: bool,
+    reflections: bool,
+    raymarch: bool,
     camera_mode: CameraMode,
     view_mode: ViewMode,
     orbit_target: [f64; 3],
@@ -506,6 +557,15 @@ struct McseedrApp {
     find_results: Vec<StructureRow>,
     find_note: String,
     find_error: Option<String>,
+    seed_search_handle: Option<SeedSearchHandle>,
+    seed_search_running: bool,
+    seed_search_start: String,
+    seed_search_count: u64,
+    seed_search_ordered: bool,
+    seed_search_progress: (u64, u64),
+    seed_search_rows: Vec<SeedSearchRow>,
+    seed_search_note: String,
+    seed_search_error: Option<String>,
     compare_seed_a: String,
     compare_seed_b: String,
     compare_kind: StructureKind,
@@ -629,6 +689,7 @@ impl McseedrApp {
         let shortcuts_open = panel_env == "keys";
         let env_panel = match panel_env.as_str() {
             "world" => Some(PanelKind::World),
+            "player" => Some(PanelKind::Player),
             "biomes" => Some(PanelKind::Biomes),
             "structures" => Some(PanelKind::Structures),
             "find" => Some(PanelKind::Find),
@@ -646,6 +707,30 @@ impl McseedrApp {
         if autoplay_mode {
             prefs.view_distance = 4;
             prefs.weather = false;
+        }
+        let mut visual_effects = prefs.visual_effects;
+        if let Ok(value) = std::env::var("MCSEEDR_VISUAL_EFFECTS") {
+            visual_effects = value != "0";
+        }
+        let mut visual_effects_bloom = prefs.visual_effects_bloom;
+        if let Ok(value) = std::env::var("MCSEEDR_BLOOM") {
+            visual_effects_bloom = value != "0";
+        }
+        let mut shadows = prefs.shadows;
+        if let Ok(value) = std::env::var("MCSEEDR_SHADOWS") {
+            shadows = value != "0";
+        }
+        let mut ambient_occlusion = prefs.ambient_occlusion;
+        if let Ok(value) = std::env::var("MCSEEDR_AO") {
+            ambient_occlusion = value != "0";
+        }
+        let mut reflections = prefs.reflections;
+        if let Ok(value) = std::env::var("MCSEEDR_REFLECTIONS") {
+            reflections = value != "0";
+        }
+        let mut raymarch = prefs.raymarch;
+        if let Ok(value) = std::env::var("MCSEEDR_RAYMARCH") {
+            raymarch = value != "0";
         }
         let iso_enabled = if camera_env.is_empty() {
             prefs.iso_enabled
@@ -706,7 +791,7 @@ impl McseedrApp {
             motion_frames: 0,
             motion_ok: 0,
         });
-        Self {
+        let mut app = Self {
             autoplay,
             about_open,
             shortcuts_open,
@@ -782,8 +867,48 @@ impl McseedrApp {
             textures_tried: false,
             textures_failed: false,
             map: MapState::new(),
+            player_skin: None,
+            player_skin_default: true,
+            player_cape: None,
+            player_skin_name: "No skin loaded".to_string(),
+            player_skin_path: prefs.player_skin_path.clone(),
+            player_slim: prefs.player_slim,
+            player_turntable: prefs.player_turntable,
+            player_idle: prefs.player_idle,
+            player_username: prefs.player_username.clone(),
+            player_message: String::new(),
+            player_message_error: false,
+            player_export_message: String::new(),
+            player_dirty: true,
+            player_texture: None,
+            player_preview_size: [0, 0],
+            player_time: 0.0,
+            player_last_render: -1.0,
+            player_yaw: prefs.player_yaw,
+            player_pitch: prefs.player_pitch,
+            player_distance: prefs.player_distance,
+            player_goal_yaw: prefs.player_yaw,
+            player_goal_pitch: prefs.player_pitch,
+            player_goal_distance: prefs.player_distance,
+            player_target: prefs.player_target,
+            player_goal_target: prefs.player_target,
+            player_yaw_angle: prefs.player_yaw_angle,
+            player_lookup_rx: None,
+            player_lookup_busy: false,
+            player_browse_open: false,
+            player_browse_mode: player::PlayerFileMode::Skin,
+            player_browse_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            player_browse_path: prefs.player_skin_path.clone(),
             map_relief: true,
             map_slime: false,
+            map_contours: true,
+            map_markers: true,
+            visual_effects,
+            visual_effects_bloom,
+            shadows,
+            ambient_occlusion,
+            reflections,
+            raymarch,
             camera_mode: CameraMode::Orbit,
             view_mode: ViewMode::Surface,
             orbit_target: [0.5, 80.0, 0.5],
@@ -861,6 +986,15 @@ impl McseedrApp {
             find_results: Vec::new(),
             find_note: String::new(),
             find_error: None,
+            seed_search_handle: None,
+            seed_search_running: false,
+            seed_search_start: "0".to_string(),
+            seed_search_count: 100,
+            seed_search_ordered: true,
+            seed_search_progress: (0, 0),
+            seed_search_rows: Vec::new(),
+            seed_search_note: String::new(),
+            seed_search_error: None,
             compare_seed_a: String::new(),
             compare_seed_b: String::new(),
             compare_kind: StructureKind::Village,
@@ -907,7 +1041,9 @@ impl McseedrApp {
             trace_full_logged: false,
             trace_upload_base: 0,
             bench_reloaded: false,
-        }
+        };
+        app.init_player();
+        app
     }
 }
 
@@ -919,6 +1055,7 @@ impl eframe::App for McseedrApp {
             self.startup(&ctx);
         }
         self.poll_background(&ctx);
+        self.poll_player_lookup(&ctx);
         if self.poll_structure_inventory() {
             ctx.request_repaint();
         }
@@ -1025,6 +1162,7 @@ impl eframe::App for McseedrApp {
         if self.about_open {
             self.about_dialog(&ctx);
         }
+        self.player_browser_window(&ctx);
         if self.shortcuts_open {
             self.shortcuts_dialog(&ctx);
         }
@@ -1069,9 +1207,20 @@ fn main() -> eframe::Result {
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        let previous = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| {
+            let mut descriptor = previous(adapter);
+            descriptor.required_features |= adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+            descriptor
+        });
+    }
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options,
         ..Default::default()
     };
     eframe::run_native(

@@ -6,7 +6,9 @@ mod extracted_versions;
 pub mod gpu;
 mod light;
 pub mod mesh;
+pub mod player;
 pub mod raster;
+pub mod raymarch;
 pub mod voxel;
 
 pub use camera::{
@@ -22,7 +24,16 @@ pub use extracted_versions::{
 };
 pub use gpu::{FrameGlobals, FrameStats, RenderChunk, TranslucencyState, VoxelRenderer};
 pub use mesh::{ChunkMesh, CroppedSource, Mesh, Vertex, mesh_chunk, mesh_chunk_cropped};
-pub use raster::{RenderOptions, RenderResult, render_gpu_meshes, render_meshes, write_png};
+pub use player::{PlayerCape, PlayerPose, PlayerSkin, render_player};
+pub use raster::{
+    RenderOptions, RenderResult, RgbaRenderResult, render_gpu_meshes, render_gpu_meshes_rgba,
+    render_meshes, write_png, write_png_rgba,
+};
+pub use raymarch::{
+    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_OPAQUE,
+    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld,
+    RaymarchWorldBuilder,
+};
 pub use voxel::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk, mesh_gpu_lod,
     mesh_gpu_lod_with,

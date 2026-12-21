@@ -48,6 +48,8 @@ pub struct SkyState {
     pub star_angle: f32,
     pub star_brightness: f32,
     pub sky_light_factor: f32,
+    pub sky_light_level: f32,
+    pub sky_light_color: [f32; 3],
 }
 
 fn parse_argb(text: &str) -> Option<[f32; 4]> {
@@ -122,6 +124,7 @@ impl SkyTimeline {
         for (raw_name, raw_track) in tracks_value {
             let name = raw_name
                 .strip_prefix("minecraft:visual/")
+                .or_else(|| raw_name.strip_prefix("minecraft:gameplay/"))
                 .unwrap_or(raw_name)
                 .to_string();
             let Some(object) = raw_track.as_object() else {
@@ -544,6 +547,8 @@ impl EnvironmentColors {
             star_angle: (270.0 + time * 360.0) % 360.0,
             star_brightness: 0.0,
             sky_light_factor: 1.0,
+            sky_light_level: 1.0,
+            sky_light_color: [1.0, 1.0, 1.0],
         };
         if dimension != Dimension::Overworld {
             return state;
@@ -589,6 +594,12 @@ impl EnvironmentColors {
         }
         if let Some(value) = timeline.number("sky_light_factor", ticks) {
             state.sky_light_factor = value;
+        }
+        if let Some(value) = timeline.number("sky_light_level", ticks) {
+            state.sky_light_level = value.clamp(0.0, 1.0);
+        }
+        if let Some(color) = timeline.color("sky_light_color", ticks) {
+            state.sky_light_color = [color[0], color[1], color[2]];
         }
         state
     }
@@ -685,6 +696,26 @@ mod tests {
         assert_eq!(timeline.number("sun_angle", 20), Some(40.0));
         assert_eq!(timeline.number("sun_angle", 80), Some(200.0));
         assert_eq!(timeline.number("sun_angle", 50), Some(120.0));
+    }
+
+    #[test]
+    fn timeline_maps_gameplay_sky_light_level_and_colour() {
+        let timeline = SkyTimeline::parse(
+            r##"{"period_ticks":24000,"tracks":{"minecraft:gameplay/sky_light_level":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.26666668},{"ticks":24000,"value":0.26666668}]},"minecraft:visual/sky_light_color":{"modifier":"multiply","keyframes":[{"ticks":0,"value":"#7a7aff"},{"ticks":24000,"value":"#7a7aff"}]}}}"##,
+        )
+        .unwrap();
+        assert!((timeline.number("sky_light_level", 12000).unwrap() - 0.26666668).abs() < 1e-6);
+        let colors = EnvironmentColors {
+            timeline: Some(timeline),
+            ..Default::default()
+        };
+        let state = colors.sky_state(Dimension::Overworld, "plains", 0.75);
+        assert!((state.sky_light_level - 0.26666668).abs() < 1e-6);
+        assert!((state.sky_light_color[0] - 122.0 / 255.0).abs() < 0.01);
+        assert!((state.sky_light_color[2] - 1.0).abs() < 0.01);
+        let nether = colors.sky_state(Dimension::Nether, "nether_wastes", 0.75);
+        assert_eq!(nether.sky_light_level, 1.0);
+        assert_eq!(nether.sky_light_color, [1.0, 1.0, 1.0]);
     }
 
     #[test]

@@ -30,7 +30,9 @@ chunker-data = "=0.2.1"
 chunker-nbt = "=0.2.1"
 clap = { version = "4", features = ["derive"] }
 chunker-worldgen = "=0.2.1"
+crossbeam-channel = "0.5"
 png = "0.17"
+rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"

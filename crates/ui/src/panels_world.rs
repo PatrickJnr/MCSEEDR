@@ -442,7 +442,7 @@ impl McseedrApp {
             ui.add_space(6.0);
             let item_w = (ui.available_width() - 2.0).max(46.0);
             for (index, (panel, label)) in PANELS.iter().enumerate() {
-                if matches!(index, 3 | 6 | 9) {
+                if matches!(index, 4 | 7 | 10) {
                     ui.add_space(2.0);
                     let (divider, _) =
                         ui.allocate_exact_size(egui::vec2(26.0, 1.0), egui::Sense::hover());
@@ -534,6 +534,7 @@ impl McseedrApp {
     ) {
         let (title, subtitle) = match self.panel {
             PanelKind::World => ("World", "Version, saved seeds and live data sources"),
+            PanelKind::Player => ("Player", "Skin viewer, pose and transparent PNG export"),
             PanelKind::Biomes => ("Biomes", "Biome map, shading and slime chunks"),
             PanelKind::Structures => ("Structures", "Search and jump to structures"),
             PanelKind::Find => ("Find", "Search for a structure type near origin"),
@@ -571,6 +572,9 @@ impl McseedrApp {
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), |ui| {
                         if icon_button(ui, "×", "Close panel", 28.0).clicked() {
+                            if self.panel == PanelKind::Player {
+                                self.save_ui_settings();
+                            }
                             self.panel_open = false;
                         }
                     });
@@ -586,6 +590,7 @@ impl McseedrApp {
         }
         scroll.show(ui, |ui| match self.panel {
             PanelKind::World => self.world_panel(ui, ctx),
+            PanelKind::Player => self.player_panel(ui, ctx),
             PanelKind::Biomes => self.biomes_panel(ui, ctx),
             PanelKind::Structures => self.structures_panel(ui, ctx, false),
             PanelKind::Find => self.structures_panel(ui, ctx, true),
@@ -1146,6 +1151,33 @@ impl McseedrApp {
             ],
             cross,
         );
+        if self.map_markers && self.map.texture_size[0] > 0 {
+            let span_x = self.map.texture_size[0] as f64 * self.map.blocks_per_pixel;
+            let span_z = self.map.texture_size[1] as f64 * self.map.blocks_per_pixel;
+            for (x, z, _) in &self.map.markers {
+                let fx = ((*x - self.map.center_world[0]) / span_x + 0.5) as f32;
+                let fz = ((*z - self.map.center_world[1]) / span_z + 0.5) as f32;
+                if !(0.0..=1.0).contains(&fx) || !(0.0..=1.0).contains(&fz) {
+                    continue;
+                }
+                let pos = egui::pos2(
+                    rect.left() + fx * rect.width(),
+                    rect.top() + fz * rect.height(),
+                );
+                let r = 3.0;
+                let diamond = vec![
+                    pos + egui::vec2(0.0, -r),
+                    pos + egui::vec2(r, 0.0),
+                    pos + egui::vec2(0.0, r),
+                    pos + egui::vec2(-r, 0.0),
+                ];
+                painter.add(egui::Shape::convex_polygon(
+                    diamond,
+                    egui::Color32::from_rgb(255, 214, 102),
+                    egui::Stroke::new(1.0, egui::Color32::from_rgb(18, 18, 22)),
+                ));
+            }
+        }
         if let Some(hover) = &self.hover
             && self.map.texture_size[0] > 0
         {
@@ -1175,7 +1207,15 @@ impl McseedrApp {
                     "Shades Cubiomes biome colours by an approximate surface-height estimate. This is not block terrain and it omits caves, features and structures.",
                 )
                 .changed();
-            if changed {
+            let contours_changed = check_box(ui, &mut self.map_contours, "Contour lines")
+                .on_hover_text(
+                    "Darkens pixels where the approximate surface height crosses an 8-block step.",
+                )
+                .changed();
+            let markers_changed = check_box(ui, &mut self.map_markers, "Structure markers")
+                .on_hover_text("Draws gold diamonds at Cubiomes structure positions that fall inside the map area and pass the generator viability check.")
+                .changed();
+            if changed || contours_changed || markers_changed {
                 self.refresh_map_key(ctx);
             }
         }
@@ -1552,6 +1592,139 @@ impl McseedrApp {
         }
         if let Some(message) = export_message {
             self.structure_export_message = Some(message);
+        }
+        if find_mode {
+            self.seed_range_section(ui, ctx);
+        }
+    }
+
+    fn seed_range_section(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(10.0);
+        section_label(ui, "Seed range");
+        ui.label(
+            egui::RichText::new(format!(
+                "Search every seed in a range for the nearest {} near origin on {} threads. Cubiomes Java versions only.",
+                self.find_kind.label(),
+                ui_seed_search_threads()
+            ))
+            .color(c_muted())
+            .size(11.5),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("Start seed").color(c_muted()));
+            text_field(ui, &mut self.seed_search_start, 120.0, "0");
+            ui.label(egui::RichText::new("Count").color(c_muted()));
+            with_focus_ring(
+                ui.add(
+                    egui::DragValue::new(&mut self.seed_search_count)
+                        .range(1..=100_000)
+                        .speed(1.0),
+                ),
+                RADIUS_SMALL,
+            );
+        });
+        check_box(ui, &mut self.seed_search_ordered, "Seed order")
+            .on_hover_text("Show matches in seed order instead of completion order.");
+        if self.seed_search_running {
+            ui.add_space(4.0);
+            let (done, total) = self.seed_search_progress;
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new(format!("Searched {done}/{total} seeds"))
+                        .color(c_muted())
+                        .size(12.0),
+                );
+                if secondary_button(ui, "Cancel").clicked() {
+                    self.cancel_seed_search();
+                }
+            });
+            let fraction = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
+            ui.add(
+                egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+                    .desired_height(6.0)
+                    .show_percentage(),
+            );
+        } else {
+            ui.add_space(4.0);
+            if primary_button(ui, "Search seed range", true).clicked() {
+                self.execute_seed_search();
+            }
+        }
+        if !self.seed_search_note.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(&self.seed_search_note)
+                    .color(c_muted())
+                    .size(12.0),
+            );
+        }
+        if let Some(error) = &self.seed_search_error {
+            ui.colored_label(c_error(), error);
+        }
+        if self.seed_search_rows.is_empty() {
+            if !self.seed_search_running && self.seed_search_note.is_empty() {
+                card(ui, |ui| {
+                    hint(
+                        ui,
+                        "No seed matches yet. Set a start seed and count, then press Search seed range.",
+                    );
+                });
+            }
+            return;
+        }
+        ui.add_space(4.0);
+        section_label(ui, "Seed matches");
+        let mut jump = None;
+        for (index, row) in self.seed_search_rows.iter().enumerate() {
+            ui.add_space(3.0);
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{}. seed {}", index + 1, row.seed))
+                            .strong()
+                            .size(13.0),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!("{}, {}", row.x, row.z))
+                            .color(c_muted())
+                            .size(12.0),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if compact_primary_button(ui, "Jump", 50.0)
+                            .on_hover_text(
+                                "Move the camera to this position and switch to its dimension.",
+                            )
+                            .clicked()
+                        {
+                            jump = Some(*row);
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} blocks · {} · {}",
+                        row.distance.round(),
+                        row.status,
+                        row.dimension.label()
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+            });
+        }
+        if let Some(row) = jump {
+            self.jump_to_structure(
+                row.dimension,
+                row.x as f64 + 0.5,
+                row.z as f64 + 0.5,
+                None,
+                ctx,
+            );
         }
     }
 

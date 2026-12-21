@@ -65,6 +65,8 @@ pub struct BlockTextures {
     state_cache: Mutex<HashMap<String, StateAppearance>>,
     pub source: String,
     pub texture_count: u32,
+    pub player_default_wide: Option<Vec<u8>>,
+    pub player_default_slim: Option<Vec<u8>>,
     grass_colormap: Option<Vec<[u8; 3]>>,
     foliage_colormap: Option<Vec<[u8; 3]>>,
     dry_foliage_colormap: Option<Vec<[u8; 3]>>,

@@ -15,6 +15,7 @@ int mcseedr_mc_from_name(const char *name);
 const char *mcseedr_mc_name(int mc);
 
 McseedrGen *mcseedr_gen_create(int mc, uint32_t flags, int dim, uint64_t seed);
+int mcseedr_gen_apply_seed(McseedrGen *gen, int dim, uint64_t seed);
 void mcseedr_gen_destroy(McseedrGen *gen);
 int mcseedr_gen_biome_at(const McseedrGen *gen, int scale, int x, int y, int z);
 int mcseedr_gen_biomes(const McseedrGen *gen, int scale, int x, int y, int z, int sx, int sy, int sz, int *out, size_t out_len);

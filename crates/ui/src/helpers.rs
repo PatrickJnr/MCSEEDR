@@ -426,6 +426,14 @@ pub(super) fn check_box(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> eg
     with_focus_ring(response, RADIUS_SMALL)
 }
 
+pub(super) fn ui_seed_search_threads() -> usize {
+    let logical = thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(4);
+    let stream_workers = logical.clamp(2, 8);
+    logical.saturating_sub(stream_workers).clamp(1, 8)
+}
+
 pub(super) fn toolbar_divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 20.0), egui::Sense::hover());
     ui.painter().rect_filled(
@@ -597,6 +605,19 @@ pub(super) fn draw_panel_icon(
                 stroke,
             );
             painter.circle_stroke(c, 3.8, egui::Stroke::new(1.2, color));
+        }
+        PanelKind::Player => {
+            painter.circle_stroke(c + egui::vec2(0.0, -4.8), 3.6, stroke);
+            painter.line_segment(
+                [c + egui::vec2(-6.0, 8.0), c + egui::vec2(-5.0, 1.8)],
+                stroke,
+            );
+            painter.line_segment([c + egui::vec2(6.0, 8.0), c + egui::vec2(5.0, 1.8)], stroke);
+            painter.line_segment(
+                [c + egui::vec2(-5.0, 1.8), c + egui::vec2(5.0, 1.8)],
+                stroke,
+            );
+            painter.line_segment([c + egui::vec2(0.0, 1.8), c + egui::vec2(0.0, 5.6)], stroke);
         }
         PanelKind::Biomes => {
             for dx in [-5.5, 1.0] {
@@ -998,6 +1019,7 @@ pub(super) fn blend_slime_color(color: [u8; 3]) -> [u8; 3] {
     ]
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn compute_cubiomes_map(
     version: &'static VersionEntry,
     seed: Seed,
@@ -1005,8 +1027,10 @@ pub(super) fn compute_cubiomes_map(
     center: (i64, i64),
     relief: bool,
     slime: bool,
+    contours: bool,
+    markers_enabled: bool,
 ) -> Result<MapPayload, String> {
-    let generator = CubiomesGenerator::new(version, dimension, seed, GenFlags::NONE)
+    let mut generator = CubiomesGenerator::new(version, dimension, seed, GenFlags::NONE)
         .map_err(|err| err.to_string())?;
     let scale = 4i32;
     let size = 160usize;
@@ -1042,6 +1066,30 @@ pub(super) fn compute_cubiomes_map(
             let mut color = biome_color(mcseedr_core::BiomeId(id));
             if let Some(heights) = heights.as_deref() {
                 color = shaded_relief_color(color, heights, size, size, ix, iz);
+                if contours {
+                    let at = |x: usize, z: usize| heights[z * size + x];
+                    let center_h = at(ix, iz);
+                    if center_h.is_finite() {
+                        let level = (center_h / 8.0).floor() as i32;
+                        let east = if ix + 1 < size {
+                            (at(ix + 1, iz) / 8.0).floor() as i32
+                        } else {
+                            level
+                        };
+                        let south = if iz + 1 < size {
+                            (at(ix, iz + 1) / 8.0).floor() as i32
+                        } else {
+                            level
+                        };
+                        if level != east || level != south {
+                            color = [
+                                (color[0] as f32 * 0.68).round() as u8,
+                                (color[1] as f32 * 0.68).round() as u8,
+                                (color[2] as f32 * 0.68).round() as u8,
+                            ];
+                        }
+                    }
+                }
             }
             if slime && dimension == Dimension::Overworld {
                 let world_x = center.0 * 16 + 8 + (ix as i64 - half) * 4 + 2;
@@ -1115,6 +1163,60 @@ pub(super) fn compute_cubiomes_map(
             center.1
         )
     };
+    let mut markers: Vec<(f64, f64, &'static str)> = Vec::new();
+    if markers_enabled {
+        let center_world_x = center.0 as f64 * 16.0 + 8.0;
+        let center_world_z = center.1 as f64 * 16.0 + 8.0;
+        let half_blocks = (size * scale as usize) as f64 * 0.5;
+        let min_x = center_world_x - half_blocks;
+        let max_x = center_world_x + half_blocks;
+        let min_z = center_world_z - half_blocks;
+        let max_z = center_world_z + half_blocks;
+        for kind in supported_structures(version) {
+            if kind == StructureKind::Stronghold {
+                continue;
+            }
+            let Ok(Some(config)) = structure_config(version, kind) else {
+                continue;
+            };
+            if config.dimension != dimension {
+                continue;
+            }
+            let region_blocks = config.region_size as f64 * 16.0;
+            if region_blocks <= 0.0 {
+                continue;
+            }
+            let reg_x0 = (min_x / region_blocks).floor() as i64 - 1;
+            let reg_x1 = (max_x / region_blocks).ceil() as i64 + 1;
+            let reg_z0 = (min_z / region_blocks).floor() as i64 - 1;
+            let reg_z1 = (max_z / region_blocks).ceil() as i64 + 1;
+            for reg_z in reg_z0..=reg_z1 {
+                for reg_x in reg_x0..=reg_x1 {
+                    let (Ok(reg_x), Ok(reg_z)) = (i32::try_from(reg_x), i32::try_from(reg_z))
+                    else {
+                        continue;
+                    };
+                    let Ok(Some(pos)) = structure_pos(version, kind, seed, reg_x, reg_z) else {
+                        continue;
+                    };
+                    let x = pos.x as f64 + 0.5;
+                    let z = pos.z as f64 + 0.5;
+                    if !(min_x..=max_x).contains(&x) || !(min_z..=max_z).contains(&z) {
+                        continue;
+                    }
+                    let viable = match (i32::try_from(pos.x), i32::try_from(pos.z)) {
+                        (Ok(px), Ok(pz)) => {
+                            generator.structure_viable(kind, px, pz).unwrap_or(true)
+                        }
+                        _ => false,
+                    };
+                    if viable {
+                        markers.push((x, z, kind.label()));
+                    }
+                }
+            }
+        }
+    }
     let note = if slime && slime_pixels > 0 {
         format!(
             "{note}; green overlay marks {} slime chunks",
@@ -1129,6 +1231,19 @@ pub(super) fn compute_cubiomes_map(
     } else {
         note
     };
+    let note = if contours && heights.is_some() {
+        format!("{note}; dark contour lines mark 8-block height steps")
+    } else {
+        note
+    };
+    let note = if markers_enabled && !markers.is_empty() {
+        format!(
+            "{note}; gold diamonds mark {} structure positions",
+            markers.len()
+        )
+    } else {
+        note
+    };
     Ok(MapPayload {
         width: size,
         height: size,
@@ -1137,6 +1252,7 @@ pub(super) fn compute_cubiomes_map(
         note,
         center_world: [center.0 as f64 * 16.0 + 8.0, center.1 as f64 * 16.0 + 8.0],
         blocks_per_pixel: 4.0,
+        markers,
     })
 }
 

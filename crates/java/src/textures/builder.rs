@@ -205,6 +205,25 @@ impl Builder {
             return None;
         }
         let (entity_mask, entity_tall_mask) = self.load_entity_textures();
+        let player_default_wide = [
+            "player/wide/steve.png",
+            "steve.png",
+            "player/wide/alex.png",
+            "alex.png",
+            "char.png",
+        ]
+        .iter()
+        .find_map(|path| self.read_entity_png(path));
+        let player_default_slim = [
+            "player/slim/alex.png",
+            "player/slim/steve.png",
+            "alex.png",
+            "player/wide/steve.png",
+            "steve.png",
+            "char.png",
+        ]
+        .iter()
+        .find_map(|path| self.read_entity_png(path));
         let end_sky = self
             .read_texture_png("env_end_sky")
             .and_then(|bytes| decode_png_raw(&bytes))
@@ -291,6 +310,8 @@ impl Builder {
             state_cache: Mutex::new(HashMap::new()),
             source: self.source.clone(),
             texture_count: self.texture_count,
+            player_default_wide,
+            player_default_slim,
             grass_colormap: self.grass_colormap.take(),
             foliage_colormap: self.foliage_colormap.take(),
             dry_foliage_colormap: self.dry_foliage_colormap.take(),

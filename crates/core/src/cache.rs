@@ -208,13 +208,26 @@ pub fn report_with_cache_dir(cache_dir: &Path) -> CacheReport {
         false,
         "Cached near chunk meshes. Old revisions prune on start.",
     );
+    add(
+        &mut categories,
+        "player-skins",
+        "Player skins",
+        cache_dir.join("player-skins"),
+        true,
+        false,
+        "Downloaded Mojang player skins and capes. Never bundled; safe to download again.",
+    );
     let (version_files, version_bytes) = fs::read_dir(&cache_dir)
         .map(|entries| {
             let mut files = 0u64;
             let mut bytes = 0u64;
             for entry in entries.flatten() {
                 let name = entry.file_name();
-                if name == "chunk-cache" || name == "mesh-cache" || !entry.path().is_dir() {
+                if name == "chunk-cache"
+                    || name == "mesh-cache"
+                    || name == "player-skins"
+                    || !entry.path().is_dir()
+                {
                     continue;
                 }
                 let (nested_files, nested_bytes) = directory_stat(&entry.path());
@@ -341,6 +354,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
         "safe" | "default" => clear_safe(),
         "chunk-cache" => Ok(clean_directory(&default_cache_dir().join("chunk-cache"))),
         "mesh-cache" => Ok(clean_directory(&default_cache_dir().join("mesh-cache"))),
+        "player-skins" => Ok(clean_directory(&default_cache_dir().join("player-skins"))),
         "autoplay-temp" => Ok(clean_autoplay_temp()),
         "version-cache" => Ok(clean_version_cache(&default_cache_dir())),
         "jars" => Ok(clean_directory(&default_jars_dir())),
@@ -350,6 +364,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
             for id in [
                 "chunk-cache",
                 "mesh-cache",
+                "player-skins",
                 "autoplay-temp",
                 "version-cache",
                 "jars",
@@ -365,7 +380,7 @@ pub fn clear_category(category: &str) -> Result<CacheCleanup, String> {
             "category {normalized} is protected and is never cleared"
         )),
         other => Err(format!(
-            "unknown cache category {other}; use safe, chunk-cache, autoplay-temp, version-cache, jars, mappings, all or stats"
+            "unknown cache category {other}; use safe, chunk-cache, player-skins, autoplay-temp, version-cache, jars, mappings, all or stats"
         )),
     }
 }

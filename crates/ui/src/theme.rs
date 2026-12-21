@@ -316,6 +316,22 @@ pub struct UiSettings {
     pub show_player_marker: bool,
     pub fov: f64,
     pub iso_enabled: bool,
+    pub visual_effects: bool,
+    pub visual_effects_bloom: bool,
+    pub shadows: bool,
+    pub ambient_occlusion: bool,
+    pub reflections: bool,
+    pub raymarch: bool,
+    pub player_slim: bool,
+    pub player_turntable: bool,
+    pub player_idle: bool,
+    pub player_username: String,
+    pub player_skin_path: String,
+    pub player_yaw: f64,
+    pub player_pitch: f64,
+    pub player_distance: f64,
+    pub player_target: [f64; 3],
+    pub player_yaw_angle: f64,
 }
 
 impl Default for UiSettings {
@@ -336,6 +352,22 @@ impl Default for UiSettings {
             show_player_marker: false,
             fov: 62.0,
             iso_enabled: false,
+            visual_effects: true,
+            visual_effects_bloom: true,
+            shadows: true,
+            ambient_occlusion: true,
+            reflections: true,
+            raymarch: false,
+            player_slim: false,
+            player_turntable: false,
+            player_idle: true,
+            player_username: String::new(),
+            player_skin_path: String::new(),
+            player_yaw: 160.0,
+            player_pitch: 10.0,
+            player_distance: 7.2,
+            player_target: [0.0, 1.0, 0.0],
+            player_yaw_angle: 0.0,
         }
     }
 }
@@ -370,6 +402,28 @@ impl UiSettings {
             self.fov = 62.0;
         }
         self.fov = self.fov.clamp(30.0, 100.0);
+        if !self.player_yaw.is_finite() {
+            self.player_yaw = 160.0;
+        }
+        self.player_yaw = self.player_yaw.rem_euclid(360.0);
+        if !self.player_pitch.is_finite() {
+            self.player_pitch = 10.0;
+        }
+        self.player_pitch = self.player_pitch.clamp(-89.0, 89.0);
+        if !self.player_distance.is_finite() {
+            self.player_distance = 7.2;
+        }
+        self.player_distance = self.player_distance.clamp(1.2, 20.0);
+        if self.player_target.iter().any(|value| !value.is_finite()) {
+            self.player_target = [0.0, 1.0, 0.0];
+        }
+        for value in &mut self.player_target {
+            *value = value.clamp(-4.0, 4.0);
+        }
+        if !self.player_yaw_angle.is_finite() {
+            self.player_yaw_angle = 0.0;
+        }
+        self.player_yaw_angle = self.player_yaw_angle.rem_euclid(360.0);
     }
 }
 

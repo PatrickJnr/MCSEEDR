@@ -934,7 +934,7 @@ fn tile_uvs(
         Some(mapping) if block.face_tiles[face_index] != 0 => {
             (true, mapping.tile_uv(block.face_tiles[face_index]))
         }
-        Some(_) => (false, WHITE_QUAD),
+        Some(mapping) => (false, mapping.white_quad()),
         None => (false, WHITE_QUAD),
     }
 }
@@ -1009,7 +1009,8 @@ fn push_plant(
     let textured = mapping.is_some() && block.plant_tile != 0;
     let uvs = match mapping {
         Some(mapping) if block.plant_tile != 0 => mapping.tile_uv(block.plant_tile),
-        _ => WHITE_QUAD,
+        Some(mapping) => mapping.white_quad(),
+        None => WHITE_QUAD,
     };
     let base = if textured { block.tint } else { block.color };
     let color = shaded(base, 1.0, 255);
@@ -1153,7 +1154,8 @@ fn push_model(
                 mapping.tile_uv_at(quad.tile, quad.uv[2][0], quad.uv[2][1]),
                 mapping.tile_uv_at(quad.tile, quad.uv[3][0], quad.uv[3][1]),
             ],
-            _ => WHITE_QUAD,
+            Some(mapping) => mapping.white_quad(),
+            None => WHITE_QUAD,
         };
         let base = if textured {
             if quad.tint_index >= 0 {
@@ -1194,7 +1196,8 @@ fn push_waterlogged(
     let textured = mapping.is_some() && tile != 0;
     let uvs = match mapping {
         Some(mapping) if tile != 0 => mapping.tile_uv(tile),
-        _ => WHITE_QUAD,
+        Some(mapping) => mapping.white_quad(),
+        None => WHITE_QUAD,
     };
     let base = if textured {
         sampler.blended_biome_tint(x, y, z, 4).unwrap_or(block.tint)
@@ -1890,7 +1893,7 @@ pub fn mesh_gpu_chunk(
                         &mut mesh.opaque,
                         corners,
                         [color; 4],
-                        WHITE_QUAD,
+                        mapping.map_or(WHITE_QUAD, |map| map.white_quad()),
                         false,
                         part_anim,
                         [light; 4],

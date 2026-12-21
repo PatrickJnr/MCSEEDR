@@ -262,6 +262,7 @@ impl McseedrApp {
                 }
             }
         }
+        self.apply_default_player_skin();
     }
 
     pub(super) fn request_view_screenshot(&mut self, ctx: &egui::Context) {
@@ -371,10 +372,19 @@ impl McseedrApp {
 
     pub(super) fn startup(&mut self, ctx: &egui::Context) {
         apply_theme(ctx, self.theme);
+        if let Ok(version) = std::env::var("MCSEEDR_VERSION")
+            && find(self.edition, &version).is_some()
+        {
+            self.version_key = version;
+        }
         let panel_env = std::env::var("MCSEEDR_UI_PANEL")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if panel_env == "structures" {
+        if std::env::var_os("MCSEEDR_SEED_SEARCH").is_some() {
+            self.panel = PanelKind::Find;
+            self.panel_open = true;
+            self.execute_seed_search();
+        } else if panel_env == "structures" {
             self.execute_structure_search(false);
         } else if panel_env == "find" {
             self.execute_structure_search(true);
@@ -471,6 +481,22 @@ impl McseedrApp {
             show_player_marker: self.show_player_marker,
             fov: self.fov,
             iso_enabled: self.iso_enabled,
+            visual_effects: self.visual_effects,
+            visual_effects_bloom: self.visual_effects_bloom,
+            shadows: self.shadows,
+            ambient_occlusion: self.ambient_occlusion,
+            reflections: self.reflections,
+            raymarch: self.raymarch,
+            player_slim: self.player_slim,
+            player_turntable: self.player_turntable,
+            player_idle: self.player_idle,
+            player_username: self.player_username.clone(),
+            player_skin_path: self.player_skin_path.clone(),
+            player_yaw: self.player_yaw,
+            player_pitch: self.player_pitch,
+            player_distance: self.player_distance,
+            player_target: self.player_target,
+            player_yaw_angle: self.player_yaw_angle,
         }
     }
 
@@ -929,6 +955,73 @@ impl McseedrApp {
                 }
             }
         }
+        if self.seed_search_handle.is_some() {
+            let mut events = Vec::new();
+            let mut disconnected = false;
+            if let Some(handle) = &self.seed_search_handle {
+                loop {
+                    match handle.receiver().try_recv() {
+                        Ok(event) => events.push(event),
+                        Err(crossbeam_channel::TryRecvError::Empty) => break,
+                        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let mut finished = false;
+            for event in events {
+                match event {
+                    SeedSearchEvent::Progress { completed, total } => {
+                        self.seed_search_progress = (completed, total);
+                    }
+                    SeedSearchEvent::Match(row) => {
+                        if self.seed_search_rows.len() < 500 {
+                            self.seed_search_rows.push(row);
+                        }
+                    }
+                    SeedSearchEvent::Failed(message) => {
+                        self.seed_search_error = Some(message);
+                    }
+                    SeedSearchEvent::Finished(summary) => {
+                        finished = true;
+                        self.seed_search_running = false;
+                        self.seed_search_progress = (
+                            summary.searched,
+                            self.seed_search_progress.1.max(summary.searched),
+                        );
+                        self.seed_search_note = format!(
+                            "{} {} from {} seeds in {:.0} ms on {} threads{}{}",
+                            summary.matches,
+                            if summary.matches == 1 {
+                                "match"
+                            } else {
+                                "matches"
+                            },
+                            summary.searched,
+                            summary.elapsed_ms,
+                            ui_seed_search_threads(),
+                            if summary.cancelled {
+                                " · cancelled"
+                            } else {
+                                ""
+                            },
+                            if summary.matches > 500 {
+                                " · showing first 500"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+            }
+            if finished || disconnected {
+                self.seed_search_handle = None;
+                self.seed_search_running = false;
+            }
+            ctx.request_repaint();
+        }
         if let Some(rx) = &self.search_rx {
             match rx.try_recv() {
                 Ok(done) => {
@@ -1126,6 +1219,7 @@ impl McseedrApp {
         self.map.error = None;
         self.map.center_world = payload.center_world;
         self.map.blocks_per_pixel = payload.blocks_per_pixel;
+        self.map.markers = payload.markers;
     }
 
     pub(super) fn desired_map_key(&self) -> MapKey {
@@ -1144,6 +1238,8 @@ impl McseedrApp {
             },
             relief: self.map_relief,
             slime: self.map_slime,
+            contours: self.map_contours,
+            markers: self.map_markers,
         }
     }
 
@@ -1208,8 +1304,12 @@ impl McseedrApp {
         let version = entry;
         let relief = key.relief;
         let slime = key.slime;
+        let contours = key.contours;
+        let markers = key.markers;
         let _ = thread::spawn(move || {
-            let result = compute_cubiomes_map(version, seed, dimension, center, relief, slime);
+            let result = compute_cubiomes_map(
+                version, seed, dimension, center, relief, slime, contours, markers,
+            );
             let _ = tx.send((key, result));
         });
     }
@@ -1373,6 +1473,7 @@ impl McseedrApp {
             ),
             center_world: [center.x as f64 * 16.0 + 8.0, center.z as f64 * 16.0 + 8.0],
             blocks_per_pixel: 1.0,
+            markers: Vec::new(),
         };
         self.apply_map_payload(payload, ctx);
     }

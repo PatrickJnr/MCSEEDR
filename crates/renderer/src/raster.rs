@@ -608,6 +608,357 @@ pub fn render_gpu_meshes(
     result
 }
 
+#[derive(Debug, Clone)]
+pub struct RgbaRenderResult {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+    pub opaque_triangles: usize,
+    pub translucent_triangles: usize,
+}
+
+struct TargetAlpha<'a> {
+    width: usize,
+    height: usize,
+    rgba: &'a mut [u8],
+    depth: &'a mut [f32],
+    options: &'a RenderOptions,
+    atlas: Option<(&'a [u8], u32, u32)>,
+}
+
+impl TargetAlpha<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn sample(
+        &self,
+        a: &Projected,
+        b: &Projected,
+        c: &Projected,
+        w0: f32,
+        w1: f32,
+        w2: f32,
+        opaque: bool,
+    ) -> Option<[u8; 4]> {
+        let wa = w0 / a.z;
+        let wb = w1 / b.z;
+        let wc = w2 / c.z;
+        let sum = wa + wb + wc;
+        if sum <= 0.0 {
+            return None;
+        }
+        let inv = 1.0 / sum;
+        let (pa, pb, pc) = (wa * inv, wb * inv, wc * inv);
+        let u = a.uv[0] * pa + b.uv[0] * pb + c.uv[0] * pc;
+        let v = a.uv[1] * pa + b.uv[1] * pb + c.uv[1] * pc;
+        let light = a.light * pa + b.light * pb + c.light * pc;
+        let glow = a.glow * pa + b.glow * pb + c.glow * pc;
+        let channel = |index: usize| {
+            (a.color[index] as f32 * pa + b.color[index] as f32 * pb + c.color[index] as f32 * pc)
+                / 255.0
+        };
+        let mut base = [channel(0), channel(1), channel(2)];
+        let mut alpha = channel(3);
+        if let Some((pixels, width, height)) = self.atlas {
+            if pixels.is_empty() || width == 0 || height == 0 {
+                return None;
+            }
+            let tx =
+                ((u.clamp(0.0, 1.0) * width as f32) as i32).clamp(0, width as i32 - 1) as usize;
+            let ty =
+                ((v.clamp(0.0, 1.0) * height as f32) as i32).clamp(0, height as i32 - 1) as usize;
+            let offset = (ty * width as usize + tx) * 4;
+            let texel = pixels.get(offset..offset + 4)?;
+            let texel_alpha = texel[3] as f32 / 255.0;
+            if texel_alpha <= 0.0 {
+                return None;
+            }
+            if opaque {
+                if texel_alpha < 0.5 {
+                    return None;
+                }
+                alpha = 1.0;
+            } else {
+                alpha *= texel_alpha;
+            }
+            base[0] *= texel[0] as f32 / 255.0;
+            base[1] *= texel[1] as f32 / 255.0;
+            base[2] *= texel[2] as f32 / 255.0;
+        } else {
+            return None;
+        }
+        let sky = light.clamp(0.0, 1.0);
+        let glow = glow.clamp(0.0, 1.0);
+        let ambient = 0.16 + 0.84 * sky;
+        let warm = glow * glow * 0.16;
+        let exposure = self.options.exposure.max(0.0);
+        let lit = [
+            ((base[0] * (ambient + glow * 0.6) + warm) * exposure).clamp(0.0, 1.0),
+            ((base[1] * (ambient + glow * 0.6) + 0.72 * warm) * exposure).clamp(0.0, 1.0),
+            ((base[2] * (ambient + glow * 0.6) + 0.42 * warm) * exposure).clamp(0.0, 1.0),
+        ];
+        Some([
+            (lit[0] * 255.0).round() as u8,
+            (lit[1] * 255.0).round() as u8,
+            (lit[2] * 255.0).round() as u8,
+            (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
+        ])
+    }
+
+    fn bounds(
+        &self,
+        a: &Projected,
+        b: &Projected,
+        c: &Projected,
+    ) -> Option<(usize, usize, usize, usize)> {
+        let min_x = a.x.min(b.x).min(c.x).floor().max(0.0) as i64;
+        let max_x = a.x.max(b.x).max(c.x).ceil().min(self.width as f32) as i64;
+        let min_y = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
+        let max_y = a.y.max(b.y).max(c.y).ceil().min(self.height as f32) as i64;
+        if min_x >= max_x || min_y >= max_y {
+            return None;
+        }
+        Some((
+            min_x as usize,
+            max_x as usize,
+            min_y as usize,
+            max_y as usize,
+        ))
+    }
+
+    fn raster_opaque(&mut self, a: &Projected, b: &Projected, c: &Projected) -> bool {
+        let area = edge(a.x, a.y, b.x, b.y, c.x, c.y);
+        if area.abs() < 1e-5 {
+            return false;
+        }
+        let Some((min_x, max_x, min_y, max_y)) = self.bounds(a, b, c) else {
+            return false;
+        };
+        for y in min_y..max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..max_x {
+                let px = x as f32 + 0.5;
+                let w0 = edge(b.x, b.y, c.x, c.y, px, py) / area;
+                let w1 = edge(c.x, c.y, a.x, a.y, px, py) / area;
+                let w2 = edge(a.x, a.y, b.x, b.y, px, py) / area;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let inv_z = w0 / a.z + w1 / b.z + w2 / c.z;
+                if inv_z <= 0.0 {
+                    continue;
+                }
+                let z = 1.0 / inv_z;
+                let index = y * self.width + x;
+                if z < self.depth[index]
+                    && let Some(color) = self.sample(a, b, c, w0, w1, w2, true)
+                {
+                    self.depth[index] = z;
+                    let offset = index * 4;
+                    self.rgba[offset] = color[0];
+                    self.rgba[offset + 1] = color[1];
+                    self.rgba[offset + 2] = color[2];
+                    self.rgba[offset + 3] = 255;
+                }
+            }
+        }
+        true
+    }
+
+    fn raster_translucent(&mut self, a: &Projected, b: &Projected, c: &Projected) -> bool {
+        let area = edge(a.x, a.y, b.x, b.y, c.x, c.y);
+        if area.abs() < 1e-5 {
+            return false;
+        }
+        let Some((min_x, max_x, min_y, max_y)) = self.bounds(a, b, c) else {
+            return false;
+        };
+        for y in min_y..max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..max_x {
+                let px = x as f32 + 0.5;
+                let w0 = edge(b.x, b.y, c.x, c.y, px, py) / area;
+                let w1 = edge(c.x, c.y, a.x, a.y, px, py) / area;
+                let w2 = edge(a.x, a.y, b.x, b.y, px, py) / area;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
+                }
+                let inv_z = w0 / a.z + w1 / b.z + w2 / c.z;
+                if inv_z <= 0.0 {
+                    continue;
+                }
+                let z = 1.0 / inv_z;
+                let index = y * self.width + x;
+                if z < self.depth[index]
+                    && let Some(color) = self.sample(a, b, c, w0, w1, w2, false)
+                {
+                    let sa = color[3] as f32 / 255.0;
+                    if sa <= 0.0 {
+                        continue;
+                    }
+                    self.depth[index] = z;
+                    let offset = index * 4;
+                    let da = self.rgba[offset + 3] as f32 / 255.0;
+                    let out_a = sa + da * (1.0 - sa);
+                    if out_a <= 0.0 {
+                        continue;
+                    }
+                    for channel in 0..3 {
+                        let src = color[channel] as f32;
+                        let dst = self.rgba[offset + channel] as f32;
+                        let out = (src * sa + dst * da * (1.0 - sa)) / out_a;
+                        self.rgba[offset + channel] = out.round().clamp(0.0, 255.0) as u8;
+                    }
+                    self.rgba[offset + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+        true
+    }
+}
+
+pub fn render_gpu_meshes_rgba(
+    meshes: &[GpuChunkMesh],
+    camera: &Camera,
+    width: usize,
+    height: usize,
+    options: &RenderOptions,
+    atlas: Option<&AtlasImage>,
+) -> RgbaRenderResult {
+    let mut result = RgbaRenderResult {
+        width,
+        height,
+        rgba: vec![0u8; width.saturating_mul(height).saturating_mul(4)],
+        opaque_triangles: 0,
+        translucent_triangles: 0,
+    };
+    if width == 0 || height == 0 || result.rgba.len() != width * height * 4 {
+        result.rgba.clear();
+        return result;
+    }
+    let Some(basis) = camera.basis() else {
+        return result;
+    };
+    let fov = camera.fov_y_deg.clamp(1.0, 179.0).to_radians();
+    let focal = 1.0 / (fov * 0.5).tan();
+    let aspect = width as f64 / height as f64;
+    let near = options.near.max(1e-4);
+    let project = |world: [f64; 3], vertex: &crate::mesh::Vertex| -> Option<Projected> {
+        let d = [
+            world[0] - camera.eye[0],
+            world[1] - camera.eye[1],
+            world[2] - camera.eye[2],
+        ];
+        let cx = dot(d, basis.right);
+        let cy = dot(d, basis.up);
+        let cz = dot(d, basis.forward);
+        if cz <= near {
+            return None;
+        }
+        let ndc_x = cx * focal / (aspect * cz);
+        let ndc_y = cy * focal / cz;
+        let sx = ((ndc_x * 0.5 + 0.5) * width as f64) as f32;
+        let sy = ((1.0 - (ndc_y * 0.5 + 0.5)) * height as f64) as f32;
+        Some(Projected {
+            x: sx,
+            y: sy,
+            z: cz as f32,
+            color: vertex.color,
+            uv: vertex.uv,
+            light: vertex.light,
+            glow: vertex.glow,
+        })
+    };
+    let mut opaque = Vec::new();
+    let mut translucent = Vec::new();
+    for chunk in meshes {
+        for (source, target) in [
+            (&chunk.opaque, &mut opaque),
+            (&chunk.translucent, &mut translucent),
+        ] {
+            target.reserve(source.indices.len() / 3);
+            for triangle in source.indices.as_chunks::<3>().0 {
+                let mut projected = [None; 3];
+                let mut ok = true;
+                for (slot, &index) in triangle.iter().enumerate() {
+                    let Some(vertex) = source.vertices.get(index as usize) else {
+                        ok = false;
+                        break;
+                    };
+                    projected[slot] = project(
+                        [
+                            chunk.origin[0] + vertex.position[0] as f64,
+                            chunk.origin[1] + vertex.position[1] as f64,
+                            chunk.origin[2] + vertex.position[2] as f64,
+                        ],
+                        vertex,
+                    );
+                    if projected[slot].is_none() {
+                        ok = false;
+                        break;
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                if let [Some(a), Some(b), Some(c)] = projected {
+                    target.push((a, b, c));
+                }
+            }
+        }
+    }
+    let mut depth = vec![f32::INFINITY; width * height];
+    let atlas_pixels = atlas.and_then(|image| {
+        image
+            .mip_levels
+            .first()
+            .filter(|pixels| !pixels.is_empty())
+            .map(|pixels| (pixels.as_slice(), image.width, image.height))
+    });
+    let mut target = TargetAlpha {
+        width,
+        height,
+        rgba: &mut result.rgba,
+        depth: &mut depth,
+        options,
+        atlas: atlas_pixels,
+    };
+    for (a, b, c) in &opaque {
+        if target.raster_opaque(a, b, c) {
+            result.opaque_triangles += 1;
+        }
+    }
+    translucent.sort_by(|left, right| {
+        let lz = (left.0.z + left.1.z + left.2.z) / 3.0;
+        let rz = (right.0.z + right.1.z + right.2.z) / 3.0;
+        rz.partial_cmp(&lz).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (a, b, c) in &translucent {
+        if target.raster_translucent(a, b, c) {
+            result.translucent_triangles += 1;
+        }
+    }
+    result
+}
+
+pub fn write_png_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let expected = width as usize * height as usize * 4;
+    if rgba.len() != expected {
+        bail!("pixel buffer has {} bytes, expected {expected}", rgba.len());
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
+    let writer = BufWriter::new(file);
+    let mut encoder = png::Encoder::new(writer, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut png_writer = encoder.write_header()?;
+    png_writer.write_image_data(rgba)?;
+    Ok(())
+}
+
 fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)

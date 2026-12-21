@@ -613,3 +613,49 @@ fn java_structure_lists_and_search_go_match_when_jars_are_cached() {
         assert!(results[0]["z"].is_i64());
     }
 }
+
+#[test]
+fn seed_search_parallel_matches_single_thread() {
+    let base = [
+        "search",
+        "--version",
+        "1.19.2",
+        "--start",
+        "1442317192",
+        "--count",
+        "32",
+        "--kind",
+        "village",
+        "--radius",
+        "1024",
+        "--json",
+    ];
+    let mut single_args = base.to_vec();
+    single_args.extend(["--threads", "1"]);
+    let single: Value = serde_json::from_str(&run_ok(&single_args)).unwrap();
+    let mut parallel_args = base.to_vec();
+    parallel_args.extend(["--threads", "8"]);
+    let parallel: Value = serde_json::from_str(&run_ok(&parallel_args)).unwrap();
+    let single_results = single["results"].as_array().unwrap();
+    assert!(!single_results.is_empty());
+    assert_eq!(single["searched"], 32);
+    assert_eq!(parallel["searched"], 32);
+    assert_eq!(parallel["ordered"], true);
+    assert_eq!(parallel["results"], single["results"]);
+    let mut unordered_args = base.to_vec();
+    unordered_args.extend(["--threads", "8", "--unordered"]);
+    let unordered: Value = serde_json::from_str(&run_ok(&unordered_args)).unwrap();
+    assert_eq!(unordered["ordered"], false);
+    let key = |row: &Value| {
+        (
+            row["seed"].as_i64().unwrap(),
+            row["x"].as_i64().unwrap(),
+            row["z"].as_i64().unwrap(),
+        )
+    };
+    let mut expected: Vec<Value> = single_results.clone();
+    expected.sort_by_key(key);
+    let mut actual: Vec<Value> = unordered["results"].as_array().unwrap().clone();
+    actual.sort_by_key(key);
+    assert_eq!(actual, expected);
+}
