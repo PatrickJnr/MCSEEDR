@@ -1,8 +1,8 @@
 use crate::raymarch::{
     RAYMARCH_BRICK, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX, RAYMARCH_FLAG_BOX_TWO,
-    RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE,
-    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld,
-    unpack_ray_boxes,
+    RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL,
+    RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial,
+    RaymarchWorld, unpack_ray_boxes,
 };
 
 const FACE_DIRS: [[i32; 3]; 6] = [
@@ -71,6 +71,7 @@ impl RayQueryMesh {
 pub struct RayQueryMeshes {
     pub solid: RayQueryMesh,
     pub water: RayQueryMesh,
+    pub entity: RayQueryMesh,
 }
 
 pub fn unpack_face(packed: u32) -> (u32, u32, u32) {
@@ -181,14 +182,17 @@ pub fn build_ray_query_meshes(world: &RaymarchWorld) -> RayQueryMeshes {
                     {
                         continue;
                     }
-                    let mesh = if class == 1 {
-                        &mut meshes.solid
-                    } else {
-                        &mut meshes.water
-                    };
                     let mat_id = (data & 0xffff) as usize;
                     let material = world.materials.get(mat_id).copied().unwrap_or_default();
                     if material.flags & RAYMARCH_FLAG_MODEL != 0 {
+                        let world_space = material.flags & RAYMARCH_FLAG_ENTITY != 0;
+                        let mesh = if world_space {
+                            &mut meshes.entity
+                        } else if class == 1 {
+                            &mut meshes.solid
+                        } else {
+                            &mut meshes.water
+                        };
                         let start = material.geom_offset as usize;
                         let end = start.saturating_add(material.geom_count as usize);
                         for quad_index in start..end {
@@ -201,11 +205,15 @@ pub fn build_ray_query_meshes(world: &RaymarchWorld) -> RayQueryMeshes {
                             let model_index = mesh.model_prims.len() as u32;
                             let vertex_base = mesh.vertices.len() as u32;
                             for corner in [quad.c0, quad.c1, quad.c2, quad.c3] {
-                                mesh.vertices.push([
-                                    gx as f32 + corner[0],
-                                    gy as f32 + corner[1],
-                                    gz as f32 + corner[2],
-                                ]);
+                                if world_space {
+                                    mesh.vertices.push([corner[0], corner[1], corner[2]]);
+                                } else {
+                                    mesh.vertices.push([
+                                        gx as f32 + corner[0],
+                                        gy as f32 + corner[1],
+                                        gz as f32 + corner[2],
+                                    ]);
+                                }
                             }
                             mesh.indices.extend_from_slice(&[
                                 vertex_base,
@@ -216,16 +224,25 @@ pub fn build_ray_query_meshes(world: &RaymarchWorld) -> RayQueryMeshes {
                                 vertex_base + 3,
                             ]);
                             mesh.faces.push((7u32 << 29) | model_index);
-                            mesh.model_prims.push([
-                                quad_index as u32,
-                                data,
-                                (gx as u32) | ((gy as u32) << 16),
-                                gz as u32,
-                            ]);
+                            mesh.model_prims.push(if world_space {
+                                [quad_index as u32, data, 0, 0]
+                            } else {
+                                [
+                                    quad_index as u32,
+                                    data,
+                                    (gx as u32) | ((gy as u32) << 16),
+                                    gz as u32,
+                                ]
+                            });
                         }
                         continue;
                     }
                     if material.flags & RAYMARCH_FLAG_BOX != 0 {
+                        let mesh = if class == 1 {
+                            &mut meshes.solid
+                        } else {
+                            &mut meshes.water
+                        };
                         let boxes = unpack_ray_boxes(
                             material.pad0,
                             material.pad1,
@@ -275,6 +292,11 @@ pub fn build_ray_query_meshes(world: &RaymarchWorld) -> RayQueryMeshes {
                         }
                         continue;
                     }
+                    let mesh = if class == 1 {
+                        &mut meshes.solid
+                    } else {
+                        &mut meshes.water
+                    };
                     for (face, dir) in FACE_DIRS.iter().enumerate() {
                         let neighbor = grid_voxel(world, gx + dir[0], gy + dir[1], gz + dir[2]);
                         if class == 2 {

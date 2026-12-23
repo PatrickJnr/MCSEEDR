@@ -27,7 +27,11 @@ pub use version::{
 };
 pub use voxel::{
     AnimationClass, AtlasAnimation, AtlasImage, AtlasMapping, BlockModel, DetailTexture,
-    ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_ROWS, ENTITY_ATLAS_SIZE, ENTITY_KINDS,
-    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid,
-    VoxelSource, animation_class, entity_slot,
+    ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_EXTRA_BASE_Y, ENTITY_ATLAS_ROWS, ENTITY_ATLAS_SIZE,
+    ENTITY_FLAG_BABY, ENTITY_FLAG_CHEST, ENTITY_FLAG_SADDLE, ENTITY_FLAG_SHEARED, ENTITY_FLAG_TAME,
+    ENTITY_KINDS, EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ItemModel, ItemTransform,
+    ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid, VoxelSource, animation_class,
+    block_model_code, block_model_count, block_model_state, entity_slot, install_block_models,
+    install_item_models, item_model, item_model_code, item_model_count, item_model_state,
+    legacy_item_name,
 };

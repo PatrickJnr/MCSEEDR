@@ -535,7 +535,8 @@ impl McseedrApp {
             PanelKind::Structures => ("Structures", "Search and jump to structures"),
             PanelKind::Find => ("Find", "Search for a structure type near origin"),
             PanelKind::Compare => ("Compare", "Compare structures for two seeds"),
-            PanelKind::Pins => ("Waypoints", "Save and revisit places"),
+            PanelKind::Pins => ("Spots", "Save and jump to camera spots"),
+            PanelKind::Nearby => ("Nearby", "Biomes and structures around the camera"),
             PanelKind::Display => ("Display", "Theme, terrain, sky, camera and rendering"),
             PanelKind::Export => ("Export", "Top-down maps and current view"),
             PanelKind::Cache => ("Cached data", "Disk use and safe cleanup"),
@@ -592,6 +593,7 @@ impl McseedrApp {
             PanelKind::Find => self.structures_panel(ui, ctx, true),
             PanelKind::Compare => self.compare_panel(ui, ctx),
             PanelKind::Pins => self.pins_panel(ui, ctx),
+            PanelKind::Nearby => self.nearby_panel(ui, ctx),
             PanelKind::Display => self.display_panel(ui, ctx),
             PanelKind::GoTo => {}
             PanelKind::Export => self.export_panel(ui, ctx),
@@ -1576,13 +1578,15 @@ impl McseedrApp {
         }
         if let Some(row) = pin {
             let y = self.focus_block()[1].floor() as i64;
-            self.pins.push(Pin {
-                name: format!("{} ({}, {})", row.kind.label(), row.x, row.z),
-                dimension: row.dimension,
-                x: row.x,
+            let spot = self.spot_from_location(
+                format!("{} ({}, {})", row.kind.label(), row.x, row.z),
+                row.dimension,
+                row.x,
                 y,
-                z: row.z,
-            });
+                row.z,
+            );
+            self.pins.push(spot);
+            self.write_saved_spots();
         }
         if let Some(row) = jump {
             self.jump_to_structure(

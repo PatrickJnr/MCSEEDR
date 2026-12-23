@@ -4,8 +4,10 @@ mod helpers;
 mod navigation;
 mod panels_display;
 mod panels_world;
+mod photo_export;
 mod player;
 mod saved_seeds;
+mod saved_spots;
 mod stream;
 #[cfg(test)]
 mod tests;
@@ -14,6 +16,7 @@ mod view;
 mod viewport;
 use engine::*;
 use helpers::*;
+use saved_spots::*;
 use theme::*;
 
 use chunker_data::McVersion;
@@ -50,6 +53,7 @@ use mcseedr_renderer::{
     orthographic_view_projection, project_ndc, render_gpu_meshes, view_projection_matrix,
 };
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -68,6 +72,7 @@ enum PanelKind {
     Find,
     Compare,
     Pins,
+    Nearby,
     Display,
     GoTo,
     Export,
@@ -81,7 +86,7 @@ const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 84] = [
+const AUTOPLAY_STAGES: [(&str, f32); 140] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -166,16 +171,73 @@ const AUTOPLAY_STAGES: [(&str, f32); 84] = [
     ("round82-fire-raster", 22.0),
     ("round82-fire-ray", 26.0),
     ("round82-fire-close", 20.0),
+    ("round86-cache-panel", 60.0),
+    ("round86-cache-cleared", 60.0),
+    ("round87-bench", 27.0),
+    ("round91-spots-panel", 5.0),
+    ("round91-spot-jumped", 9.0),
+    ("round91-jump-list", 10.0),
+    ("round91-after-restart", 3.0),
+    ("round92-spot-renamed", 12.0),
+    ("round92-spot-deleted", 12.0),
+    ("round92-wrong-seed", 12.0),
+    ("round92-export", 75.0),
+    ("round95-held-sword", 20.0),
+    ("round95-held-pickaxe", 20.0),
+    ("round95-held-offhand", 20.0),
+    ("round95-fire-variants", 20.0),
+    ("round95-soul-fire", 20.0),
+    ("round95-panda-faces", 20.0),
+    ("round95-llama-carpet", 20.0),
+    ("round97-panda-genes", 20.0),
+    ("round97-panda-brown", 20.0),
+    ("round97-llama-chest", 20.0),
+    ("round97-llama-carpet", 20.0),
+    ("round97-held-block", 20.0),
+    ("round97-held-torch-apple", 20.0),
+    ("round97-held-bow", 20.0),
+    ("round98-held-bucket", 20.0),
+    ("round98-held-carrot", 20.0),
+    ("round98-held-shield", 20.0),
+    ("round98-grip-sword", 20.0),
+    ("round99-held-trident", 20.0),
+    ("round99-held-shield-pose", 20.0),
+    ("round99-bow-drawn", 20.0),
+    ("round99-grip-pickaxe", 20.0),
+    ("round99-grip-torch", 20.0),
+    ("round99-live-mob-item", 20.0),
+    ("round100-bow-pull-01", 20.0),
+    ("round100-crossbow-charged", 20.0),
+    ("round100-grip-row", 20.0),
+    ("round100-fishing-cast", 20.0),
+    ("round101-mobs-day", 20.0),
+    ("round101-mobs-night", 20.0),
+    ("round102-zombified-piglin", 20.0),
+    ("round102-baby-pair", 20.0),
+    ("round102-mooshroom", 20.0),
+    ("round102-shulker", 20.0),
+    ("round102-strider", 20.0),
+    ("round102-mobs-day", 20.0),
+    ("round105-baby-textures", 20.0),
+    ("round105-atlas-blocks", 20.0),
+    ("round105-mobs-day", 20.0),
+    ("round106-baby-textures", 20.0),
+    ("round109-arrow-boat", 20.0),
+    ("round110-arrow", 20.0),
+    ("round110-minecart", 20.0),
+    ("round116-item-falling", 60.0),
+    ("round116-item-anim", 60.0),
 ];
 
-const PANELS: [(PanelKind, &str); 12] = [
+const PANELS: [(PanelKind, &str); 13] = [
     (PanelKind::World, "World"),
     (PanelKind::Player, "Player"),
     (PanelKind::Biomes, "Biomes"),
     (PanelKind::Structures, "Structures"),
     (PanelKind::Find, "Find"),
     (PanelKind::Compare, "Compare"),
-    (PanelKind::Pins, "Waypoints"),
+    (PanelKind::Pins, "Spots"),
+    (PanelKind::Nearby, "Nearby"),
     (PanelKind::Display, "Display"),
     (PanelKind::GoTo, "Go to"),
     (PanelKind::Export, "Export"),
@@ -196,13 +258,39 @@ enum ViewMode {
     Underground,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Pin {
     name: String,
+    seed: String,
+    version: String,
     dimension: Dimension,
-    x: i64,
-    y: i64,
-    z: i64,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f64,
+    pitch: f64,
+    distance: f64,
+    fov: f64,
+    time_of_day: f32,
+    raymarch: bool,
+    ray_query: bool,
+    underground: bool,
+    camera_mode: String,
+}
+
+type NearbyResult = Result<(String, Vec<StructureRow>, usize), String>;
+
+const PHOTO_SIZES: [(u32, u32); 4] = [(1920, 1080), (2560, 1440), (3840, 2160), (7680, 4320)];
+
+struct PhotoExport {
+    spot: Pin,
+    target_w: u32,
+    target_h: u32,
+    internal_w: u32,
+    internal_h: u32,
+    phase: u8,
+    phase_start: Instant,
+    previous_size: [f32; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -383,6 +471,9 @@ struct Autoplay {
     motion_timer: f32,
     motion_frames: u8,
     motion_ok: u8,
+    profile_started: u64,
+    profile_finished: u64,
+    profile_uploaded: usize,
 }
 
 struct SearchDone {
@@ -577,6 +668,20 @@ struct McseedrApp {
     gpu_stats: Arc<Mutex<GpuStats>>,
     pins: Vec<Pin>,
     pin_name: String,
+    pin_rename_index: Option<usize>,
+    pin_rename_text: String,
+    pin_message: String,
+    nearby_biome: String,
+    nearby_rows: Vec<StructureRow>,
+    nearby_note: String,
+    nearby_loading: bool,
+    nearby_rx: Option<mpsc::Receiver<NearbyResult>>,
+    export_spot_index: usize,
+    export_res_index: usize,
+    export_photo_message: String,
+    export_clean: bool,
+    photo: Option<PhotoExport>,
+    photo_rx: Option<mpsc::Receiver<Result<String, String>>>,
     hover: Option<HoverHit>,
     hover_screen: Option<egui::Pos2>,
     struct_kind: StructureKind,
@@ -643,7 +748,7 @@ struct McseedrApp {
     started: bool,
     chunk_cache_stats: ChunkCacheStats,
     chunk_cache_checked: Option<Instant>,
-    cache_report: Option<cache_data::CacheReport>,
+    cache_report: Option<Vec<cache_data::CachePanelRow>>,
     cache_confirm: bool,
     cache_clear_category: Option<&'static str>,
     cache_message: String,
@@ -733,7 +838,8 @@ impl McseedrApp {
             "structures" => Some(PanelKind::Structures),
             "find" => Some(PanelKind::Find),
             "compare" => Some(PanelKind::Compare),
-            "pins" | "waypoints" => Some(PanelKind::Pins),
+            "pins" | "waypoints" | "spots" => Some(PanelKind::Pins),
+            "nearby" | "jump" => Some(PanelKind::Nearby),
             "display" => Some(PanelKind::Display),
             "goto" => Some(PanelKind::GoTo),
             "export" => Some(PanelKind::Export),
@@ -836,6 +942,9 @@ impl McseedrApp {
             motion_timer: 0.0,
             motion_frames: 0,
             motion_ok: 0,
+            profile_started: 0,
+            profile_finished: 0,
+            profile_uploaded: 0,
         });
         let mut app = Self {
             autoplay,
@@ -1015,8 +1124,22 @@ impl McseedrApp {
             y_slider: 80,
             applied_cut: None,
             gpu_stats: shared_stats,
-            pins: Vec::new(),
+            pins: load_saved_spots(),
             pin_name: String::new(),
+            pin_rename_index: None,
+            pin_rename_text: String::new(),
+            pin_message: String::new(),
+            nearby_biome: String::new(),
+            nearby_rows: Vec::new(),
+            nearby_note: String::new(),
+            nearby_loading: false,
+            nearby_rx: None,
+            export_spot_index: 0,
+            export_res_index: 2,
+            export_photo_message: String::new(),
+            export_clean: false,
+            photo: None,
+            photo_rx: None,
             hover: None,
             hover_screen: None,
             struct_kind: StructureKind::Village,
@@ -1111,6 +1234,7 @@ impl eframe::App for McseedrApp {
         }
         self.frame_tick(&ctx);
         self.autoplay_step(&ctx);
+        self.poll_spot_export(&ctx);
         self.cache_trace_tick(&ctx);
         if ui.input(|input| input.key_pressed(egui::Key::F1)) {
             self.shortcuts_open = !self.shortcuts_open;
@@ -1120,6 +1244,9 @@ impl eframe::App for McseedrApp {
         }
         if ui.input(|input| input.key_pressed(egui::Key::F3)) {
             self.show_fps = !self.show_fps;
+        }
+        if ui.input(|input| input.key_pressed(egui::Key::F4)) && self.world_active {
+            self.save_current_spot();
         }
         if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             self.about_open = false;
@@ -1135,6 +1262,13 @@ impl eframe::App for McseedrApp {
             let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
             self.chunk_cache_stats = cache.stats();
             self.chunk_cache_checked = Some(Instant::now());
+        }
+        if self.export_clean {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(c_bg()))
+                .show(ui, |ui| self.viewport_panel(ui, &ctx));
+            ctx.request_repaint();
+            return;
         }
         let screen_width = ctx.content_rect().width();
         let compact_layout = screen_width < 900.0;
@@ -1221,7 +1355,8 @@ impl eframe::App for McseedrApp {
         {
             ctx.request_repaint();
         }
-        if self.map.loading
+        if self.photo.is_some()
+            || self.map.loading
             || self.downloading
             || self.export_running
             || self.jars_downloading
@@ -1235,6 +1370,53 @@ impl eframe::App for McseedrApp {
 }
 
 fn main() -> eframe::Result {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|arg| arg == "--shot") {
+        let scene = args.get(pos + 1).cloned().unwrap_or_default();
+        let output = args.get(pos + 2).cloned().unwrap_or_default();
+        let (ray, scene_name) = match scene.strip_suffix("-ray") {
+            Some(base) => (true, base.to_string()),
+            None => (false, scene.clone()),
+        };
+        let stage = match scene_name.as_str() {
+            "mobs-day" => Some(130),
+            "baby-textures" => Some(133),
+            "atlas-blocks" => Some(132),
+            "arrow-boat" => Some(134),
+            "arrow" => Some(135),
+            "minecart" => Some(136),
+            "boat" => Some(137),
+            "item-falling" => Some(138),
+            "item-anim" => Some(139),
+            other => other.parse::<usize>().ok(),
+        };
+        let Some(stage) = stage else {
+            eprintln!("SHOT FAILED unknown scene {scene}");
+            std::process::exit(2);
+        };
+        if output.is_empty() {
+            eprintln!("SHOT FAILED missing output path");
+            std::process::exit(2);
+        }
+        let cap: u64 = std::env::var("MCSEEDR_SHOT_TIMEOUT")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(24);
+        let cap_output = output.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(cap));
+            eprintln!("SHOT FAILED timeout after {cap}s for {cap_output}");
+            std::process::exit(4);
+        });
+        unsafe {
+            std::env::set_var("MCSEEDR_AUTOPLAY", "1");
+            std::env::set_var("MCSEEDR_AUTOPLAY_STAGE", stage.to_string());
+            std::env::set_var("MCSEEDR_WINDOW_SIZE", "1280x720");
+            std::env::set_var("MCSEEDR_RAYMARCH", if ray { "1" } else { "0" });
+            std::env::set_var("MCSEEDR_SHADOWS", "1");
+            std::env::set_var("MCSEEDR_SHOT_OUTPUT", &output);
+        }
+    }
     let shared_stats = Arc::new(Mutex::new(GpuStats::default()));
     let creation_stats = shared_stats.clone();
     let window_size = std::env::var("MCSEEDR_WINDOW_SIZE")

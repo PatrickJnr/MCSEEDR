@@ -1,7 +1,7 @@
 use crate::camera::Camera;
 use crate::mesh::Vertex;
 use crate::raymarch::RaymarchWorld;
-use crate::voxel::{GpuChunkMesh, GpuMesh, sort_translucent_indices};
+use crate::voxel::{GpuChunkMesh, sort_translucent_indices};
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{AtlasAnimation, AtlasImage};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -22,8 +22,8 @@ const SHADOW_SLOT_BYTES: u64 = 256;
 const MAX_SCENE_PIXELS: u64 = 2560 * 1440;
 const RAYMARCH_SCALE: f32 = 0.75;
 const WATER_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const MAX_UPLOADS_PER_FRAME: usize = 256;
-const UPLOAD_FRAME_BUDGET: Duration = Duration::from_millis(8);
+const MAX_UPLOADS_PER_FRAME: usize = 64;
+const UPLOAD_FRAME_BUDGET: Duration = Duration::from_millis(4);
 const RESORT_MOVE_DISTANCE: f64 = 0.25;
 const RESORT_ROTATE_COS: f64 = 0.9986;
 const RESORT_INTERVAL: Duration = Duration::from_millis(120);
@@ -172,11 +172,26 @@ fn rotate_x_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
     return pivot + vec3<f32>(d.x, d.y * c - d.z * s, d.y * s + d.z * c);
 }
 
+fn rotate_y_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
+    let d = p - pivot;
+    let s = sin(a);
+    let c = cos(a);
+    return vec3<f32>(d.x * c + d.z * s, d.y, -d.x * s + d.z * c) + pivot;
+}
+
 fn rotate_z_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
     let d = p - pivot;
     let s = sin(a);
     let c = cos(a);
     return pivot + vec3<f32>(d.x * c - d.y * s, d.x * s + d.y * c, d.z);
+}
+
+fn rotate_axis_pivot(p: vec3<f32>, pivot: vec3<f32>, axis: vec3<f32>, a: f32) -> vec3<f32> {
+    let d = p - pivot;
+    let s = sin(a);
+    let c = cos(a);
+    let k = normalize(axis);
+    return pivot + d * c + cross(k, d) * s + k * dot(k, d) * (1.0 - c);
 }
 
 @vertex
@@ -211,6 +226,12 @@ fn vs_voxel(
             let idx = anim - 27.0;
             let a = -(0.2 * sin(age * 0.3 + idx) + 0.4);
             world = rotate_x_pivot(world, pivot, a);
+        } else if (anim > 35.5 && anim < 44.5) {
+            let idx = anim - 36.0;
+            let phase = idx * 0.785398163;
+            let axis = vec3<f32>(-sin(phase), 0.0, cos(phase));
+            let a = abs(sin(age * 0.2)) * 0.785398163;
+            world = rotate_axis_pivot(world, pivot, axis, a);
         } else if (anim > 25.5 && anim < 26.35) {
             let f = age * 7.448451 * 0.017453292;
             let a = select(-1.0, 1.0, anim >= 26.2) * cos(f) * 16.0 * 0.017453292;
@@ -291,9 +312,14 @@ fn vs_voxel(
             world.z += swing * 0.10 * top;
             world.y += max(swing, 0.0) * 0.04 * top;
         } else if (anim > 21.5 && anim < 22.5) {
-            world.y += sin(t * 2.4) * 0.06 * top;
-            world.x += cos(t * 2.4) * 0.03 * top;
-            world.z += sin(t * 2.4) * 0.03 * top;
+            let peek = 0.5 + 0.5 * sin(t * 2.0);
+            let f = (0.5 + peek) * 3.14159265;
+            let lid = (sin(f) - 1.0) * 0.5;
+            world.y += lid;
+            if (peek > 0.3) {
+                let a = sin(f) * sin(f) * sin(f) * sin(f) * 3.14159265 * 0.125;
+                world = rotate_y_pivot(world, pivot + vec3<f32>(0.0, lid, 0.0), a);
+            }
         } else if (anim > 22.5 && anim < 23.5) {
             let phase = select(0.0, 3.14159265, world.x > 0.0);
             let swing = sin(t * 4.8 + phase);
@@ -332,7 +358,7 @@ fn bayer4(pos: vec2<f32>) -> f32 {
     return (thresholds[y * 4 + x] + 0.5) / 16.0;
 }
 
-fn shadow_cascade(cascade: i32, rel: vec3<f32>) -> f32 {
+fn shadow_cascade(cascade: i32, rel: vec3<f32>, radius: f32) -> f32 {
     let p = globals.shadow_mats[cascade] * vec4<f32>(rel, 1.0);
     if (p.x < -1.0 || p.x > 1.0 || p.y < -1.0 || p.y > 1.0 || p.z <= 0.0 || p.z >= 1.0) {
         return 1.0;
@@ -345,7 +371,7 @@ fn shadow_cascade(cascade: i32, rel: vec3<f32>) -> f32 {
     var sum = 0.0;
     for (var dy = -2; dy <= 2; dy = dy + 1) {
         for (var dx = -2; dx <= 2; dx = dx + 1) {
-            let coord = base + vec2<f32>(f32(dx), f32(dy)) * (0.5 / 1024.0) * 0.8;
+            let coord = base + vec2<f32>(f32(dx), f32(dy)) * (0.5 / 1024.0) * radius;
             sum = sum + textureSampleCompareLevel(shadow_texture, shadow_sampler, coord, ref_depth);
         }
     }
@@ -360,21 +386,22 @@ fn shadow_visibility(rel: vec3<f32>, view_dist: f32) -> f32 {
     let split2 = globals.shadow_params.z;
     let band1 = max(0.75, split1 * 0.04);
     let band2 = max(0.75, split2 * 0.04);
+    let radius = mix(0.8, 1.55, clamp(view_dist / 180.0, 0.0, 1.0));
     if (view_dist <= split1 - band1) {
-        return shadow_cascade(0, rel);
+        return shadow_cascade(0, rel, radius);
     }
     if (view_dist >= split1 + band1 && view_dist <= split2 - band2) {
-        return shadow_cascade(1, rel);
+        return shadow_cascade(1, rel, radius);
     }
     if (view_dist >= split2 + band2) {
-        return shadow_cascade(2, rel);
+        return shadow_cascade(2, rel, radius);
     }
     if (view_dist < split2) {
         let t = smoothstep(split1 - band1, split1 + band1, view_dist);
-        return mix(shadow_cascade(0, rel), shadow_cascade(1, rel), t);
+        return mix(shadow_cascade(0, rel, radius), shadow_cascade(1, rel, radius), t);
     }
     let t = smoothstep(split2 - band2, split2 + band2, view_dist);
-    return mix(shadow_cascade(1, rel), shadow_cascade(2, rel), t);
+    return mix(shadow_cascade(1, rel, radius), shadow_cascade(2, rel, radius), t);
 }
 
 fn face_normal(ddx: vec3<f32>, ddy: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
@@ -409,8 +436,9 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
     if (globals.params.w > 0.5) {
         let t = globals.params.z;
         if (in.anim > 2.5 && in.anim < 3.5) {
-            let glow = 0.93 + 0.09 * sin(t * 3.1 + in.rel.x * 0.8 + in.rel.z * 0.6);
-            base = base * glow + vec3<f32>(0.05, 0.018, 0.0);
+            let flow = 0.5 + 0.5 * sin(t * 2.4 + in.rel.x * 0.9 + in.rel.z * 0.7 + in.rel.y * 0.6);
+            let ripple = 0.92 + 0.10 * sin(t * 3.1 + in.rel.x * 0.8 + in.rel.z * 0.6);
+            base = base * ripple * (0.78 + 0.34 * flow) + vec3<f32>(0.07 + 0.09 * flow, 0.022 + 0.03 * flow, 0.0);
         } else if (in.anim > 0.5 && in.anim < 1.5) {
             let breeze = 0.96 + 0.04 * sin(t * 1.9 + in.rel.x * 0.35 + in.rel.z * 0.4);
             base = base * breeze;
@@ -419,7 +447,9 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
     let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
     let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
     let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(in.light)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
-    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * in.glow, vec3<f32>(0.0), vec3<f32>(1.0));
+    let raw_glow = clamp(in.glow, 0.0, 1.0);
+    let glow_curve = raw_glow / (4.0 - 3.0 * raw_glow);
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow_curve, vec3<f32>(0.0), vec3<f32>(1.0));
     if (globals.env.z > 0.5 && globals.env.z < 1.5) {
         base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
     } else if (globals.effects.x > 0.5) {
@@ -437,7 +467,7 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
             let view_dist = length(globals.camera_rel.xyz - in.rel);
             vis = shadow_visibility(in.rel, view_dist);
             let sky_light_level = clamp(globals.light_data.x, 0.0, 1.0);
-            let shade_floor = mix(0.56, 0.68, sky_light_level);
+            let shade_floor = mix(0.60, 0.72, sky_light_level);
             directional = directional * mix(shade_floor, 1.0, vis);
         }
         let warm = vec3<f32>(1.03, 1.0, 0.95);
@@ -538,12 +568,12 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     if (in.fade < 0.999 && bayer4(in.clip.xy) >= in.fade) {
         discard;
     }
-    if (in.anim > 39.5) {
+    if (in.anim > 49.5) {
         let t = globals.params.z;
         let clock = globals.env3.z;
         let local = fract(in.uv);
         var layer_color = vec4<f32>(0.0);
-        if (in.anim < 40.5) {
+        if (in.anim < 50.5) {
             let clip = globals.view_proj * vec4<f32>(in.rel, 1.0);
             let projected = portal_projection(clip);
             let sky_uv = projected.xy / vec2<f32>(max(projected.w, 1e-6));
@@ -557,15 +587,15 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
                 color = color + tex.rgb * PORTAL_COLORS[i];
             }
             layer_color = vec4<f32>(color, 1.0);
-        } else if (in.anim < 41.5) {
+        } else if (in.anim < 51.5) {
             let uv = fract(local * vec2<f32>(2.0, 4.0) + vec2<f32>(0.0, clock * 0.15));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.x, uv), 0.0);
             layer_color = vec4<f32>(tex.rgb * vec3<f32>(0.55, 0.3, 0.95) * 1.2, 0.72);
-        } else if (in.anim < 42.5) {
+        } else if (in.anim < 52.5) {
             let uv = fract(local * vec2<f32>(1.0, 8.0) + vec2<f32>(0.0, clock * 0.3));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.y, uv), 0.0);
             layer_color = vec4<f32>(tex.rgb * vec3<f32>(0.85, 0.93, 1.0) * 1.4, 0.55);
-        } else if (in.anim < 43.5) {
+        } else if (in.anim < 53.5) {
             let smoke_uv = fract(local * 1.5 + vec2<f32>(sin(t * 0.8 + local.y * 6.0) * 0.03, -clock * 0.12));
             let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(globals.layer_data.w, smoke_uv), 0.0);
             let fade = sin(local.y * 3.14159) * 0.8;
@@ -598,8 +628,9 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     if (globals.params.w > 0.5) {
         let t = globals.params.z;
         if (in.anim > 2.5 && in.anim < 3.5) {
-            let glow = 0.93 + 0.09 * sin(t * 3.1 + in.rel.x * 0.8 + in.rel.z * 0.6);
-            base = base * glow + vec3<f32>(0.05, 0.018, 0.0);
+            let flow = 0.5 + 0.5 * sin(t * 2.4 + in.rel.x * 0.9 + in.rel.z * 0.7 + in.rel.y * 0.6);
+            let ripple = 0.92 + 0.10 * sin(t * 3.1 + in.rel.x * 0.8 + in.rel.z * 0.6);
+            base = base * ripple * (0.78 + 0.34 * flow) + vec3<f32>(0.07 + 0.09 * flow, 0.022 + 0.03 * flow, 0.0);
         } else if (in.anim > 0.5 && in.anim < 1.5) {
             let breeze = 0.96 + 0.04 * sin(t * 1.9 + in.rel.x * 0.35 + in.rel.z * 0.4);
             base = base * breeze;
@@ -608,7 +639,9 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
     let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
     let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(in.light)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
-    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * in.glow, vec3<f32>(0.0), vec3<f32>(1.0));
+    let raw_glow = clamp(in.glow, 0.0, 1.0);
+    let glow_curve = raw_glow / (4.0 - 3.0 * raw_glow);
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow_curve, vec3<f32>(0.0), vec3<f32>(1.0));
     if (globals.env.z > 0.5 && globals.env.z < 1.5) {
         base = base * clamp(max(sky_base + block_light, vec3<f32>(0.34, 0.15, 0.11)), vec3<f32>(0.0), vec3<f32>(1.0));
     } else if (globals.effects.x > 0.5) {
@@ -626,7 +659,7 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
             let view_dist = length(globals.camera_rel.xyz - in.rel);
             vis = shadow_visibility(in.rel, view_dist);
             let sky_light_level = clamp(globals.light_data.x, 0.0, 1.0);
-            let shade_floor = mix(0.56, 0.68, sky_light_level);
+            let shade_floor = mix(0.60, 0.72, sky_light_level);
             directional = directional * mix(shade_floor, 1.0, vis);
         }
         let warm = vec3<f32>(1.03, 1.0, 0.95);
@@ -2155,6 +2188,15 @@ fn ray_entity_uv(slot: f32, uv: vec2<f32>) -> vec2<f32> {
     return vec2<f32>((col * 64.0 + pixel.x) / size, (base_y + row * 64.0 + pixel.y) / size);
 }
 
+fn ray_equipment_uv(slot: f32, uv: vec2<f32>) -> vec2<f32> {
+    let size = max(globals.atlas_layout.x, 1.0);
+    let base_y = size - 12.0 * 64.0;
+    let col = slot - floor(slot / 32.0) * 32.0;
+    let row = floor(slot / 32.0);
+    let pixel = clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)) * 64.0;
+    return vec2<f32>((col * 64.0 + pixel.x) / size, (base_y + row * 64.0 + pixel.y) / size);
+}
+
 fn ray_quad_uv(q: RayQuad, local: vec3<f32>) -> vec2<f32> {
     let e1 = q.c1.xyz - q.c0.xyz;
     let e2 = q.c3.xyz - q.c0.xyz;
@@ -2186,12 +2228,12 @@ fn ray_quad_sample(q: RayQuad, local: vec3<f32>) -> vec4<f32> {
     }
     let tint = ray_quad_rgb(q.tint);
     if ((q.qflags & 4u) != 0u) {
-        let tex = textureSampleLevel(
-            atlas_texture,
-            atlas_sampler,
+        let uv = select(
             ray_entity_uv(f32(q.tile), base_uv),
-            0.0,
+            ray_equipment_uv(f32(q.tile), base_uv),
+            (q.qflags & 8u) != 0u,
         );
+        let tex = textureSampleLevel(atlas_texture, atlas_sampler, uv, 0.0);
         return vec4<f32>(tex.rgb * tint, tex.a);
     }
     if (q.tile == 0u) {
@@ -2240,6 +2282,7 @@ fn ray_quad_cast(
     quad_index: u32,
     min_t: f32,
     max_t: f32,
+    world_space: bool,
 ) -> QuadHit {
     var out: QuadHit;
     out.hit = false;
@@ -2254,7 +2297,7 @@ fn ray_quad_cast(
         n = -n;
     }
     let denom = dot(dir, n);
-    let cell_min = vec3<f32>(cell_id);
+    let cell_min = select(vec3<f32>(cell_id), vec3<f32>(0.0), world_space);
     let c0 = cell_min + q.c0.xyz;
     let t = dot(c0 - origin, n) / denom;
     if (t < min_t || t > max_t) {
@@ -2288,6 +2331,7 @@ fn ray_model_cast(
     dir: vec3<f32>,
     min_t: f32,
     max_t: f32,
+    world_space: bool,
 ) -> Hit {
     var out: Hit;
     out.hit = false;
@@ -2302,7 +2346,7 @@ fn ray_model_cast(
     var found = false;
     for (var qi = 0u; qi < mat.geom_count; qi = qi + 1u) {
         let quad_index = mat.geom_offset + qi;
-        let qh = ray_quad_cast(cell_id, origin, dir, quad_index, min_t, best_t);
+        let qh = ray_quad_cast(cell_id, origin, dir, quad_index, min_t, best_t, world_space);
         if (qh.hit) {
             found = true;
             best_t = qh.t;
@@ -2460,6 +2504,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, want_water: bool, 
                                     dir,
                                     t_voxel - 0.001,
                                     min(next_t, max_t),
+                                    (flags & 262144u) != 0u,
                                 );
                                 if (mh.hit) {
                                     return mh;
@@ -2522,6 +2567,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, want_water: bool, 
                                     dir,
                                     t_voxel,
                                     limit,
+                                    (bmat.flags & 262144u) != 0u,
                                 );
                                 if (mh.hit) {
                                     return mh;
@@ -2545,6 +2591,7 @@ fn trace_world(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, want_water: bool, 
                                     dir,
                                     t_voxel,
                                     limit,
+                                    (amat.flags & 262144u) != 0u,
                                 );
                                 if (mh.hit) {
                                     return mh;
@@ -2622,6 +2669,8 @@ const RAYMARCH_QUERY_DECLS: &str = r#"
 @group(1) @binding(10) var<storage, read> ray_solid_prims: array<u32>;
 @group(1) @binding(11) var<storage, read> ray_water_prims: array<u32>;
 @group(1) @binding(15) var<storage, read> ray_solid_models: array<vec4<u32>>;
+@group(1) @binding(16) var ray_entity_accel: acceleration_structure;
+@group(1) @binding(17) var<storage, read> ray_entity_prims: array<u32>;
 "#;
 
 const RAYMARCH_QUERY_TRACE: &str = r#"
@@ -2729,14 +2778,26 @@ struct RayQueryHit {
     kind: u32,
     t: f32,
     primitive: u32,
+    entity: bool,
 };
 
 fn ray_query_solid_closest(origin: vec3<f32>, dir: vec3<f32>, tmin: f32, max_t: f32) -> RayQueryHit {
+    var best = RayQueryHit(0u, max_t, 0u, false);
     var rq: ray_query;
     rayQueryInitialize(&rq, ray_solid_accel, RayDesc(0u, 0xffu, tmin, max_t, origin, dir));
     while (rayQueryProceed(&rq)) {}
-    let intersection = rayQueryGetCommittedIntersection(&rq);
-    return RayQueryHit(intersection.kind, intersection.t, intersection.primitive_index);
+    let solid_hit = rayQueryGetCommittedIntersection(&rq);
+    if (solid_hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+        best = RayQueryHit(solid_hit.kind, solid_hit.t, solid_hit.primitive_index, false);
+    }
+    var rqe: ray_query;
+    rayQueryInitialize(&rqe, ray_entity_accel, RayDesc(0u, 0xffu, tmin, max_t, origin, dir));
+    while (rayQueryProceed(&rqe)) {}
+    let entity_hit = rayQueryGetCommittedIntersection(&rqe);
+    if (entity_hit.kind == RAY_QUERY_INTERSECTION_TRIANGLE && (best.kind != RAY_QUERY_INTERSECTION_TRIANGLE || entity_hit.t < best.t)) {
+        best = RayQueryHit(entity_hit.kind, entity_hit.t, entity_hit.primitive_index, true);
+    }
+    return best;
 }
 
 fn ray_query_solid(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, skip_solid_start: bool) -> Hit {
@@ -2755,7 +2816,7 @@ fn ray_query_solid(origin: vec3<f32>, dir: vec3<f32>, max_t: f32, skip_solid_sta
         if (intersection.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
             return result;
         }
-        let packed = ray_solid_prims[intersection.primitive >> 1u];
+        let packed = select(ray_solid_prims[intersection.primitive >> 1u], ray_entity_prims[intersection.primitive >> 1u], intersection.entity);
         let opcode = packed >> 29u;
         let hit_t = intersection.t;
         if (opcode == 7u) {
@@ -3471,6 +3532,7 @@ pub struct FrameStats {
     pub gpu_chunks: usize,
     pub queued_uploads: usize,
     pub uploaded_this_frame: usize,
+    pub uploaded_bytes_this_frame: u64,
     pub triangles_drawn: u64,
     pub translucent_triangles_drawn: u64,
     pub translucency: TranslucencyState,
@@ -3505,6 +3567,23 @@ struct GpuChunk {
 struct LeavingChunk {
     gpu: GpuChunk,
     removed_at: Instant,
+}
+
+struct PartialUpload {
+    chunk: RenderChunk,
+    mesh_ptr: usize,
+    opaque_vb: Option<wgpu::Buffer>,
+    opaque_ib: Option<wgpu::Buffer>,
+    translucent_vb: Option<wgpu::Buffer>,
+    translucent_ib: Option<wgpu::Buffer>,
+    translucent_order: Vec<u32>,
+    opaque_indices: u32,
+    translucent_indices: u32,
+    triangles: u64,
+    opaque_v: usize,
+    opaque_i: usize,
+    translucent_v: usize,
+    translucent_i: usize,
 }
 
 struct ViewportTargets {
@@ -3563,6 +3642,7 @@ pub struct VoxelRenderer {
     atlas_width: u32,
     atlas_height: u32,
     atlas_cell_size: u32,
+    atlas_tile_cols: u32,
     atlas_pad: u32,
     animations: Vec<AtlasAnimation>,
     animation_keys: Vec<u64>,
@@ -3600,6 +3680,9 @@ pub struct VoxelRenderer {
     ray_query_feature_enabled: bool,
     raymarch_query_state: Option<RayQueryState>,
     raymarch_query_world: u64,
+    raymarch_query_pose: u64,
+    raymarch_pose_generation: u64,
+    raymarch_quads_bytes: u64,
     raymarch_query_last_used: Option<bool>,
     raymarch_accum_parity: bool,
     raymarch_history_valid: bool,
@@ -3625,11 +3708,13 @@ pub struct VoxelRenderer {
     gpu_chunks: HashMap<u64, GpuChunk>,
     leaving_chunks: HashMap<u64, LeavingChunk>,
     upload_queue: VecDeque<RenderChunk>,
+    partial_upload: Option<PartialUpload>,
     empty_chunks: HashMap<u64, usize>,
     sort_camera: Option<Camera>,
     last_resort: Instant,
     resort_count: u64,
     last_upload_ms: f32,
+    last_upload_bytes: u64,
     uploaded_total: usize,
 }
 
@@ -3691,28 +3776,6 @@ fn changed_translucent_orders(
         updates.push((chunk.id, order));
     }
     updates
-}
-
-fn upload_mesh(
-    device: &wgpu::Device,
-    label: &str,
-    mesh: &GpuMesh,
-    indices: &[u32],
-) -> Option<(wgpu::Buffer, wgpu::Buffer, u32)> {
-    if mesh.is_empty() || indices.is_empty() {
-        return None;
-    }
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(&mesh.vertices),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some(label),
-        contents: bytemuck::cast_slice(indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-    Some((vertex_buffer, index_buffer, indices.len() as u32))
 }
 
 fn make_atlas_bind_group(
@@ -3913,13 +3976,16 @@ struct RayQueryClass {
     geometry_size: wgpu::BlasTriangleGeometrySizeDescriptor,
     blas: wgpu::Blas,
     tlas: wgpu::Tlas,
+    mesh: crate::rayquery::RayQueryMesh,
 }
 
 struct RayQueryState {
     solid: RayQueryClass,
     water: RayQueryClass,
+    entity: RayQueryClass,
     model_buffer: wgpu::Buffer,
     built: bool,
+    entity_built: bool,
 }
 
 fn create_ray_query_class(
@@ -3939,7 +4005,7 @@ fn create_ray_query_class(
     let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
         contents: bytemuck::cast_slice(&mesh.vertices),
-        usage: wgpu::BufferUsages::BLAS_INPUT,
+        usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
     });
     let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some(label),
@@ -3982,17 +4048,69 @@ fn create_ray_query_class(
         geometry_size,
         blas,
         tlas,
+        mesh,
     }
 }
 
+fn update_ray_query_entities(
+    state: &mut RayQueryState,
+    queue: &wgpu::Queue,
+    world: &RaymarchWorld,
+) -> bool {
+    let class = &mut state.entity;
+    let prim_count = class.mesh.model_prims.len();
+    if class.mesh.vertices.len() < prim_count * 4 {
+        return false;
+    }
+    let mut changed = false;
+    for model_index in 0..prim_count {
+        let prim = class.mesh.model_prims[model_index];
+        let mat_id = (prim[1] & 0xffff) as usize;
+        let Some(material) = world.materials.get(mat_id) else {
+            continue;
+        };
+        if material.flags & crate::raymarch::RAYMARCH_FLAG_ENTITY == 0 {
+            continue;
+        }
+        let Some(quad) = world.quads.get(prim[0] as usize) else {
+            return false;
+        };
+        let base = model_index * 4;
+        class.mesh.vertices[base] = [quad.c0[0], quad.c0[1], quad.c0[2]];
+        class.mesh.vertices[base + 1] = [quad.c1[0], quad.c1[1], quad.c1[2]];
+        class.mesh.vertices[base + 2] = [quad.c2[0], quad.c2[1], quad.c2[2]];
+        class.mesh.vertices[base + 3] = [quad.c3[0], quad.c3[1], quad.c3[2]];
+        changed = true;
+    }
+    if changed {
+        queue.write_buffer(
+            &class.vertex_buffer,
+            0,
+            bytemuck::cast_slice(&class.mesh.vertices),
+        );
+    }
+    true
+}
+
 fn build_ray_query_state(device: &wgpu::Device, world: &RaymarchWorld) -> RayQueryState {
-    let crate::rayquery::RayQueryMeshes { mut solid, water } =
-        crate::rayquery::build_ray_query_meshes(world);
-    let model_words = if solid.model_prims.is_empty() {
-        vec![[0u32; 4]]
-    } else {
-        std::mem::take(&mut solid.model_prims)
-    };
+    let crate::rayquery::RayQueryMeshes {
+        solid,
+        water,
+        mut entity,
+    } = crate::rayquery::build_ray_query_meshes(world);
+    let solid_model_count = solid.model_prims.len() as u32;
+    if solid_model_count > 0 {
+        for face in &mut entity.faces {
+            if (*face >> 29) == 7 {
+                *face = (7u32 << 29) | ((*face & 0x1fff_ffff) + solid_model_count);
+            }
+        }
+    }
+    let mut model_words = solid.model_prims.clone();
+    model_words.extend_from_slice(&entity.model_prims);
+    if model_words.is_empty() {
+        model_words.push([0u32; 4]);
+    }
     let model_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("voxel-ray-query-models"),
         contents: bytemuck::cast_slice(&model_words),
@@ -4001,8 +4119,10 @@ fn build_ray_query_state(device: &wgpu::Device, world: &RaymarchWorld) -> RayQue
     RayQueryState {
         solid: create_ray_query_class(device, "voxel-ray-query-solid", solid),
         water: create_ray_query_class(device, "voxel-ray-query-water", water),
+        entity: create_ray_query_class(device, "voxel-ray-query-entity", entity),
         model_buffer,
         built: false,
+        entity_built: false,
     }
 }
 
@@ -4012,9 +4132,22 @@ impl VoxelRenderer {
         queue: &wgpu::Queue,
         target_format: wgpu::TextureFormat,
     ) -> Self {
+        let scene_source = if std::env::var_os("MCSEEDR_OLD_SHADOW").is_some() {
+            SCENE_SHADER
+                .replace(
+                    "let radius = mix(0.8, 1.55, clamp(view_dist / 180.0, 0.0, 1.0));",
+                    "let radius = 0.8;",
+                )
+                .replace(
+                    "let shade_floor = mix(0.60, 0.72, sky_light_level);",
+                    "let shade_floor = mix(0.56, 0.68, sky_light_level);",
+                )
+        } else {
+            SCENE_SHADER.to_string()
+        };
         let scene_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-scene-shader"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(scene_source.into()),
         });
         let bloom_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-bloom-shader"),
@@ -4919,6 +5052,8 @@ impl VoxelRenderer {
                 sampled(13),
                 storage(14, std::mem::size_of::<crate::raymarch::RayQuad>() as u64),
                 storage(15, 16),
+                accel(16),
+                storage(17, 4),
             ];
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("voxel-raymarch-query-layout"),
@@ -5176,6 +5311,7 @@ impl VoxelRenderer {
             atlas_width: 1,
             atlas_height: 1,
             atlas_cell_size: 24,
+            atlas_tile_cols: 85,
             atlas_pad: 4,
             animations: Vec::new(),
             animation_keys: Vec::new(),
@@ -5223,6 +5359,9 @@ impl VoxelRenderer {
                 .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY),
             raymarch_query_state: None,
             raymarch_query_world: 0,
+            raymarch_query_pose: 0,
+            raymarch_pose_generation: 0,
+            raymarch_quads_bytes: 0,
             raymarch_query_last_used: None,
             raymarch_accum_parity: false,
             raymarch_history_valid: false,
@@ -5248,11 +5387,13 @@ impl VoxelRenderer {
             gpu_chunks: HashMap::new(),
             leaving_chunks: HashMap::new(),
             upload_queue: VecDeque::new(),
+            partial_upload: None,
             empty_chunks: HashMap::new(),
             sort_camera: None,
             last_resort: Instant::now(),
             resort_count: 0,
             last_upload_ms: 0.0,
+            last_upload_bytes: 0,
             uploaded_total: 0,
         }
     }
@@ -5575,6 +5716,7 @@ impl VoxelRenderer {
     fn sync_chunks(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         chunks: &[RenderChunk],
         camera: &Camera,
         animation: bool,
@@ -5635,91 +5777,202 @@ impl VoxelRenderer {
             self.upload_queue.push_back(chunk.clone());
         }
         let mut uploaded = 0;
+        let mut uploaded_bytes = 0u64;
         let upload_started = Instant::now();
-        while uploaded < MAX_UPLOADS_PER_FRAME {
-            if uploaded >= 4 && upload_started.elapsed() >= UPLOAD_FRAME_BUDGET {
+        let make_copy_buffer =
+            |device: &wgpu::Device, label: &str, bytes: u64, usage: wgpu::BufferUsages| {
+                (bytes > 0).then(|| {
+                    device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some(label),
+                        size: bytes,
+                        usage: usage | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    })
+                })
+            };
+        loop {
+            if uploaded >= MAX_UPLOADS_PER_FRAME {
                 break;
             }
-            let Some(chunk) = self.upload_queue.pop_front() else {
-                break;
-            };
-            let mesh_ptr = Arc::as_ptr(&chunk.mesh) as usize;
             if self
-                .gpu_chunks
-                .get(&chunk.id)
-                .is_some_and(|gpu| gpu.mesh_ptr == mesh_ptr)
+                .partial_upload
+                .as_ref()
+                .is_some_and(|partial| !wanted.contains(&partial.chunk.id))
             {
-                continue;
+                self.partial_upload = None;
             }
-            if chunk.mesh.is_empty() {
-                if let Some(old) = self.gpu_chunks.remove(&chunk.id)
-                    && animation
-                    && (old.opaque_indices > 0 || old.translucent_indices > 0)
-                {
-                    self.leaving_chunks.insert(
-                        chunk.id,
-                        LeavingChunk {
-                            gpu: old,
-                            removed_at: Instant::now(),
-                        },
-                    );
+            if self.partial_upload.is_none() {
+                if upload_started.elapsed() >= UPLOAD_FRAME_BUDGET {
+                    break;
                 }
-                self.empty_chunks.insert(chunk.id, mesh_ptr);
-                continue;
-            }
-            let opaque = upload_mesh(
-                device,
-                "chunk-opaque",
-                &chunk.mesh.opaque,
-                &chunk.mesh.opaque.indices,
-            );
-            let translucent_indices =
-                sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
-            let translucent_order = translucent_indices.clone();
-            let translucent = upload_mesh(
-                device,
-                "chunk-water",
-                &chunk.mesh.translucent,
-                &translucent_indices,
-            );
-            let (opaque_vb, opaque_ib, opaque_indices) = match opaque {
-                Some((vb, ib, count)) => (Some(vb), Some(ib), count),
-                None => (None, None, 0),
-            };
-            let (translucent_vb, translucent_ib, translucent_indices) = match translucent {
-                Some((vb, ib, count)) => (Some(vb), Some(ib), count),
-                None => (None, None, 0),
-            };
-            let triangles = (opaque_indices as u64 + translucent_indices as u64) / 3;
-            let uploaded_at = self
-                .gpu_chunks
-                .get(&chunk.id)
-                .map(|gpu| gpu.uploaded_at)
-                .unwrap_or_else(Instant::now);
-            self.leaving_chunks.remove(&chunk.id);
-            self.empty_chunks.remove(&chunk.id);
-            self.gpu_chunks.insert(
-                chunk.id,
-                GpuChunk {
+                let Some(chunk) = self.upload_queue.pop_front() else {
+                    break;
+                };
+                let mesh_ptr = Arc::as_ptr(&chunk.mesh) as usize;
+                if self
+                    .gpu_chunks
+                    .get(&chunk.id)
+                    .is_some_and(|gpu| gpu.mesh_ptr == mesh_ptr)
+                {
+                    continue;
+                }
+                if chunk.mesh.is_empty() {
+                    if let Some(old) = self.gpu_chunks.remove(&chunk.id)
+                        && animation
+                        && (old.opaque_indices > 0 || old.translucent_indices > 0)
+                    {
+                        self.leaving_chunks.insert(
+                            chunk.id,
+                            LeavingChunk {
+                                gpu: old,
+                                removed_at: Instant::now(),
+                            },
+                        );
+                    }
+                    self.empty_chunks.insert(chunk.id, mesh_ptr);
+                    uploaded += 1;
+                    continue;
+                }
+                let translucent_order =
+                    sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
+                let opaque_vb = make_copy_buffer(
+                    device,
+                    "chunk-opaque",
+                    (chunk.mesh.opaque.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                    wgpu::BufferUsages::VERTEX,
+                );
+                let opaque_ib = make_copy_buffer(
+                    device,
+                    "chunk-opaque",
+                    (chunk.mesh.opaque.indices.len() * 4) as u64,
+                    wgpu::BufferUsages::INDEX,
+                );
+                let translucent_vb = make_copy_buffer(
+                    device,
+                    "chunk-water",
+                    (chunk.mesh.translucent.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                    wgpu::BufferUsages::VERTEX,
+                );
+                let translucent_ib = make_copy_buffer(
+                    device,
+                    "chunk-water",
+                    (translucent_order.len() * 4) as u64,
+                    wgpu::BufferUsages::INDEX,
+                );
+                let opaque_indices = chunk.mesh.opaque.indices.len() as u32;
+                let translucent_indices = translucent_order.len() as u32;
+                let triangles = (opaque_indices as u64 + translucent_indices as u64) / 3;
+                self.partial_upload = Some(PartialUpload {
+                    chunk,
                     mesh_ptr,
-                    origin: chunk.origin,
-                    bounds_min: chunk.bounds_min,
-                    bounds_max: chunk.bounds_max,
                     opaque_vb,
                     opaque_ib,
-                    opaque_indices,
                     translucent_vb,
                     translucent_ib,
-                    translucent_indices,
                     translucent_order,
+                    opaque_indices,
+                    translucent_indices,
                     triangles,
-                    uploaded_at,
-                },
-            );
-            uploaded += 1;
+                    opaque_v: 0,
+                    opaque_i: 0,
+                    translucent_v: 0,
+                    translucent_i: 0,
+                });
+            }
+            let mut wrote = false;
+            {
+                let partial = self.partial_upload.as_mut().expect("partial upload");
+                let mesh = &partial.chunk.mesh;
+                if partial.opaque_v < mesh.opaque.vertices.len() {
+                    let step = (512 * 1024 / std::mem::size_of::<Vertex>()).max(1);
+                    let end = (partial.opaque_v + step).min(mesh.opaque.vertices.len());
+                    let bytes = bytemuck::cast_slice(&mesh.opaque.vertices[partial.opaque_v..end]);
+                    queue.write_buffer(
+                        partial.opaque_vb.as_ref().expect("opaque vb"),
+                        (partial.opaque_v * std::mem::size_of::<Vertex>()) as u64,
+                        bytes,
+                    );
+                    uploaded_bytes += bytes.len() as u64;
+                    partial.opaque_v = end;
+                    wrote = true;
+                } else if partial.opaque_i < mesh.opaque.indices.len() {
+                    let end = (partial.opaque_i + 131_072).min(mesh.opaque.indices.len());
+                    let bytes = bytemuck::cast_slice(&mesh.opaque.indices[partial.opaque_i..end]);
+                    queue.write_buffer(
+                        partial.opaque_ib.as_ref().expect("opaque ib"),
+                        (partial.opaque_i * 4) as u64,
+                        bytes,
+                    );
+                    uploaded_bytes += bytes.len() as u64;
+                    partial.opaque_i = end;
+                    wrote = true;
+                } else if partial.translucent_v < mesh.translucent.vertices.len() {
+                    let step = (512 * 1024 / std::mem::size_of::<Vertex>()).max(1);
+                    let end = (partial.translucent_v + step).min(mesh.translucent.vertices.len());
+                    let bytes = bytemuck::cast_slice(
+                        &mesh.translucent.vertices[partial.translucent_v..end],
+                    );
+                    queue.write_buffer(
+                        partial.translucent_vb.as_ref().expect("translucent vb"),
+                        (partial.translucent_v * std::mem::size_of::<Vertex>()) as u64,
+                        bytes,
+                    );
+                    uploaded_bytes += bytes.len() as u64;
+                    partial.translucent_v = end;
+                    wrote = true;
+                } else if partial.translucent_i < partial.translucent_order.len() {
+                    let end =
+                        (partial.translucent_i + 131_072).min(partial.translucent_order.len());
+                    let bytes = bytemuck::cast_slice(
+                        &partial.translucent_order[partial.translucent_i..end],
+                    );
+                    queue.write_buffer(
+                        partial.translucent_ib.as_ref().expect("translucent ib"),
+                        (partial.translucent_i * 4) as u64,
+                        bytes,
+                    );
+                    uploaded_bytes += bytes.len() as u64;
+                    partial.translucent_i = end;
+                    wrote = true;
+                }
+            }
+            if !wrote {
+                let Some(partial) = self.partial_upload.take() else {
+                    break;
+                };
+                let uploaded_at = self
+                    .gpu_chunks
+                    .get(&partial.chunk.id)
+                    .map(|gpu| gpu.uploaded_at)
+                    .unwrap_or_else(Instant::now);
+                self.leaving_chunks.remove(&partial.chunk.id);
+                self.empty_chunks.remove(&partial.chunk.id);
+                self.gpu_chunks.insert(
+                    partial.chunk.id,
+                    GpuChunk {
+                        mesh_ptr: partial.mesh_ptr,
+                        origin: partial.chunk.origin,
+                        bounds_min: partial.chunk.bounds_min,
+                        bounds_max: partial.chunk.bounds_max,
+                        opaque_vb: partial.opaque_vb,
+                        opaque_ib: partial.opaque_ib,
+                        opaque_indices: partial.opaque_indices,
+                        translucent_vb: partial.translucent_vb,
+                        translucent_ib: partial.translucent_ib,
+                        translucent_indices: partial.translucent_indices,
+                        translucent_order: partial.translucent_order,
+                        triangles: partial.triangles,
+                        uploaded_at,
+                    },
+                );
+                uploaded += 1;
+            } else if upload_started.elapsed() >= UPLOAD_FRAME_BUDGET {
+                break;
+            }
         }
         let upload_ms = upload_started.elapsed().as_secs_f32() * 1000.0;
         self.last_upload_ms = upload_ms;
+        self.last_upload_bytes = uploaded_bytes;
         self.uploaded_total = self.uploaded_total.saturating_add(uploaded);
         uploaded
     }
@@ -5785,6 +6038,7 @@ impl VoxelRenderer {
         self.atlas_width = atlas.map(|atlas| atlas.width).unwrap_or(1);
         self.atlas_height = atlas.map(|atlas| atlas.height).unwrap_or(1);
         self.atlas_cell_size = atlas.map(|atlas| atlas.cell_size).unwrap_or(24);
+        self.atlas_tile_cols = atlas.map(|atlas| atlas.tile_cols).unwrap_or(85);
         self.atlas_pad = atlas.map(|atlas| atlas.pad).unwrap_or(4);
         let Some(atlas) = atlas else {
             let white = [255u8, 255, 255, 255];
@@ -6065,7 +6319,7 @@ impl VoxelRenderer {
         self.ensure_viewport(device, viewport_size);
         self.ensure_atlas(device, queue, atlas_id, atlas);
         self.update_atlas_animations(queue, globals);
-        let uploaded = self.sync_chunks(device, chunks, camera, globals.chunk_animation);
+        let uploaded = self.sync_chunks(device, queue, chunks, camera, globals.chunk_animation);
         if self.sort_camera.is_none() {
             self.sort_camera = Some(*camera);
             self.last_resort = Instant::now();
@@ -6327,7 +6581,7 @@ impl VoxelRenderer {
                 self.atlas_width as f32,
                 self.atlas_cell_size as f32,
                 self.atlas_pad as f32,
-                (self.atlas_width / self.atlas_cell_size.max(1)).max(1) as f32,
+                self.atlas_tile_cols.max(1) as f32,
             ],
             effects: [
                 if globals.visual_effects { 1.0 } else { 0.0 },
@@ -6436,6 +6690,7 @@ impl VoxelRenderer {
             )) = raymarch_targets
         {
             let world_changed = self.raymarch_last_world_id != world.id;
+            let pose_changed = self.raymarch_pose_generation != world.pose_generation;
             let delta_time = (globals.time_of_day - self.raymarch_last_time).abs();
             let mut camera_cut = true;
             let mut still = false;
@@ -6459,10 +6714,27 @@ impl VoxelRenderer {
             let query_available = self.raymarch_query_pipeline.is_some();
             let use_query = self.ray_query_preferred && query_available;
             if use_query
-                && (self.raymarch_query_world != world.id || self.raymarch_query_state.is_none())
+                && (self.raymarch_query_world != world.id
+                    || self.raymarch_query_pose != world.pose_generation
+                    || self.raymarch_query_state.is_none())
             {
-                self.raymarch_query_state = Some(build_ray_query_state(device, world));
+                let pose_only = world.id == self.raymarch_query_world
+                    && self.raymarch_query_state.is_some()
+                    && self.raymarch_query_pose != world.pose_generation;
+                let reused = pose_only
+                    && self.raymarch_query_state.as_mut().is_some_and(|state| {
+                        if update_ray_query_entities(state, queue, world) {
+                            state.entity_built = false;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                if !reused {
+                    self.raymarch_query_state = Some(build_ray_query_state(device, world));
+                }
                 self.raymarch_query_world = world.id;
+                self.raymarch_query_pose = world.pose_generation;
             }
             let use_query = use_query && self.raymarch_query_state.is_some();
             let path_changed = self.raymarch_query_last_used != Some(use_query);
@@ -6483,6 +6755,7 @@ impl VoxelRenderer {
                 || self.raymarch_last_effects != globals.visual_effects
                 || self.raymarch_last_shadows != globals.shadows
                 || self.raymarch_animation_generation != self.animation_generation
+                || pose_changed
                 || path_changed;
             self.raymarch_animation_generation = self.animation_generation;
             let history_valid = !reset;
@@ -6492,7 +6765,21 @@ impl VoxelRenderer {
             } else {
                 0
             };
-            if self.raymarch_world_id != world.id || self.raymarch_buffers.is_none() {
+            let quad_dummy = [0u8; 112];
+            let quads_bytes: &[u8] = if world.quads.is_empty() {
+                &quad_dummy
+            } else {
+                bytemuck::cast_slice(&world.quads)
+            };
+            let pose_write = pose_changed
+                && self.raymarch_world_id == world.id
+                && self.raymarch_buffers.is_some()
+                && quads_bytes.len() as u64 <= self.raymarch_quads_bytes;
+            if pose_write {
+                if let Some((_, _, _, quads)) = self.raymarch_buffers.as_ref() {
+                    queue.write_buffer(quads, 0, quads_bytes);
+                }
+            } else if self.raymarch_world_id != world.id || self.raymarch_buffers.is_none() {
                 let make = |label: &str, bytes: &[u8]| {
                     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some(label),
@@ -6515,16 +6802,29 @@ impl VoxelRenderer {
                     "voxel-raymarch-materials",
                     bytemuck::cast_slice(&world.materials),
                 );
-                let quad_dummy = [0u8; 112];
-                let quads_bytes: &[u8] = if world.quads.is_empty() {
-                    &quad_dummy
-                } else {
-                    bytemuck::cast_slice(&world.quads)
-                };
-                let quads = make("voxel-raymarch-quads", quads_bytes);
+                let quads = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("voxel-raymarch-quads"),
+                    contents: quads_bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                });
                 self.raymarch_world_id = world.id;
+                self.raymarch_quads_bytes = quads_bytes.len() as u64;
                 self.raymarch_buffers = Some((lookup, voxels, materials, quads));
             }
+            if quads_bytes.len() as u64 > self.raymarch_quads_bytes
+                && self.raymarch_buffers.is_some()
+            {
+                let quads = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("voxel-raymarch-quads"),
+                    contents: quads_bytes,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                });
+                if let Some((_, _, _, old)) = self.raymarch_buffers.as_mut() {
+                    *old = quads;
+                }
+                self.raymarch_quads_bytes = quads_bytes.len() as u64;
+            }
+            self.raymarch_pose_generation = world.pose_generation;
             if use_query {
                 let state = self.raymarch_query_state.as_mut().expect("ray query state");
                 if !state.built {
@@ -6563,6 +6863,25 @@ impl VoxelRenderer {
                         [&state.solid.tlas, &state.water.tlas],
                     );
                     state.built = true;
+                }
+                if !state.entity_built {
+                    let entity_entry = wgpu::BlasBuildEntry {
+                        blas: &state.entity.blas,
+                        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                            wgpu::BlasTriangleGeometry {
+                                size: &state.entity.geometry_size,
+                                vertex_buffer: &state.entity.vertex_buffer,
+                                first_vertex: 0,
+                                vertex_stride: 12,
+                                index_buffer: Some(&state.entity.index_buffer),
+                                first_index: Some(0),
+                                transform_buffer: None,
+                                transform_buffer_offset: None,
+                            },
+                        ]),
+                    };
+                    encoder.build_acceleration_structures([&entity_entry], [&state.entity.tlas]);
+                    state.entity_built = true;
                 }
             }
             let write_idx = usize::from(self.raymarch_accum_parity);
@@ -6689,6 +7008,16 @@ impl VoxelRenderer {
                         wgpu::BindGroupEntry {
                             binding: 15,
                             resource: state.model_buffer.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 16,
+                            resource: wgpu::BindingResource::AccelerationStructure(
+                                &state.entity.tlas,
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 17,
+                            resource: state.entity.prim_buffer.as_entire_binding(),
                         },
                     ]);
                     self.raymarch_query_layout
@@ -7052,6 +7381,7 @@ impl VoxelRenderer {
             gpu_chunks: self.gpu_chunks.len(),
             queued_uploads: self.upload_queue.len(),
             uploaded_this_frame: uploaded,
+            uploaded_bytes_this_frame: self.last_upload_bytes,
             triangles_drawn,
             translucent_triangles_drawn,
             translucency: self.translucency,
@@ -7143,6 +7473,7 @@ impl VoxelRenderer {
         self.gpu_chunks.clear();
         self.leaving_chunks.clear();
         self.upload_queue.clear();
+        self.partial_upload = None;
         self.empty_chunks.clear();
         self.raymarch_history_valid = false;
         self.raymarch_history_frames = 0;
@@ -7151,6 +7482,9 @@ impl VoxelRenderer {
         self.raymarch_buffers = None;
         self.raymarch_query_state = None;
         self.raymarch_query_world = 0;
+        self.raymarch_query_pose = 0;
+        self.raymarch_pose_generation = 0;
+        self.raymarch_quads_bytes = 0;
         self.raymarch_query_last_used = None;
     }
 

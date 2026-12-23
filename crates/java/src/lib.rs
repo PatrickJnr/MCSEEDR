@@ -2364,15 +2364,9 @@ impl Java263Generator {
                     } else {
                         255
                     };
-                    entities.push(SimpleEntity {
-                        kind: kind.to_string(),
-                        x: px as f32,
-                        y: py as f32,
-                        z: pz as f32,
-                        yaw,
-                        biome: 255,
-                        collar,
-                    });
+                    entities.push(parse_entity_look(
+                        tag, kind, px as f32, py as f32, pz as f32, yaw, 255, collar,
+                    ));
                 }
                 for z in 0..16 {
                     for x in 0..16 {
@@ -2999,15 +2993,16 @@ impl Java263Generator {
             } else {
                 255
             };
-            entities.push(SimpleEntity {
-                kind,
-                x: (px - (chunk_x * 16) as f64) as f32,
-                y: py as f32,
-                z: (pz - (chunk_z * 16) as f64) as f32,
+            entities.push(parse_entity_look(
+                tag,
+                &kind,
+                (px - (chunk_x * 16) as f64) as f32,
+                py as f32,
+                (pz - (chunk_z * 16) as f64) as f32,
                 yaw,
                 biome,
                 collar,
-            });
+            ));
         }
         Ok(ChunkData {
             position: ChunkPos::new(chunk_x, chunk_z),
@@ -3112,6 +3107,204 @@ fn dye_color_index(name: &str) -> Option<u8> {
         "black" => 15,
         _ => return None,
     })
+}
+
+fn nbt_bool(tag: &chunker_nbt::Compound, key: &str) -> bool {
+    matches!(tag.get(key), Some(Tag::Byte(value)) if *value != 0)
+        || tag.get_i32(key).is_some_and(|value| value != 0)
+}
+
+fn dye_name_index(name: &str) -> Option<u8> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let name = name
+        .strip_suffix("_carpet")
+        .or_else(|| name.strip_suffix("_wool"))
+        .unwrap_or(name);
+    dye_color_index(name)
+}
+
+fn item_code(id: &str) -> u8 {
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    if let Some(color) = dye_name_index(id)
+        && id.contains("carpet")
+    {
+        return 16 + color;
+    }
+    match id {
+        "iron_helmet" | "iron_chestplate" | "iron_leggings" | "iron_boots" => 1,
+        "golden_helmet" | "golden_chestplate" | "golden_leggings" | "golden_boots"
+        | "golden_axe" => 2,
+        "diamond_helmet" | "diamond_chestplate" | "diamond_leggings" | "diamond_boots" => 3,
+        "chainmail_helmet" | "chainmail_chestplate" | "chainmail_leggings" | "chainmail_boots" => 4,
+        "leather_helmet" | "leather_chestplate" | "leather_leggings" | "leather_boots" => 5,
+        "copper_helmet" | "copper_chestplate" | "copper_leggings" | "copper_boots" => 6,
+        "netherite_helmet" | "netherite_chestplate" | "netherite_leggings" | "netherite_boots" => 7,
+        "turtle_helmet" => 8,
+        "trident" => 11,
+        "fishing_rod" => 12,
+        "nautilus_shell" => 13,
+        "saddle" => 50,
+        "bow" => 14,
+        "crossbow" => 15,
+        "iron_sword" => 60,
+        "stone_axe" | "stone_sword" => 61,
+        "wooden_axe" => 62,
+        "diamond_pickaxe" => 63,
+        "stone_pickaxe" => 64,
+        "wooden_sword" => 65,
+        "diamond_sword" => 66,
+        "iron_pickaxe" => 67,
+        "wooden_pickaxe" => 68,
+        "oak_planks" => 69,
+        "torch" => 70,
+        "apple" => 71,
+        "bread" => 72,
+        "stick" => 73,
+        "iron_axe" => 74,
+        _ => 0,
+    }
+}
+
+fn equipment_id(tag: &chunker_nbt::Compound, slot: &str) -> Option<String> {
+    tag.get_compound("equipment")
+        .and_then(|equipment| equipment.get_compound(slot))
+        .and_then(|stack| stack.get_str("id"))
+        .map(str::to_string)
+}
+
+fn equipment_item(tag: &chunker_nbt::Compound, slot: &str) -> u8 {
+    equipment_id(tag, slot)
+        .map(|id| item_code(&id))
+        .unwrap_or(0)
+}
+
+fn variant_name_index(name: &str) -> Option<u8> {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    let index = match name {
+        "all_black" => 0,
+        "black" => 1,
+        "british_shorthair" => 2,
+        "calico" => 3,
+        "jellie" => 4,
+        "persian" => 5,
+        "ragdoll" => 6,
+        "red" => 7,
+        "siamese" => 8,
+        "tabby" => 9,
+        "white" => 10,
+        _ => return None,
+    };
+    Some(index)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_entity_look(
+    tag: &chunker_nbt::Compound,
+    kind: &str,
+    x: f32,
+    y: f32,
+    z: f32,
+    yaw: f32,
+    biome: u8,
+    collar: u8,
+) -> SimpleEntity {
+    let mut entity = SimpleEntity::new(kind, x, y, z, yaw);
+    entity.biome = biome;
+    entity.collar = collar;
+    let variant_raw = tag
+        .get_i32("Variant")
+        .or_else(|| tag.get_i32("variant"))
+        .unwrap_or(0);
+    match kind {
+        "mooshroom" => {
+            entity.variant = if tag.get_i32("Type").unwrap_or(0) == 1
+                || tag
+                    .get_str("variant")
+                    .is_some_and(|value| value.contains("brown"))
+            {
+                1
+            } else {
+                0
+            };
+        }
+        "horse" => {
+            entity.variant = (variant_raw & 0xff) as u8;
+            entity.marking = ((variant_raw >> 8) & 0xff) as u8;
+        }
+        "llama" | "trader_llama" => {
+            entity.variant = (variant_raw & 3) as u8;
+            entity.strength = tag.get_i32("Strength").unwrap_or(1).clamp(0, 5) as u8;
+        }
+        "sheep" => {
+            entity.color = tag.get_i32("Color").unwrap_or(0).clamp(0, 15) as u8;
+            if nbt_bool(tag, "Sheared") {
+                entity.flags |= mcseedr_core::ENTITY_FLAG_SHEARED;
+            }
+        }
+        "rabbit" => {
+            entity.variant = match tag.get_i32("RabbitType").unwrap_or(0) {
+                1 => 1,
+                2 => 2,
+                3 => 3,
+                4 => 4,
+                5 => 5,
+                99 => 6,
+                _ => 0,
+            };
+        }
+        "parrot" => {
+            entity.variant = (variant_raw & 7).min(4) as u8;
+        }
+        "fox" => {
+            entity.variant = u8::from(
+                tag.get_str("Type")
+                    .is_some_and(|value| value.contains("snow"))
+                    || tag
+                        .get_str("variant")
+                        .is_some_and(|value| value.contains("snow")),
+            );
+        }
+        "panda" => {
+            entity.variant = tag.get_i32("MainGene").unwrap_or(0).clamp(0, 6) as u8;
+        }
+        "cat" => {
+            entity.variant = tag
+                .get_str("variant")
+                .or_else(|| tag.get_str("Variant"))
+                .and_then(variant_name_index)
+                .unwrap_or(1);
+        }
+        _ => {}
+    }
+    if tag.get_i32("Age").is_some_and(|age| age < 0) || nbt_bool(tag, "IsBaby") {
+        entity.flags |= mcseedr_core::ENTITY_FLAG_BABY;
+    }
+    if nbt_bool(tag, "Tame") || nbt_bool(tag, "tame") {
+        entity.flags |= mcseedr_core::ENTITY_FLAG_TAME;
+    }
+    if nbt_bool(tag, "Saddle") || nbt_bool(tag, "saddle") {
+        entity.flags |= mcseedr_core::ENTITY_FLAG_SADDLE;
+    }
+    if nbt_bool(tag, "Chest") || nbt_bool(tag, "chest") {
+        entity.flags |= mcseedr_core::ENTITY_FLAG_CHEST;
+    }
+    for (index, slot) in [
+        "head", "chest", "legs", "feet", "mainhand", "offhand", "body", "saddle",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        entity.equipment[index] = equipment_item(tag, slot);
+    }
+    for (index, slot) in ["mainhand", "offhand"].into_iter().enumerate() {
+        if let Some(id) = equipment_id(tag, slot) {
+            entity.held_items[index] = mcseedr_core::item_model_code(&id);
+        }
+    }
+    if entity.saddle() {
+        entity.equipment[7] = 50;
+    }
+    entity
 }
 
 fn parse_collar(tag: &chunker_nbt::Compound) -> u8 {
@@ -3566,6 +3759,17 @@ mod tests {
                 yaw: 90.0,
                 biome: 255,
                 collar: 255,
+                variant: 0,
+                marking: 0,
+                color: 0,
+                flags: 0,
+                strength: 0,
+                equipment: [0; 8],
+                held_items: [0; 2],
+                held_use: [0.0; 2],
+                held_charge: [0; 2],
+                carried: 0,
+                age: 0.0,
             }],
         };
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
@@ -3600,7 +3804,14 @@ mod tests {
             )
         );
         cache.store(&key, &chunk);
+        let entity_path = cache_dir
+            .join("entity-captures")
+            .join(&key[0..2])
+            .join(format!("{key}.ent"));
+        assert!(entity_path.is_file());
+        let _ = std::fs::remove_dir_all(cache_dir.join("entity-captures"));
         let loaded = cache.load(&key).expect("cached chunk");
+        assert!(entity_path.is_file());
         assert_eq!(loaded.position, chunk.position);
         assert_eq!(loaded.blocks, chunk.blocks);
         assert_eq!(loaded.block_palette, chunk.block_palette);
@@ -4889,5 +5100,131 @@ mod tests {
     fn biome_entries_match_jar_effects_and_colormaps() {
         audit_biome_entries_against_jar("26.3");
         audit_biome_entries_against_jar("1.20.1");
+    }
+    #[test]
+    fn capture_reads_mooshroom_variant() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Type", 1i32);
+        assert_eq!(
+            parse_entity_look(&tag, "mooshroom", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
+            1
+        );
+    }
+
+    #[test]
+    fn capture_reads_horse_marking_and_saddle() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Variant", 4i32 | (2i32 << 8));
+        tag.insert("Saddle", true);
+        let entity = parse_entity_look(&tag, "horse", 0.0, 0.0, 0.0, 0.0, 255, 255);
+        assert_eq!(entity.variant, 4);
+        assert_eq!(entity.marking, 2);
+        assert!(entity.saddle());
+    }
+
+    #[test]
+    fn capture_reads_llama_variant_strength_and_carpet() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Variant", 2i32);
+        tag.insert("Strength", 4i32);
+        let mut equipment = chunker_nbt::Compound::new();
+        let mut stack = chunker_nbt::Compound::new();
+        stack.insert("id", "minecraft:red_carpet");
+        equipment.insert("body", stack);
+        tag.insert("equipment", equipment);
+        let entity = parse_entity_look(&tag, "trader_llama", 0.0, 0.0, 0.0, 0.0, 255, 255);
+        assert_eq!(entity.variant, 2);
+        assert_eq!(entity.strength, 4);
+        assert_eq!(entity.equipment[6], 16 + 14);
+    }
+
+    #[test]
+    fn capture_reads_sheep_colour_and_sheared() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Color", 12i32);
+        tag.insert("Sheared", true);
+        let entity = parse_entity_look(&tag, "sheep", 0.0, 0.0, 0.0, 0.0, 255, 255);
+        assert_eq!(entity.color, 12);
+        assert!(entity.sheared());
+    }
+
+    #[test]
+    fn capture_reads_wolf_collar_and_tame() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("CollarColor", 14i32);
+        tag.insert("Tame", true);
+        let collar = parse_collar(&tag);
+        let entity = parse_entity_look(&tag, "wolf", 0.0, 0.0, 0.0, 0.0, 255, collar);
+        assert_eq!(entity.collar, 14);
+        assert!(entity.tame());
+    }
+
+    #[test]
+    fn capture_reads_cat_variant_collar_and_tame() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("variant", "minecraft:calico");
+        tag.insert("CollarColor", 10i32);
+        tag.insert("Tame", true);
+        let collar = parse_collar(&tag);
+        let entity = parse_entity_look(&tag, "cat", 0.0, 0.0, 0.0, 0.0, 255, collar);
+        assert_eq!(entity.variant, 3);
+        assert_eq!(entity.collar, 10);
+        assert!(entity.tame());
+    }
+
+    #[test]
+    fn capture_reads_fox_type() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Type", "snow");
+        assert_eq!(
+            parse_entity_look(&tag, "fox", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
+            1
+        );
+    }
+
+    #[test]
+    fn capture_reads_panda_gene() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("MainGene", 6i32);
+        assert_eq!(
+            parse_entity_look(&tag, "panda", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
+            6
+        );
+    }
+
+    #[test]
+    fn capture_reads_rabbit_type() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("RabbitType", 3i32);
+        assert_eq!(
+            parse_entity_look(&tag, "rabbit", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
+            3
+        );
+    }
+
+    #[test]
+    fn capture_reads_parrot_colour() {
+        let mut tag = chunker_nbt::Compound::new();
+        tag.insert("Variant", 2i32);
+        assert_eq!(
+            parse_entity_look(&tag, "parrot", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
+            2
+        );
+    }
+
+    #[test]
+    fn capture_reads_equipment_and_held_item() {
+        let mut tag = chunker_nbt::Compound::new();
+        let mut equipment = chunker_nbt::Compound::new();
+        let mut axe = chunker_nbt::Compound::new();
+        axe.insert("id", "minecraft:iron_axe");
+        equipment.insert("mainhand", axe);
+        let mut helmet = chunker_nbt::Compound::new();
+        helmet.insert("id", "minecraft:iron_helmet");
+        equipment.insert("head", helmet);
+        tag.insert("equipment", equipment);
+        let entity = parse_entity_look(&tag, "vindicator", 0.0, 0.0, 0.0, 0.0, 255, 255);
+        assert_eq!(entity.equipment[4], 74);
+        assert_eq!(entity.equipment[0], 1);
     }
 }

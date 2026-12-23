@@ -509,7 +509,10 @@ impl McseedrApp {
             raymarch: self.raymarch,
         };
         let raymarch_world = if self.raymarch {
-            Some(self.streamer.raymarch_world(self.effective_cut()))
+            Some(
+                self.streamer
+                    .raymarch_world(self.effective_cut(), frame_time),
+            )
         } else {
             None
         };
@@ -540,6 +543,9 @@ impl McseedrApp {
                 camera: Camera::look_at(eye, target, self.fov),
             },
         ));
+        if self.export_clean {
+            return;
+        }
 
         let pointer = ui.input(|input| input.pointer.hover_pos());
         if response.hovered()
@@ -564,9 +570,9 @@ impl McseedrApp {
                 continue;
             }
             let rel = [
-                (pin.x as f64 - anchor[0]) as f32 + 0.5,
-                (pin.y as f64 - anchor[1]) as f32 + 1.5,
-                (pin.z as f64 - anchor[2]) as f32 + 0.5,
+                (pin.x - anchor[0]) as f32 + 0.5,
+                (pin.y - anchor[1]) as f32 + 1.5,
+                (pin.z - anchor[2]) as f32 + 0.5,
             ];
             if let Some(ndc) = project_ndc(&view_proj, rel)
                 && ndc[0].abs() <= 1.05

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+
 """Compare our generated 26.3 chunks with official server region files.
 
 Reads official Anvil region chunks (including block state properties) and our

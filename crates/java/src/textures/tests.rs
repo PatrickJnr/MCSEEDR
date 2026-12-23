@@ -58,10 +58,10 @@ fn loads_client_assets_when_available() {
     assert!(cactus.cube);
     assert!(textures.atlas.mip_levels.len() > 2);
     assert_eq!(textures.atlas.width, ATLAS_SIZE);
-    let kind_mask = textures.atlas.entity_mask & ((1u128 << 98) - 1);
+    let kind_mask = textures.atlas.entity_mask[0] & ((1u128 << 98) - 1);
     assert!(kind_mask.count_ones() >= 12);
     assert!(kind_mask.count_ones() <= 98);
-    let special_mask = textures.atlas.entity_mask >> 98;
+    let special_mask = textures.atlas.entity_mask[0] >> 98;
     assert!(special_mask & 1 != 0, "chest texture slot");
     assert!(special_mask & (1u128 << 19) != 0, "banner texture slot");
     let atlas_pixels = &textures.atlas.mip_levels[0];
@@ -396,11 +396,21 @@ fn jar_fire_models_use_cross_planes_and_cutout_tiles() {
     ];
     let fire = textures.appearance_state("fire", &props);
     let model = fire.model.as_ref().expect("fire model");
-    assert_eq!(model.quads.len(), 12);
+    assert_eq!(model.quads.len(), 40);
     let fire_tile = textures.tile("fire_0").expect("fire_0 tile");
-    assert!(model.quads.iter().all(|quad| quad.tile == fire_tile));
+    let fire_alt = textures.tile("fire_1").expect("fire_1 tile");
+    assert!(model.quads.iter().any(|quad| quad.tile == fire_tile));
+    assert!(model.quads.iter().any(|quad| quad.tile == fire_alt));
+    assert!(
+        model
+            .quads
+            .iter()
+            .all(|quad| quad.tile == fire_tile || quad.tile == fire_alt)
+    );
+    assert!(model.quads.iter().all(|quad| quad.shade == 1.0));
     assert!(model.quads.iter().all(|quad| {
-        quad.uv == [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]] && quad.shade == 1.0
+        quad.uv == [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]
+            || quad.uv == [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]
     }));
     let min_y = model
         .quads
@@ -436,9 +446,17 @@ fn jar_fire_models_use_cross_planes_and_cutout_tiles() {
     assert_ne!(fire_tile, fire_1);
     let soul = textures.appearance_state("soul_fire", &props);
     let soul_model = soul.model.as_ref().expect("soul fire model");
-    assert_eq!(soul_model.quads.len(), 12);
+    assert_eq!(soul_model.quads.len(), 40);
     let soul_tile = textures.tile("soul_fire_0").expect("soul_fire_0 tile");
-    assert!(soul_model.quads.iter().all(|quad| quad.tile == soul_tile));
+    let soul_alt = textures.tile("soul_fire_1").expect("soul_fire_1 tile");
+    assert!(soul_model.quads.iter().any(|quad| quad.tile == soul_tile));
+    assert!(soul_model.quads.iter().any(|quad| quad.tile == soul_alt));
+    assert!(
+        soul_model
+            .quads
+            .iter()
+            .all(|quad| quad.tile == soul_tile || quad.tile == soul_alt)
+    );
     let campfire = textures.appearance_state(
         "campfire",
         &[
@@ -899,7 +917,7 @@ fn entity_and_block_coverage_across_cached_jars() {
             continue;
         };
         loaded += 1;
-        let slots = (textures.atlas.entity_mask & ((1u128 << 98) - 1)).count_ones();
+        let slots = (textures.atlas.entity_mask[0] & ((1u128 << 98) - 1)).count_ones();
         total_slots += slots as usize;
         eprintln!(
             "COVERAGE version={} blocks={} textures={} entity_slots={} tall_slots={} legacy={}",
@@ -907,7 +925,12 @@ fn entity_and_block_coverage_across_cached_jars() {
             textures.block_count(),
             textures.texture_count,
             slots,
-            textures.atlas.entity_tall_mask.count_ones(),
+            textures
+                .atlas
+                .entity_tall_mask
+                .iter()
+                .map(|word| word.count_ones())
+                .sum::<u32>(),
             textures.is_legacy()
         );
     }
@@ -941,4 +964,20 @@ fn end_portal_and_gateway_use_jar_fx_layers_only() {
         .as_ref()
         .expect("jar end sky texture");
     assert_eq!((sky.width, sky.height), (128, 128));
+}
+
+#[test]
+fn extra_entity_slots_are_unique() {
+    let slots = crate::textures::entities::extra_entity_slots();
+    let mut seen = std::collections::HashSet::new();
+    for (slot, path) in &slots {
+        assert!(seen.insert(*slot), "duplicate slot {slot} for {path}");
+    }
+}
+
+#[test]
+fn extra_entity_slots_are_stable() {
+    let first = crate::textures::entities::extra_entity_slots();
+    let second = crate::textures::entities::extra_entity_slots();
+    assert_eq!(first, second);
 }

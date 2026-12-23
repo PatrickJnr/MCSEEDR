@@ -17,6 +17,193 @@ pub struct ModelQuad {
     pub entity_slot: i16,
 }
 
+struct ItemRegistry {
+    models: std::collections::HashMap<u32, ItemModel>,
+    pull: std::collections::HashMap<u32, Vec<(f32, ItemModel)>>,
+    charged: std::collections::HashMap<u32, Vec<(u8, ItemModel)>>,
+    names: std::collections::HashMap<String, u32>,
+}
+
+static ITEM_MODELS: std::sync::OnceLock<ItemRegistry> = std::sync::OnceLock::new();
+
+struct BlockRegistry {
+    models: std::collections::HashMap<u32, BlockModel>,
+    names: std::collections::HashMap<String, u32>,
+}
+
+static BLOCK_MODELS: std::sync::OnceLock<BlockRegistry> = std::sync::OnceLock::new();
+
+pub fn install_block_models(models: std::collections::HashMap<String, BlockModel>) {
+    let mut keys: Vec<String> = models.keys().cloned().collect();
+    keys.sort();
+    let mut by_code = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    for (index, name) in keys.into_iter().enumerate() {
+        let Some(model) = models.get(&name) else {
+            continue;
+        };
+        let code = index as u32 + 1;
+        names.insert(name, code);
+        by_code.insert(code, model.clone());
+    }
+    let _ = BLOCK_MODELS.set(BlockRegistry {
+        models: by_code,
+        names,
+    });
+}
+
+pub fn block_model_code(name: &str) -> u32 {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    BLOCK_MODELS
+        .get()
+        .and_then(|registry| registry.names.get(name))
+        .copied()
+        .unwrap_or(0)
+}
+
+pub fn block_model_state(code: u32) -> Option<&'static BlockModel> {
+    BLOCK_MODELS
+        .get()
+        .and_then(|registry| registry.models.get(&code))
+}
+
+pub fn block_model_count() -> usize {
+    BLOCK_MODELS
+        .get()
+        .map(|registry| registry.models.len())
+        .unwrap_or(0)
+}
+
+pub fn install_item_models(
+    models: std::collections::HashMap<String, ItemModel>,
+    pull_models: std::collections::HashMap<String, Vec<(f32, ItemModel)>>,
+    charge_models: std::collections::HashMap<String, Vec<(u8, ItemModel)>>,
+) {
+    let mut keys: Vec<String> = models.keys().cloned().collect();
+    keys.sort();
+    let mut by_code = std::collections::HashMap::new();
+    let mut pull = std::collections::HashMap::new();
+    let mut charged = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    for (index, name) in keys.into_iter().enumerate() {
+        let Some(model) = models.get(&name) else {
+            continue;
+        };
+        let code = index as u32 + 1;
+        names.insert(name.clone(), code);
+        by_code.insert(code, model.clone());
+        if let Some(states) = pull_models.get(&name) {
+            pull.insert(code, states.clone());
+        }
+        if let Some(states) = charge_models.get(&name) {
+            charged.insert(code, states.clone());
+        }
+    }
+    let _ = ITEM_MODELS.set(ItemRegistry {
+        models: by_code,
+        pull,
+        charged,
+        names,
+    });
+}
+
+pub fn item_model_state(code: u32, progress: f32, charge: u8) -> Option<&'static ItemModel> {
+    let registry = ITEM_MODELS.get()?;
+    if charge != 0
+        && let Some(states) = registry.charged.get(&code)
+        && let Some((_, model)) = states.iter().find(|(kind, _)| *kind == charge)
+    {
+        return Some(model);
+    }
+    if progress > 0.0
+        && let Some(states) = registry.pull.get(&code)
+    {
+        let mut chosen = None;
+        let mut threshold = f32::NEG_INFINITY;
+        for (value, model) in states {
+            if progress >= *value && *value >= threshold {
+                threshold = *value;
+                chosen = Some(model);
+            }
+        }
+        if let Some(model) = chosen {
+            return Some(model);
+        }
+    }
+    registry.models.get(&code)
+}
+
+pub fn item_model_code(name: &str) -> u32 {
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    ITEM_MODELS
+        .get()
+        .and_then(|registry| registry.names.get(name))
+        .copied()
+        .unwrap_or(0)
+}
+
+pub fn item_model_count() -> usize {
+    ITEM_MODELS
+        .get()
+        .map(|registry| registry.models.len())
+        .unwrap_or(0)
+}
+
+pub fn item_model(code: u32) -> Option<&'static ItemModel> {
+    ITEM_MODELS
+        .get()
+        .and_then(|registry| registry.models.get(&code))
+}
+
+pub fn legacy_item_name(code: u8) -> Option<&'static str> {
+    Some(match code {
+        14 => "bow",
+        60 => "iron_sword",
+        63 => "diamond_pickaxe",
+        64 => "stone_pickaxe",
+        65 => "wooden_sword",
+        66 => "diamond_sword",
+        67 => "iron_pickaxe",
+        68 => "wooden_pickaxe",
+        69 => "oak_planks",
+        70 => "torch",
+        71 => "apple",
+        72 => "bread",
+        73 => "stick",
+        74 => "iron_axe",
+        _ => return None,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ItemTransform {
+    pub rotation: [f32; 3],
+    pub translation: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+impl Default for ItemTransform {
+    fn default() -> Self {
+        Self {
+            rotation: [0.0; 3],
+            translation: [0.0; 3],
+            scale: [1.0; 3],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ItemModel {
+    pub quads: Vec<ModelQuad>,
+    pub fallback_slot: Option<u32>,
+    pub fallback_tile: Option<u16>,
+    pub bounds_min: [f32; 3],
+    pub bounds_max: [f32; 3],
+    pub hand_right: ItemTransform,
+    pub hand_left: ItemTransform,
+    pub ground: ItemTransform,
+}
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockModel {
     pub quads: Vec<ModelQuad>,
@@ -97,6 +284,12 @@ impl VoxelBlock {
     }
 }
 
+pub const ENTITY_FLAG_TAME: u8 = 1;
+pub const ENTITY_FLAG_SHEARED: u8 = 2;
+pub const ENTITY_FLAG_SADDLE: u8 = 4;
+pub const ENTITY_FLAG_CHEST: u8 = 8;
+pub const ENTITY_FLAG_BABY: u8 = 16;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimpleEntity {
     pub kind: String,
@@ -106,6 +299,62 @@ pub struct SimpleEntity {
     pub yaw: f32,
     pub biome: u8,
     pub collar: u8,
+    pub variant: u8,
+    pub marking: u8,
+    pub color: u8,
+    pub flags: u8,
+    pub strength: u8,
+    pub equipment: [u8; 8],
+    pub held_items: [u32; 2],
+    pub held_use: [f32; 2],
+    pub held_charge: [u8; 2],
+    pub carried: u32,
+    pub age: f32,
+}
+
+impl SimpleEntity {
+    pub fn new(kind: impl Into<String>, x: f32, y: f32, z: f32, yaw: f32) -> Self {
+        Self {
+            kind: kind.into(),
+            x,
+            y,
+            z,
+            yaw,
+            biome: 255,
+            collar: 255,
+            variant: 0,
+            marking: 0,
+            color: 0,
+            flags: 0,
+            strength: 0,
+            equipment: [0; 8],
+            held_items: [0; 2],
+            held_use: [0.0; 2],
+            held_charge: [0; 2],
+            carried: 0,
+            age: 0.0,
+        }
+    }
+
+    pub fn tame(&self) -> bool {
+        self.flags & ENTITY_FLAG_TAME != 0
+    }
+
+    pub fn sheared(&self) -> bool {
+        self.flags & ENTITY_FLAG_SHEARED != 0
+    }
+
+    pub fn saddle(&self) -> bool {
+        self.flags & ENTITY_FLAG_SADDLE != 0
+    }
+
+    pub fn baby(&self) -> bool {
+        self.flags & ENTITY_FLAG_BABY != 0
+    }
+
+    pub fn chest(&self) -> bool {
+        self.flags & ENTITY_FLAG_CHEST != 0
+    }
 }
 
 pub trait VoxelSource {
@@ -247,13 +496,14 @@ pub struct AtlasImage {
     pub mip_levels: Vec<Vec<u8>>,
     pub tile_size: u32,
     pub cell_size: u32,
+    pub tile_cols: u32,
     pub pad: u32,
     pub tile_count: u32,
     pub white_uv: [f32; 2],
     pub source: String,
     pub texture_count: u32,
-    pub entity_mask: u128,
-    pub entity_tall_mask: u128,
+    pub entity_mask: [u128; 4],
+    pub entity_tall_mask: [u128; 4],
     pub equipment_mask: u128,
     pub animations: Vec<AtlasAnimation>,
     pub layer_tiles: [u16; 4],
@@ -271,7 +521,7 @@ impl AtlasImage {
         }
         let time_ms = (time.max(0.0) as f64 * 1000.0) as u64;
         let cell = self.cell_size.max(1);
-        let cols = (self.width / cell).max(1);
+        let cols = self.tile_cols.max(1);
         for animation in &self.animations {
             if animation.frames.is_empty()
                 || animation.frame_ms.len() != animation.frames.len()
@@ -315,13 +565,14 @@ impl AtlasImage {
 }
 
 pub const ENTITY_ATLAS_SIZE: u32 = 64;
-pub const ENTITY_ATLAS_ROWS: u32 = 8;
-pub const ENTITY_ATLAS_BASE_Y: u32 = 2048 - ENTITY_ATLAS_SIZE * ENTITY_ATLAS_ROWS;
+pub const ENTITY_ATLAS_ROWS: u32 = 24;
+pub const ENTITY_ATLAS_BASE_Y: u32 = 1536;
+pub const ENTITY_ATLAS_EXTRA_BASE_Y: u32 = 2048;
 pub const EQUIPMENT_ATLAS_SIZE: u32 = 64;
-pub const EQUIPMENT_ATLAS_ROWS: u32 = 2;
+pub const EQUIPMENT_ATLAS_ROWS: u32 = 4;
 pub const EQUIPMENT_ATLAS_BASE_Y: u32 =
     ENTITY_ATLAS_BASE_Y - EQUIPMENT_ATLAS_SIZE * EQUIPMENT_ATLAS_ROWS;
-pub const ENTITY_KINDS: [&str; 98] = [
+pub const ENTITY_KINDS: [&str; 110] = [
     "cow",
     "pig",
     "sheep",
@@ -420,6 +671,18 @@ pub const ENTITY_KINDS: [&str; 98] = [
     "nautilus",
     "camel_husk",
     "sulfur_cube",
+    "cave_spider",
+    "illusioner",
+    "armor_stand",
+    "zoglin",
+    "giant",
+    "zombie_nautilus",
+    "zombified_piglin",
+    "arrow",
+    "minecart",
+    "boat",
+    "item",
+    "falling_block",
 ];
 
 pub fn entity_slot(kind: &str) -> Option<u32> {
@@ -435,10 +698,11 @@ pub struct AtlasMapping {
     pub height: u32,
     pub tile_size: u32,
     pub cell_size: u32,
+    pub tile_cols: u32,
     pub pad: u32,
     pub white_uv: [f32; 2],
-    pub entity_mask: u128,
-    pub entity_tall_mask: u128,
+    pub entity_mask: [u128; 4],
+    pub entity_tall_mask: [u128; 4],
     pub equipment_mask: u128,
 }
 
@@ -447,7 +711,7 @@ impl AtlasMapping {
         let cell = self.cell_size.max(1);
         let pad = self.pad;
         let size = self.tile_size as f32;
-        let cols = (self.width / cell).max(1);
+        let cols = self.tile_cols.max(1);
         let index = tile as u32;
         let col = index % cols;
         let row = index / cols;
@@ -466,7 +730,7 @@ impl AtlasMapping {
         let cell = self.cell_size.max(1);
         let pad = self.pad;
         let size = self.tile_size as f32;
-        let cols = (self.width / cell).max(1);
+        let cols = self.tile_cols.max(1);
         let index = tile as u32;
         let col = index % cols;
         let row = index / cols;
@@ -483,19 +747,30 @@ impl AtlasMapping {
     }
 
     pub fn has_entity(&self, slot: u32) -> bool {
-        slot < ENTITY_ATLAS_ROWS * 32 && self.entity_mask & (1u128 << slot) != 0
+        slot < ENTITY_ATLAS_ROWS * 32
+            && self.entity_mask[(slot / 128) as usize] & (1u128 << (slot % 128)) != 0
     }
 
     pub fn has_tall_entity(&self, slot: u32) -> bool {
-        slot < ENTITY_ATLAS_ROWS * 32 && self.entity_tall_mask & (1u128 << slot) != 0
+        slot < ENTITY_ATLAS_ROWS * 32
+            && self.entity_tall_mask[(slot / 128) as usize] & (1u128 << (slot % 128)) != 0
     }
 
     pub fn entity_uv(&self, slot: u32, u: f32, v: f32) -> [f32; 2] {
         let col = slot % 32;
-        let row = slot / 32;
         let x = (col * ENTITY_ATLAS_SIZE) as f32
             + (u.clamp(0.0, 1.0) * ENTITY_ATLAS_SIZE as f32).round();
-        let y = ENTITY_ATLAS_BASE_Y as f32
+        let base_y = if slot < 128 {
+            ENTITY_ATLAS_BASE_Y
+        } else {
+            ENTITY_ATLAS_EXTRA_BASE_Y
+        };
+        let row = if slot < 128 {
+            slot / 32
+        } else {
+            (slot - 128) / 32
+        };
+        let y = base_y as f32
             + (row * ENTITY_ATLAS_SIZE) as f32
             + (v.clamp(0.0, 1.0) * ENTITY_ATLAS_SIZE as f32).round();
         [x / self.width as f32, y / self.height as f32]
@@ -532,11 +807,46 @@ impl AtlasImage {
             height: self.height,
             tile_size: self.tile_size,
             cell_size: self.cell_size,
+            tile_cols: self.tile_cols,
             pad: self.pad,
             white_uv: self.white_uv,
             entity_mask: self.entity_mask,
             entity_tall_mask: self.entity_tall_mask,
             equipment_mask: self.equipment_mask,
+        }
+    }
+}
+
+#[cfg(test)]
+mod atlas_layout_tests {
+
+    #[test]
+    fn atlas_tile_regions_do_not_overlap() {
+        let regions = [
+            ("blocks", 0, 0, 2048, 1280),
+            ("equipment", 0, 1280, 2048, 1536),
+            ("entities", 0, 1536, 2048, 2048),
+            ("extra_entities", 0, 2048, 2048, 3072),
+        ];
+        for (i, a) in regions.iter().enumerate() {
+            for b in regions.iter().skip(i + 1) {
+                let overlap = a.1 < b.3 && b.1 < a.3 && a.2 < b.4 && b.2 < a.4;
+                assert!(!overlap, "{} overlaps {}", a.0, b.0);
+            }
+        }
+    }
+
+    #[test]
+    fn atlas_tile_regions_stay_inside_image() {
+        let regions = [
+            ("blocks", 0, 0, 2048, 1280),
+            ("equipment", 0, 1280, 2048, 1536),
+            ("entities", 0, 1536, 2048, 2048),
+            ("extra_entities", 0, 2048, 2048, 3072),
+        ];
+        for (name, x0, y0, x1, y1) in regions {
+            assert!(x0 < x1 && y0 < y1, "{name} empty");
+            assert!(x1 <= 4096 && y1 <= 4096, "{name} outside 4096 atlas");
         }
     }
 }

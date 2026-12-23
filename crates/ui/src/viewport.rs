@@ -59,6 +59,7 @@ pub struct GpuStats {
     pub gpu_chunks: usize,
     pub queued_uploads: usize,
     pub uploaded_this_frame: usize,
+    pub uploaded_bytes_this_frame: u64,
     pub triangles_drawn: u64,
     pub translucent_triangles_drawn: u64,
     pub translucency: TranslucencyState,
@@ -194,6 +195,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             stats.gpu_chunks = frame.gpu_chunks;
             stats.queued_uploads = frame.queued_uploads;
             stats.uploaded_this_frame = frame.uploaded_this_frame;
+            stats.uploaded_bytes_this_frame = frame.uploaded_bytes_this_frame;
             stats.triangles_drawn = frame.triangles_drawn;
             stats.translucent_triangles_drawn = frame.translucent_triangles_drawn;
             stats.translucency = frame.translucency;

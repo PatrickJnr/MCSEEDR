@@ -743,6 +743,17 @@ pub(super) fn draw_panel_icon(
             painter.circle_stroke(c + egui::vec2(0.0, -2.0), 4.5, stroke);
             painter.line_segment([c + egui::vec2(0.0, 2.5), c + egui::vec2(0.0, 8.5)], stroke);
         }
+        PanelKind::Nearby => {
+            painter.circle_stroke(c, 7.0, stroke);
+            painter.line_segment(
+                [c + egui::vec2(-7.0, 0.0), c + egui::vec2(7.0, 0.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(0.0, -7.0), c + egui::vec2(0.0, 7.0)],
+                stroke,
+            );
+        }
         PanelKind::Display => {
             painter.circle_stroke(c, 8.0, stroke);
             painter.line_segment(

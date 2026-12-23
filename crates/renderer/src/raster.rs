@@ -67,6 +67,57 @@ struct Projected {
     anim: f32,
 }
 
+fn rotate_x_pivot_f64(p: [f64; 3], pivot: [f64; 3], a: f64) -> [f64; 3] {
+    let d = [p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]];
+    let s = a.sin();
+    let c = a.cos();
+    [
+        pivot[0] + d[0],
+        pivot[1] + d[1] * c - d[2] * s,
+        pivot[2] + d[1] * s + d[2] * c,
+    ]
+}
+
+fn rotate_y_pivot_f64(p: [f64; 3], pivot: [f64; 3], a: f64) -> [f64; 3] {
+    let mut d = [p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]];
+    let (s, c) = a.sin_cos();
+    let x = d[0] * c + d[2] * s;
+    let z = -d[0] * s + d[2] * c;
+    d[0] = x;
+    d[2] = z;
+    [pivot[0] + d[0], pivot[1] + d[1], pivot[2] + d[2]]
+}
+
+fn rotate_z_pivot_f64(p: [f64; 3], pivot: [f64; 3], a: f64) -> [f64; 3] {
+    let d = [p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]];
+    let s = a.sin();
+    let c = a.cos();
+    [
+        pivot[0] + d[0] * c - d[1] * s,
+        pivot[1] + d[0] * s + d[1] * c,
+        pivot[2] + d[2],
+    ]
+}
+
+fn rotate_axis_pivot_f64(p: [f64; 3], pivot: [f64; 3], axis: [f64; 3], a: f64) -> [f64; 3] {
+    let d = [p[0] - pivot[0], p[1] - pivot[1], p[2] - pivot[2]];
+    let s = a.sin();
+    let c = a.cos();
+    let len = (axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]).sqrt();
+    let k = [axis[0] / len, axis[1] / len, axis[2] / len];
+    let cross = [
+        k[1] * d[2] - k[2] * d[1],
+        k[2] * d[0] - k[0] * d[2],
+        k[0] * d[1] - k[1] * d[0],
+    ];
+    let dot = k[0] * d[0] + k[1] * d[1] + k[2] * d[2];
+    [
+        pivot[0] + d[0] * c + cross[0] * s + k[0] * dot * (1.0 - c),
+        pivot[1] + d[1] * c + cross[1] * s + k[1] * dot * (1.0 - c),
+        pivot[2] + d[2] * c + cross[2] * s + k[2] * dot * (1.0 - c),
+    ]
+}
+
 const PORTAL_COLORS: [[f32; 3]; 16] = [
     [0.022087, 0.098399, 0.110818],
     [0.011892, 0.095924, 0.089485],
@@ -157,7 +208,7 @@ fn layer_color(
 ) -> [f32; 4] {
     let local_u = u.rem_euclid(1.0);
     let local_v = v.rem_euclid(1.0);
-    if anim < 40.5 {
+    if anim < 50.5 {
         let projected_x = px / screen_width.max(1.0);
         let projected_y = 1.0 - py / screen_height.max(1.0);
         let sky = detail_sample(atlas.end_sky, projected_x, projected_y);
@@ -185,7 +236,7 @@ fn layer_color(
             color[2] += tex[2] * palette[2];
         }
         return [color[0], color[1], color[2], 1.0];
-    } else if anim < 41.5 {
+    } else if anim < 51.5 {
         let uv = [
             (local_u * 2.0).rem_euclid(1.0),
             (local_v * 4.0 + time * 0.15).rem_euclid(1.0),
@@ -197,7 +248,7 @@ fn layer_color(
             tex[2] * 0.95 * 1.2,
             0.72,
         ];
-    } else if anim < 42.5 {
+    } else if anim < 52.5 {
         let uv = [
             local_u.rem_euclid(1.0),
             (local_v * 8.0 + time * 0.3).rem_euclid(1.0),
@@ -209,7 +260,7 @@ fn layer_color(
             tex[2] * 1.0 * 1.4,
             0.55,
         ];
-    } else if anim < 43.5 {
+    } else if anim < 53.5 {
         let uv = [
             (local_u * 1.5 + (time * 0.8 + local_v * 6.0).sin() * 0.03).rem_euclid(1.0),
             (local_v * 1.5 - time * 0.12).rem_euclid(1.0),
@@ -529,7 +580,7 @@ impl Target<'_> {
                 return None;
             }
         }
-        if anim > 39.5 {
+        if anim > 49.5 {
             let atlas = self.atlas.as_ref()?;
             let color = layer_color(
                 atlas,
@@ -882,6 +933,43 @@ pub fn render_gpu_meshes(
             let top = (local_y as f64).fract();
             let anim = vertex.anim;
             let t = options.time as f64;
+            let age = t * 20.0;
+            let pivot = [
+                origin[0] + vertex.anim_pivot[0] as f64,
+                origin[1] + vertex.anim_pivot[1] as f64,
+                origin[2] + vertex.anim_pivot[2] as f64,
+            ];
+            let parent = [
+                origin[0] + vertex.anim_parent[0] as f64,
+                origin[1] + vertex.anim_parent[1] as f64,
+                origin[2] + vertex.anim_parent[2] as f64,
+            ];
+            if anim > 26.9 && anim < 35.5 {
+                let idx = anim - 27.0;
+                let a = -(0.2 * (age * 0.3 + idx as f64).sin() + 0.4);
+                world = rotate_x_pivot_f64(world, pivot, a);
+            } else if anim > 35.5 && anim < 44.5 {
+                let idx = anim - 36.0;
+                let phase = idx as f64 * std::f64::consts::FRAC_PI_4;
+                let axis = [-phase.sin(), 0.0, phase.cos()];
+                let a = (age * 0.2).sin().abs() * std::f64::consts::FRAC_PI_4;
+                world = rotate_axis_pivot_f64(world, pivot, axis, a);
+            } else if anim > 25.5 && anim < 26.35 {
+                let f = age * 7.448451 * 0.017453292;
+                let sign = if anim >= 26.2 { 1.0 } else { -1.0 };
+                let a = sign * f.cos() * 16.0 * 0.017453292;
+                if (anim - 26.1).abs() < 0.05 || (anim - 26.3).abs() < 0.05 {
+                    world = rotate_z_pivot_f64(world, parent, a);
+                }
+                world = rotate_z_pivot_f64(world, pivot, a);
+            } else if anim > 26.35 && anim < 26.6 {
+                let f = age * 7.448451 * 0.017453292;
+                let a = (5.0 + (f * 2.0).cos() * 5.0) * 0.017453292;
+                if anim > 26.45 {
+                    world = rotate_x_pivot_f64(world, parent, a);
+                }
+                world = rotate_x_pivot_f64(world, pivot, a);
+            }
             if anim > 0.5 && anim < 1.5 {
                 world[0] += (t * 1.7 + world[0] * 0.45 + world[2] * 0.3).sin() * 0.075 * top;
                 world[2] += (t * 1.3 + world[2] * 0.5 + world[0] * 0.25).cos() * 0.055 * top;
@@ -949,9 +1037,14 @@ pub fn render_gpu_meshes(
                 world[2] += swing * 0.10 * top;
                 world[1] += swing.max(0.0) * 0.04 * top;
             } else if anim > 21.5 && anim < 22.5 {
-                world[1] += (t * 2.4).sin() * 0.06 * top;
-                world[0] += (t * 2.4).cos() * 0.03 * top;
-                world[2] += (t * 2.4).sin() * 0.03 * top;
+                let peek = 0.5 + 0.5 * (t * 2.0).sin();
+                let f = (0.5 + peek) * std::f64::consts::PI;
+                let lid = (f.sin() - 1.0) * 0.5;
+                world[1] += lid;
+                if peek > 0.3 {
+                    let a = f.sin().powi(4) * std::f64::consts::PI * 0.125;
+                    world = rotate_y_pivot_f64(world, [pivot[0], pivot[1] + lid, pivot[2]], a);
+                }
             } else if anim > 22.5 && anim < 23.5 {
                 let phase = if world[0] > 0.0 {
                     std::f64::consts::PI
@@ -1140,7 +1233,7 @@ impl TargetAlpha<'_> {
         let u = a.uv[0] * pa + b.uv[0] * pb + c.uv[0] * pc;
         let v = a.uv[1] * pa + b.uv[1] * pb + c.uv[1] * pc;
         let anim = a.anim * pa + b.anim * pb + c.anim * pc;
-        if anim > 39.5 {
+        if anim > 49.5 {
             let atlas = self.atlas.as_ref()?;
             let color = layer_color(
                 atlas,
@@ -1629,15 +1722,16 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
+            tile_cols: 64,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
             source: "test".to_string(),
             texture_count: 1,
-            entity_mask: 0,
+            entity_mask: [0; 4],
             animations: Vec::new(),
             layer_tiles: [0; 4],
-            entity_tall_mask: 0,
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
             end_sky: None,
             fx: None,
@@ -1707,12 +1801,13 @@ mod tests {
             mip_levels: vec![pixels],
             tile_size: 16,
             cell_size: 16,
+            tile_cols: 64,
             pad: 0,
             tile_count: 2,
             white_uv: [0.75, 0.25],
             source: "test".to_string(),
             texture_count: 2,
-            entity_mask: 0,
+            entity_mask: [0; 4],
             animations: vec![AtlasAnimation {
                 tile: 1,
                 frames: vec![green, blue],
@@ -1721,7 +1816,7 @@ mod tests {
                 total_ms: 2000,
             }],
             layer_tiles: [2, 2, 2, 2],
-            entity_tall_mask: 0,
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
             end_sky: Some(detail.clone()),
             fx: Some(detail),
@@ -1797,7 +1892,7 @@ mod tests {
         let local = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         let layer_mesh = GpuChunkMesh {
             origin: [0.0, 0.0, 0.0],
-            translucent: quad(41.0, local),
+            translucent: quad(51.0, local),
             ..GpuChunkMesh::default()
         };
         let layer_pixel = at(&render_gpu_meshes(
@@ -1815,7 +1910,7 @@ mod tests {
         );
         let portal_mesh = GpuChunkMesh {
             origin: [0.0, 0.0, 0.0],
-            translucent: quad(40.0, local),
+            translucent: quad(50.0, local),
             ..GpuChunkMesh::default()
         };
         let portal_pixel = at(&render_gpu_meshes(
@@ -1878,15 +1973,16 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
+            tile_cols: 64,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
             source: "test".to_string(),
             texture_count: 1,
-            entity_mask: 0,
+            entity_mask: [0; 4],
             animations: Vec::new(),
             layer_tiles: [0; 4],
-            entity_tall_mask: 0,
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
             end_sky: None,
             fx: None,
@@ -1961,15 +2057,16 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
+            tile_cols: 64,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
             source: "test".to_string(),
             texture_count: 1,
-            entity_mask: 0,
+            entity_mask: [0; 4],
             animations: Vec::new(),
             layer_tiles: [0; 4],
-            entity_tall_mask: 0,
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
             end_sky: None,
             fx: None,

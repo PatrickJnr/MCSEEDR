@@ -6,6 +6,7 @@ pub(super) struct ModelRef {
     pub(super) x: i32,
     pub(super) y: i32,
     pub(super) uvlock: bool,
+    pub(super) variant: Option<(u8, u8, u8)>,
 }
 
 pub(super) fn pick_model_ref(value: &Value) -> Option<ModelRef> {
@@ -29,13 +30,18 @@ pub(super) fn pick_model_ref(value: &Value) -> Option<ModelRef> {
                 x,
                 y,
                 uvlock,
+                variant: None,
             })
         }
         _ => None,
     }
 }
 
-pub(super) fn state_model_refs(definition: &Value, props: &HashMap<&str, &str>) -> Vec<ModelRef> {
+pub(super) fn state_model_refs(
+    definition: &Value,
+    props: &HashMap<&str, &str>,
+    expand_variants: bool,
+) -> Vec<ModelRef> {
     if let Some(variants) = definition.get("variants").and_then(Value::as_object) {
         let mut best: Option<(usize, ModelRef)> = None;
         let mut fallback: Option<ModelRef> = None;
@@ -83,10 +89,19 @@ pub(super) fn state_model_refs(definition: &Value, props: &HashMap<&str, &str>) 
             if !applies {
                 continue;
             }
-            if let Some(apply) = part.get("apply")
-                && let Some(reference) = pick_model_ref(apply)
-            {
-                refs.push(reference);
+            if let Some(apply) = part.get("apply") {
+                if expand_variants && let Some(items) = apply.as_array() {
+                    let options = items.len().min(4) as u8;
+                    let part_index = refs.len().min(7) as u8;
+                    for (option, item) in items.iter().take(4).enumerate() {
+                        if let Some(mut reference) = pick_model_ref(item) {
+                            reference.variant = Some((part_index, option as u8, options));
+                            refs.push(reference);
+                        }
+                    }
+                } else if let Some(reference) = pick_model_ref(apply) {
+                    refs.push(reference);
+                }
             }
         }
         return refs;
@@ -744,7 +759,10 @@ pub(super) fn pick_model(value: &Value) -> Option<String> {
 
 pub(super) fn normalize_model_ref(model_ref: &str) -> String {
     let stripped = model_ref.strip_prefix("minecraft:").unwrap_or(model_ref);
-    if stripped.starts_with("block/") || stripped.starts_with("builtin/") {
+    if stripped.starts_with("block/")
+        || stripped.starts_with("builtin/")
+        || stripped.starts_with("item/")
+    {
         stripped.to_string()
     } else {
         format!("block/{stripped}")

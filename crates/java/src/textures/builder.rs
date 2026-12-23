@@ -1,5 +1,126 @@
 use super::*;
 
+struct ItemChoice {
+    model: String,
+    special: Option<String>,
+}
+
+fn select_item_choice(value: &Value, active: bool, progress: f32) -> Option<ItemChoice> {
+    let raw_kind = value.get("type").and_then(Value::as_str).unwrap_or("");
+    let kind = raw_kind.strip_prefix("minecraft:").unwrap_or(raw_kind);
+    match kind {
+        "model" => value
+            .get("model")
+            .and_then(Value::as_str)
+            .map(|model| ItemChoice {
+                model: model.to_string(),
+                special: None,
+            }),
+        "condition" => {
+            let property = value.get("property").and_then(Value::as_str).unwrap_or("");
+            let state = if property.contains("display_context") {
+                false
+            } else {
+                active
+            };
+            let branch = if state { "on_true" } else { "on_false" };
+            value
+                .get(branch)
+                .and_then(|branch| select_item_choice(branch, active, progress))
+        }
+        "range_dispatch" => {
+            let mut chosen = None;
+            if let Some(entries) = value.get("entries").and_then(Value::as_array) {
+                let mut threshold = f32::NEG_INFINITY;
+                for entry in entries {
+                    let value = entry
+                        .get("threshold")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0) as f32;
+                    if progress >= value && value >= threshold {
+                        threshold = value;
+                        chosen = entry.get("model");
+                    }
+                }
+            }
+            chosen
+                .or_else(|| value.get("fallback"))
+                .and_then(|branch| select_item_choice(branch, active, progress))
+        }
+        "select" => {
+            let property = value.get("property").and_then(Value::as_str).unwrap_or("");
+            let mut chosen = None;
+            if property.contains("display_context")
+                && let Some(cases) = value.get("cases").and_then(Value::as_array)
+            {
+                for case in cases {
+                    let matches = match case.get("when") {
+                        Some(Value::String(name)) => name == "thirdperson",
+                        Some(Value::Array(names)) => names
+                            .iter()
+                            .any(|name| name.as_str() == Some("thirdperson")),
+                        _ => false,
+                    };
+                    if matches {
+                        chosen = case.get("model");
+                        break;
+                    }
+                }
+            }
+            chosen
+                .or_else(|| value.get("fallback"))
+                .and_then(|branch| select_item_choice(branch, active, progress))
+        }
+        "special" => {
+            let model = value.get("base").and_then(Value::as_str)?.to_string();
+            let special = value
+                .get("model")
+                .and_then(|model| model.get("type"))
+                .and_then(Value::as_str)
+                .map(|kind| kind.strip_prefix("minecraft:").unwrap_or(kind).to_string());
+            Some(ItemChoice { model, special })
+        }
+        _ => item_definition_model(value).map(|model| ItemChoice {
+            model: model.to_string(),
+            special: None,
+        }),
+    }
+}
+
+fn collect_item_thresholds(value: &Value, out: &mut Vec<f32>) {
+    if let Some(entries) = value.get("entries").and_then(Value::as_array) {
+        for entry in entries {
+            if let Some(threshold) = entry.get("threshold").and_then(Value::as_f64) {
+                out.push(threshold as f32);
+            }
+            if let Some(model) = entry.get("model") {
+                collect_item_thresholds(model, out);
+            }
+        }
+    }
+    for key in ["on_true", "on_false", "fallback"] {
+        if let Some(branch) = value.get(key) {
+            collect_item_thresholds(branch, out);
+        }
+    }
+}
+
+fn item_definition_model(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            if let Some(model) = map.get("model").and_then(Value::as_str) {
+                return Some(model);
+            }
+            if let Some(base) = map.get("base").and_then(Value::as_str) {
+                return Some(base);
+            }
+            map.values().find_map(item_definition_model)
+        }
+        Value::Array(items) => items.iter().find_map(item_definition_model),
+        _ => None,
+    }
+}
+
 pub(super) struct AnimationFrames {
     frames: Vec<Vec<u8>>,
     frame_ms: Vec<u32>,
@@ -9,8 +130,10 @@ pub(super) struct AnimationFrames {
 
 #[derive(Clone, Default)]
 pub(super) struct RawModel {
+    pub(super) special: Option<String>,
     pub(super) textures: HashMap<String, String>,
     pub(super) elements: Option<Vec<Value>>,
+    pub(super) display: HashMap<String, Value>,
     pub(super) cross: bool,
     pub(super) tinted_cross: bool,
     pub(super) leaves: bool,
@@ -27,6 +150,9 @@ pub(super) struct Builder {
     appearances: HashMap<String, BlockAppearance>,
     blockstates: HashMap<String, Value>,
     model_cache: HashMap<String, Option<RawModel>>,
+    item_models: HashMap<String, RawModel>,
+    item_pull_models: HashMap<String, Vec<(f32, RawModel)>>,
+    item_charge_models: HashMap<String, Vec<(u8, RawModel)>>,
     texture_count: u32,
     source: String,
     has_models: bool,
@@ -54,6 +180,9 @@ impl Builder {
             appearances: HashMap::new(),
             blockstates: HashMap::new(),
             model_cache: HashMap::new(),
+            item_models: HashMap::new(),
+            item_pull_models: HashMap::new(),
+            item_charge_models: HashMap::new(),
             texture_count: 0,
             source,
             has_models: false,
@@ -156,6 +285,7 @@ impl Builder {
                     self.appearances.insert(block.clone(), appearance);
                 }
             }
+            self.load_item_models();
         } else {
             self.load_legacy_tiles();
         }
@@ -295,6 +425,7 @@ impl Builder {
             mip_levels,
             tile_size: TILE_SIZE,
             cell_size: ATLAS_CELL,
+            tile_cols: 2048 / ATLAS_CELL,
             pad: ATLAS_PAD,
             tile_count: self.next_tile,
             white_uv: [white_u, white_v],
@@ -310,11 +441,14 @@ impl Builder {
             clouds,
             celestial: Some(celestial),
         };
-        Some(Arc::new(BlockTextures {
+        let textures = Arc::new(BlockTextures {
             atlas,
             appearances: std::mem::take(&mut self.appearances),
             states: std::mem::take(&mut self.blockstates),
             defs: self.model_cache.clone(),
+            item_models: std::mem::take(&mut self.item_models),
+            item_pull_models: std::mem::take(&mut self.item_pull_models),
+            item_charge_models: std::mem::take(&mut self.item_charge_models),
             tiles: self.tiles.clone(),
             state_cache: Mutex::new(HashMap::new()),
             source: self.source.clone(),
@@ -325,7 +459,14 @@ impl Builder {
             foliage_colormap: self.foliage_colormap.take(),
             dry_foliage_colormap: self.dry_foliage_colormap.take(),
             legacy: !self.has_models,
-        }))
+        });
+        mcseedr_core::install_item_models(
+            textures.item_models_by_code(),
+            textures.item_pull_models_by_code(),
+            textures.item_charge_models_by_code(),
+        );
+        mcseedr_core::install_block_models(textures.block_models_by_code());
+        Some(textures)
     }
 
     fn load_legacy_tiles(&mut self) {
@@ -350,6 +491,121 @@ impl Builder {
         for name in names {
             let _ = self.tile_for_texture(&name);
         }
+    }
+
+    fn load_item_models(&mut self) {
+        let mut ids: Vec<String> = Vec::new();
+        let mut roots: Vec<&Root> = self.overrides.iter().collect();
+        roots.push(&self.asset_root);
+        if let Some(root) = &self.model_root {
+            roots.push(root);
+        }
+        for root in roots {
+            for entry in root.list("assets/minecraft/items/") {
+                if let Some(name) = entry
+                    .strip_prefix("assets/minecraft/items/")
+                    .and_then(|rest| rest.strip_suffix(".json"))
+                {
+                    ids.push(name.to_string());
+                }
+            }
+            for entry in root.list("items/") {
+                if let Some(name) = entry
+                    .strip_prefix("items/")
+                    .and_then(|rest| rest.strip_suffix(".json"))
+                {
+                    ids.push(name.to_string());
+                }
+            }
+        }
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            let rels = [
+                format!("assets/minecraft/items/{id}.json"),
+                format!("items/{id}.json"),
+            ];
+            let Some(bytes) = rels.iter().find_map(|rel| self.read_model(rel)) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let Some(root) = json.get("model") else {
+                continue;
+            };
+            if let Some(choice) = select_item_choice(root, false, 0.0)
+                && let Some(raw) = self.load_item_choice(choice)
+            {
+                self.item_models.insert(id.clone(), raw);
+            }
+            let mut thresholds = Vec::new();
+            collect_item_thresholds(root, &mut thresholds);
+            thresholds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            thresholds.dedup_by(|a, b| (*a - *b).abs() < 0.0001);
+            thresholds.insert(0, 0.0);
+            let mut pulls = Vec::new();
+            for progress in thresholds {
+                if let Some(choice) = select_item_choice(root, true, progress)
+                    && let Some(raw) = self.load_item_choice(choice)
+                    && pulls
+                        .last()
+                        .map(|(_, last): &(f32, RawModel)| {
+                            last.textures != raw.textures || last.elements != raw.elements
+                        })
+                        .unwrap_or(true)
+                {
+                    pulls.push((progress, raw));
+                }
+            }
+            if !pulls.is_empty() {
+                self.item_pull_models.insert(id.clone(), pulls);
+            }
+            let mut charged = Vec::new();
+            if let Some(cases) = root
+                .get("cases")
+                .or_else(|| {
+                    root.get("fallback")
+                        .and_then(|fallback| fallback.get("cases"))
+                })
+                .and_then(Value::as_array)
+            {
+                for case in cases {
+                    let kind = match case.get("when") {
+                        Some(Value::String(name)) if name == "arrow" => 1u8,
+                        Some(Value::String(name)) if name == "rocket" => 2u8,
+                        _ => continue,
+                    };
+                    if let Some(model) = case.get("model")
+                        && let Some(choice) = select_item_choice(model, false, 0.0)
+                        && let Some(raw) = self.load_item_choice(choice)
+                    {
+                        charged.push((kind, raw));
+                    }
+                }
+            }
+            if !charged.is_empty() {
+                self.item_charge_models.insert(id, charged);
+            }
+        }
+    }
+
+    fn load_item_choice(&mut self, choice: ItemChoice) -> Option<RawModel> {
+        let mut raw = self.model(&normalize_model_ref(&choice.model))?;
+        if let Some(special) = choice.special {
+            let texture = match special.as_str() {
+                "shield" => "entity/shield/shield_base",
+                "trident" => "entity/trident/trident",
+                _ => "",
+            };
+            if !texture.is_empty() {
+                raw.textures
+                    .insert("layer0".to_string(), texture.to_string());
+            }
+            raw.special = Some(special);
+        }
+        self.preload_model_tiles(&raw);
+        Some(raw)
     }
 
     fn preload_model_tiles(&mut self, raw: &RawModel) {
@@ -805,7 +1061,7 @@ impl Builder {
         };
         let tile = self.next_tile;
         let cell = ATLAS_CELL;
-        let cols = ATLAS_SIZE / cell;
+        let cols = 2048 / cell;
         let max_tiles = cols * (ENTITY_ATLAS_BASE_Y / cell);
         if tile >= max_tiles {
             return None;
@@ -847,10 +1103,22 @@ impl Builder {
             }
             return None;
         }
-        let rels = [
-            format!("assets/minecraft/textures/block/{name}.png"),
-            format!("assets/minecraft/textures/blocks/{name}.png"),
-        ];
+        let rels = if let Some(item) = name.strip_prefix("item/") {
+            vec![
+                format!("assets/minecraft/textures/item/{item}.png"),
+                format!("textures/item/{item}.png"),
+            ]
+        } else if let Some(entity) = name.strip_prefix("entity/") {
+            vec![
+                format!("assets/minecraft/textures/entity/{entity}.png"),
+                format!("textures/entity/{entity}.png"),
+            ]
+        } else {
+            vec![
+                format!("assets/minecraft/textures/block/{name}.png"),
+                format!("assets/minecraft/textures/blocks/{name}.png"),
+            ]
+        };
         for root in &self.overrides {
             for rel in &rels {
                 if let Some(data) = root.read(rel) {
@@ -925,6 +1193,8 @@ impl Builder {
             format!("assets/minecraft/textures/entity/{rel}"),
             format!("textures/entity/{rel}"),
             format!("entity/{rel}"),
+            format!("assets/minecraft/textures/{rel}"),
+            format!("textures/{rel}"),
         ];
         for root in &self.overrides {
             for path in &rels {
@@ -941,10 +1211,10 @@ impl Builder {
         None
     }
 
-    fn load_entity_textures(&mut self) -> (u128, u128) {
+    fn load_entity_textures(&mut self) -> ([u128; 4], [u128; 4]) {
         let size = ENTITY_ATLAS_SIZE as usize;
-        let mut mask = 0u128;
-        let mut tall_mask = 0u128;
+        let mut mask = [0u128; 4];
+        let mut tall_mask = [0u128; 4];
         let overlays: [(usize, &str); 10] = [
             (7, "villager/type/plains.png"),
             (12, "enderman/enderman_eyes.png"),
@@ -984,9 +1254,9 @@ impl Builder {
                 let src = y * size * 4;
                 self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
             }
-            mask |= 1u128 << slot;
+            mask[slot / 128] |= 1u128 << (slot % 128);
             if height > 32 {
-                tall_mask |= 1u128 << slot;
+                tall_mask[slot / 128] |= 1u128 << (slot % 128);
             }
         }
         for (slot, path) in SPECIAL_ENTITY_PATHS {
@@ -1003,7 +1273,30 @@ impl Builder {
                 let src = y * size * 4;
                 self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
             }
-            mask |= 1u128 << slot;
+            mask[slot as usize / 128] |= 1u128 << (slot % 128);
+        }
+        for (slot, path) in crate::textures::entities::extra_entity_slots() {
+            let col = (slot - 128) % 32;
+            let row = (slot - 128) / 32;
+            let origin_x = col as usize * size;
+            let origin_y = mcseedr_core::ENTITY_ATLAS_EXTRA_BASE_Y as usize + row as usize * size;
+            let Some(bytes) = self.read_entity_png(path) else {
+                eprintln!("missing extra entity texture slot {slot}: {path}");
+                continue;
+            };
+            let Some((pixels, _, height)) = decode_png_fit(&bytes, size) else {
+                eprintln!("missing extra entity texture slot {slot}: {path} decode failed");
+                continue;
+            };
+            for y in 0..size {
+                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
+                let src = y * size * 4;
+                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
+            }
+            mask[slot as usize / 128] |= 1u128 << (slot % 128);
+            if height > 32 {
+                tall_mask[slot as usize / 128] |= 1u128 << (slot % 128);
+            }
         }
         for (index, name) in mcseedr_core::BANNER_PATTERNS.iter().enumerate() {
             let path = format!("banner/{name}.png");
@@ -1063,7 +1356,7 @@ impl Builder {
         let cell = ATLAS_CELL as usize;
         let pad = ATLAS_PAD as usize;
         let size = TILE_SIZE as usize;
-        let cols = (ATLAS_SIZE / ATLAS_CELL) as usize;
+        let cols = (2048 / ATLAS_CELL) as usize;
         let col = tile as usize % cols;
         let row = tile as usize / cols;
         let origin_x = col * cell;

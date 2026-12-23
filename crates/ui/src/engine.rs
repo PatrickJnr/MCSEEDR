@@ -205,6 +205,9 @@ impl McseedrApp {
                     .as_deref()
                     .and_then(BlockTextures::load_from_client_jar)
                     .or_else(BlockTextures::load);
+                if let Some(textures) = loaded.as_ref() {
+                    cache_data::store_atlas_cache(&version_id, &textures.atlas);
+                }
                 let _ = tx.send(loaded);
             });
         ctx.request_repaint();
@@ -283,8 +286,28 @@ impl McseedrApp {
         self.screenshot_rx = Some(rx);
         ctx.request_screenshot(move |image| {
             let message = match save_color_image_png(&image, &dir, &seed, &version) {
-                Ok(path) => format!("Screenshot saved: {}", path.display()),
-                Err(err) => format!("Screenshot failed: {err}"),
+                Ok(path) => {
+                    if let Ok(out) = std::env::var("MCSEEDR_SHOT_OUTPUT") {
+                        match std::fs::copy(&path, &out) {
+                            Ok(_) => {
+                                eprintln!("SHOT SAVED {out}");
+                                std::process::exit(0);
+                            }
+                            Err(err) => {
+                                eprintln!("SHOT FAILED copy {out}: {err}");
+                                std::process::exit(3);
+                            }
+                        }
+                    }
+                    format!("Screenshot saved: {}", path.display())
+                }
+                Err(err) => {
+                    if std::env::var_os("MCSEEDR_SHOT_OUTPUT").is_some() {
+                        eprintln!("SHOT FAILED save: {err}");
+                        std::process::exit(3);
+                    }
+                    format!("Screenshot failed: {err}")
+                }
             };
             let _ = tx.send(message);
             repaint.request_repaint();
@@ -1482,7 +1505,10 @@ impl McseedrApp {
             }
         }
         if let Some(autoplay) = &mut self.autoplay {
-            autoplay.frames.push(dt);
+            let warming = autoplay.stage == 86 && autoplay.start.elapsed().as_secs_f32() < 7.0;
+            if !warming {
+                autoplay.frames.push(dt);
+            }
         }
         if self.world_active && self.continuous {
             self.frame_times.push_back(dt);

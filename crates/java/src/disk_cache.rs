@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 11;
+pub const CHUNK_CACHE_REVISION: u32 = 17;
 pub const MESH_CACHE_REVISION: u32 = 3;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
@@ -35,6 +35,7 @@ pub struct ChunkCacheStats {
 pub struct ChunkDiskCache {
     root: PathBuf,
     mesh_root: PathBuf,
+    entity_root: PathBuf,
     max_bytes: u64,
     ops: Arc<AtomicU64>,
     trim_lock: Arc<Mutex<()>>,
@@ -98,6 +99,7 @@ impl ChunkDiskCache {
         Self {
             root: base_cache_dir.join("chunk-cache"),
             mesh_root: base_cache_dir.join("mesh-cache"),
+            entity_root: base_cache_dir.join("entity-captures"),
             max_bytes,
             ops: Arc::new(AtomicU64::new(0)),
             trim_lock: Arc::new(Mutex::new(())),
@@ -118,13 +120,41 @@ impl ChunkDiskCache {
             return None;
         }
         let bytes = fs::read(self.path_for(key)).ok()?;
-        decode_chunk_file(&bytes)
+        let chunk = decode_chunk_file(&bytes)?;
+        self.store_entity_capture(key, &chunk);
+        Some(chunk)
+    }
+
+    fn store_entity_capture(&self, key: &str, chunk: &ChunkData) {
+        if chunk.entities.is_empty() {
+            return;
+        }
+        let shard = key.get(0..2).unwrap_or("00");
+        let parent = self.entity_root.join(shard);
+        if fs::create_dir_all(&parent).is_err() {
+            return;
+        }
+        let path = parent.join(format!("{key}.ent"));
+        let bytes = encode_entity_capture(chunk);
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
+        if fs::write(&temp, &bytes).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        if fs::rename(&temp, &path).is_err() {
+            let _ = fs::remove_file(&path);
+            if fs::rename(&temp, &path).is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+        }
     }
 
     pub fn store(&self, key: &str, chunk: &ChunkData) {
         if !valid_cache_key(key) {
             return;
         }
+        self.store_entity_capture(key, chunk);
         let bytes = encode_chunk_file(chunk);
         let path = self.path_for(key);
         let Some(parent) = path.parent() else {
@@ -323,7 +353,7 @@ impl ChunkDiskCache {
     }
 
     pub fn clear(&self) -> std::io::Result<()> {
-        for dir in [&self.root, &self.mesh_root] {
+        for dir in [&self.root, &self.mesh_root, &self.entity_root] {
             match fs::remove_dir_all(dir) {
                 Ok(()) => {}
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -768,6 +798,25 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.f32(entity.yaw);
         writer.u8(entity.biome);
         writer.u8(entity.collar);
+        writer.u8(entity.variant);
+        writer.u8(entity.marking);
+        writer.u8(entity.color);
+        writer.u8(entity.flags);
+        writer.u8(entity.strength);
+        for item in entity.equipment {
+            writer.u8(item);
+        }
+        for item in entity.held_items {
+            writer.u32(item);
+        }
+        for item in entity.held_use {
+            writer.f32(item);
+        }
+        for item in entity.held_charge {
+            writer.u8(item);
+        }
+        writer.u32(entity.carried);
+        writer.f32(entity.age);
     }
     writer.bytes
 }
@@ -975,7 +1024,35 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let yaw = reader.f32()?;
         let biome = reader.u8()?;
         let collar = reader.u8()?;
-        if !ex.is_finite() || !ey.is_finite() || !ez.is_finite() || !yaw.is_finite() {
+        let variant = reader.u8()?;
+        let marking = reader.u8()?;
+        let color = reader.u8()?;
+        let flags = reader.u8()?;
+        let strength = reader.u8()?;
+        let mut equipment = [0u8; 8];
+        for item in &mut equipment {
+            *item = reader.u8()?;
+        }
+        let mut held_items = [0u32; 2];
+        for item in &mut held_items {
+            *item = reader.u32()?;
+        }
+        let mut held_use = [0.0f32; 2];
+        for item in &mut held_use {
+            *item = reader.f32()?;
+        }
+        let mut held_charge = [0u8; 2];
+        for item in &mut held_charge {
+            *item = reader.u8()?;
+        }
+        let carried = reader.u32()?;
+        let age = reader.f32()?;
+        if !ex.is_finite()
+            || !ey.is_finite()
+            || !ez.is_finite()
+            || !yaw.is_finite()
+            || !age.is_finite()
+        {
             return None;
         }
         entities.push(SimpleEntity {
@@ -986,6 +1063,17 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             yaw,
             biome,
             collar,
+            variant,
+            marking,
+            color,
+            flags,
+            strength,
+            equipment,
+            held_items,
+            held_use,
+            held_charge,
+            carried,
+            age,
         });
     }
     if reader.offset != bytes.len() {
@@ -1005,6 +1093,41 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         block_entities,
         entities,
     })
+}
+
+fn encode_entity_capture(chunk: &ChunkData) -> Vec<u8> {
+    let mut writer = Writer::new();
+    writer.bytes.extend_from_slice(b"ENT1");
+    writer.u32(chunk.entities.len().min(u32::MAX as usize) as u32);
+    for entity in chunk.entities.iter().take(u32::MAX as usize) {
+        writer.string(&entity.kind);
+        writer.f32(entity.x);
+        writer.f32(entity.y);
+        writer.f32(entity.z);
+        writer.f32(entity.yaw);
+        writer.u8(entity.biome);
+        writer.u8(entity.collar);
+        writer.u8(entity.variant);
+        writer.u8(entity.marking);
+        writer.u8(entity.color);
+        writer.u8(entity.flags);
+        writer.u8(entity.strength);
+        for byte in entity.equipment {
+            writer.u8(byte);
+        }
+        for item in entity.held_items {
+            writer.u32(item);
+        }
+        for item in entity.held_use {
+            writer.f32(item);
+        }
+        for item in entity.held_charge {
+            writer.u8(item);
+        }
+        writer.u32(entity.carried);
+        writer.f32(entity.age);
+    }
+    writer.bytes
 }
 
 fn encode_chunk_file(chunk: &ChunkData) -> Vec<u8> {

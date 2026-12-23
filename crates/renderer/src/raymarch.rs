@@ -13,10 +13,12 @@ pub const RAYMARCH_FLAG_BOX: u32 = 64;
 pub const RAYMARCH_FLAG_BOX_TWO: u32 = 128;
 pub const RAYMARCH_FLAG_MODEL: u32 = 65536;
 pub const RAYMARCH_FLAG_PLANT: u32 = 131072;
+pub const RAYMARCH_FLAG_ENTITY: u32 = 262144;
 
 pub const RAY_QUAD_CUTOUT: u32 = 1;
 pub const RAY_QUAD_SMOKE: u32 = 2;
 pub const RAY_QUAD_ENTITY: u32 = 4;
+pub const RAY_QUAD_EQUIPMENT: u32 = 8;
 
 pub const RAYMARCH_BRICK: u32 = 16;
 pub const RAYMARCH_BRICK_VOXELS: usize = 4096;
@@ -57,8 +59,10 @@ pub struct RayQuad {
     pub qflags: u32,
 }
 
+#[derive(Clone)]
 pub struct RaymarchWorld {
     pub id: u64,
+    pub pose_generation: u64,
     pub origin: [i32; 3],
     pub size: [u32; 3],
     pub brick_dims: [u32; 3],
@@ -72,6 +76,7 @@ impl RaymarchWorld {
     pub fn empty() -> Self {
         Self {
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
+            pose_generation: 0,
             origin: [0, 0, 0],
             size: [16, 16, 16],
             brick_dims: [1, 1, 1],
@@ -128,6 +133,10 @@ impl RaymarchWorldBuilder {
             material_ids: HashMap::new(),
             quads: Vec::new(),
         }
+    }
+
+    pub fn quad_count(&self) -> usize {
+        self.quads.len()
     }
 
     pub fn add_quads(&mut self, quads: &[RayQuad]) -> (u32, u32) {
@@ -197,6 +206,7 @@ impl RaymarchWorldBuilder {
     pub fn finish(self) -> RaymarchWorld {
         RaymarchWorld {
             id: NEXT_WORLD_ID.fetch_add(1, Ordering::Relaxed),
+            pose_generation: 0,
             origin: self.origin,
             size: self.size,
             brick_dims: self.brick_dims,
@@ -361,6 +371,16 @@ fn pack_rgb_bytes(rgb: [u8; 3]) -> u32 {
     (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2])
 }
 
+fn raymarch_rotate_item(point: [f32; 3], rotation: [f32; 3]) -> [f32; 3] {
+    let mut p = point;
+    let (sx, cx) = rotation[0].to_radians().sin_cos();
+    p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
+    let (sy, cy) = rotation[1].to_radians().sin_cos();
+    p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
+    let (sz, cz) = rotation[2].to_radians().sin_cos();
+    [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]]
+}
+
 fn model_quad(quad: &ModelQuad, tint: [u8; 3]) -> RayQuad {
     let tint_pack = if quad.tint_index >= 0 {
         pack_rgb_bytes(tint)
@@ -404,6 +424,578 @@ fn model_quad(quad: &ModelQuad, tint: [u8; 3]) -> RayQuad {
         shade: quad.shade,
         qflags: RAY_QUAD_CUTOUT | if entity { RAY_QUAD_ENTITY } else { 0 },
     }
+}
+
+const ENTITY_FACES: [[[f32; 3]; 4]; 6] = [
+    [
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 1.0, 0.0],
+        [1.0, 1.0, 1.0],
+    ],
+    [
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [0.0, 1.0, 0.0],
+    ],
+    [
+        [0.0, 1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ],
+    [
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ],
+    [
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [0.0, 1.0, 1.0],
+    ],
+    [
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 1.0, 0.0],
+    ],
+];
+
+fn entity_rotate(point: [f32; 3], pivot: [f32; 3], rot: [f32; 3]) -> [f32; 3] {
+    let mut p = [
+        point[0] - pivot[0],
+        point[1] - pivot[1],
+        point[2] - pivot[2],
+    ];
+    let (sx, cx) = rot[0].sin_cos();
+    let y = p[1] * cx - p[2] * sx;
+    let z = p[1] * sx + p[2] * cx;
+    p[1] = y;
+    p[2] = z;
+    let (sy, cy) = rot[1].sin_cos();
+    let x = p[0] * cy + p[2] * sy;
+    let z = -p[0] * sy + p[2] * cy;
+    p[0] = x;
+    p[2] = z;
+    let (sz, cz) = rot[2].sin_cos();
+    let x = p[0] * cz - p[1] * sz;
+    let y = p[0] * sz + p[1] * cz;
+    p[0] = x;
+    p[1] = y;
+    [p[0] + pivot[0], p[1] + pivot[1], p[2] + pivot[2]]
+}
+
+fn entity_static_rot(part: &crate::entity_model::TexturedPart) -> [f32; 3] {
+    let mut rot = part.rot;
+    match part.anim {
+        a if a > 26.9 && a < 35.5 => {
+            let idx = a - 27.0;
+            rot[0] = -(0.2 * idx.sin() + 0.4);
+        }
+        a if a > 25.5 && a < 26.35 => {
+            let sign = if a >= 26.2 { 1.0 } else { -1.0 };
+            rot[2] += sign * 16.0 * 0.017453292;
+        }
+        a if a > 26.35 && a < 26.6 => {
+            rot[0] += -10.0 * 0.017453292;
+        }
+        _ => {}
+    }
+    rot
+}
+
+pub fn entity_ray_quads(
+    kind: &str,
+    slot: u32,
+    x: f32,
+    y: f32,
+    z: f32,
+    yaw_deg: f32,
+) -> Vec<RayQuad> {
+    let entity = mcseedr_core::SimpleEntity::new(kind, x, y, z, yaw_deg);
+    entity_ray_quads_with(&entity, slot, 0.0)
+}
+
+pub fn entity_ray_quads_entity(entity: &mcseedr_core::SimpleEntity) -> Vec<RayQuad> {
+    entity_ray_quads_entity_at(entity, 0.0)
+}
+
+pub fn entity_ray_quads_entity_at(entity: &mcseedr_core::SimpleEntity, time: f32) -> Vec<RayQuad> {
+    if entity.kind == "item" {
+        return item_entity_ray_quads(entity);
+    }
+    if entity.kind == "falling_block" {
+        return falling_block_ray_quads(entity);
+    }
+    let Some(slot) = mcseedr_core::entity_slot(&entity.kind) else {
+        return Vec::new();
+    };
+    entity_ray_quads_with(entity, slot, time)
+}
+
+type ItemEntityRayQuad = ([[f32; 3]; 4], [[f32; 2]; 4], f32, u16, bool);
+
+fn item_entity_ray_quads(entity: &mcseedr_core::SimpleEntity) -> Vec<RayQuad> {
+    let Some(model) = mcseedr_core::item_model(entity.carried) else {
+        return Vec::new();
+    };
+    let transform = model.ground;
+    let translation = [
+        (transform.translation[0] * 0.0625).clamp(-5.0, 5.0),
+        (transform.translation[1] * 0.0625).clamp(-5.0, 5.0),
+        (transform.translation[2] * 0.0625).clamp(-5.0, 5.0),
+    ];
+    let place = |corner: [f32; 3]| -> [f32; 3] {
+        let scaled = [
+            (corner[0] - 0.5) * transform.scale[0],
+            (corner[1] - 0.5) * transform.scale[1],
+            (corner[2] - 0.5) * transform.scale[2],
+        ];
+        let rotated = raymarch_rotate_item(scaled, transform.rotation);
+        [
+            rotated[0] + translation[0],
+            rotated[1] + translation[1],
+            rotated[2] + translation[2],
+        ]
+    };
+    let mut quads: Vec<ItemEntityRayQuad> = Vec::new();
+    if !model.quads.is_empty() {
+        for quad in &model.quads {
+            let mut corners = [[0.0f32; 3]; 4];
+            let mut uvs = [[0.0f32; 2]; 4];
+            for index in 0..4 {
+                corners[index] = place(quad.corners[index]);
+                uvs[index] = quad.uv[index];
+            }
+            quads.push((corners, uvs, quad.shade, quad.tile, false));
+        }
+    } else if let Some(tile) = model.fallback_tile {
+        let local = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut corners = [[0.0f32; 3]; 4];
+        let mut uvs = [[0.0f32; 2]; 4];
+        for (index, [u, v]) in local.into_iter().enumerate() {
+            corners[index] = place([u, v, 0.5]);
+            uvs[index] = [u, if index < 2 { 1.0 } else { 0.0 }];
+        }
+        quads.push((corners, uvs, 1.0, tile, true));
+    } else {
+        return Vec::new();
+    }
+    let min_y = quads
+        .iter()
+        .flat_map(|quad| quad.0.iter())
+        .map(|corner| corner[1])
+        .fold(f32::INFINITY, f32::min);
+    let bob = (entity.age / 10.0).sin() * 0.1 + 0.1;
+    let offset = -min_y + 0.0625 + bob;
+    let spin = entity.age / 20.0;
+    let (sy, cy) = spin.sin_cos();
+    let mut out = Vec::new();
+    for (corners, uvs, shade, tile, double_sided) in quads {
+        let mut world = [[0.0f32; 4]; 4];
+        for index in 0..4 {
+            let corner = corners[index];
+            world[index] = [
+                entity.x + corner[0] * cy - corner[2] * sy,
+                entity.y + corner[1] + offset,
+                entity.z + corner[0] * sy + corner[2] * cy,
+                1.0,
+            ];
+        }
+        out.push(RayQuad {
+            c0: world[0],
+            c1: world[1],
+            c2: world[2],
+            c3: world[3],
+            uv0: [uvs[0][0], uvs[0][1], uvs[1][0], uvs[1][1]],
+            uv1: [uvs[3][0], uvs[3][1], uvs[2][0], uvs[2][1]],
+            tile: u32::from(tile),
+            tint: 0x00ff_ffff,
+            shade,
+            qflags: RAY_QUAD_CUTOUT,
+        });
+        if double_sided {
+            let reversed = [world[3], world[2], world[1], world[0]];
+            let reversed_uvs = [uvs[3], uvs[2], uvs[1], uvs[0]];
+            out.push(RayQuad {
+                c0: reversed[0],
+                c1: reversed[1],
+                c2: reversed[2],
+                c3: reversed[3],
+                uv0: [
+                    reversed_uvs[0][0],
+                    reversed_uvs[0][1],
+                    reversed_uvs[1][0],
+                    reversed_uvs[1][1],
+                ],
+                uv1: [
+                    reversed_uvs[3][0],
+                    reversed_uvs[3][1],
+                    reversed_uvs[2][0],
+                    reversed_uvs[2][1],
+                ],
+                tile: u32::from(tile),
+                tint: 0x00ff_ffff,
+                shade,
+                qflags: RAY_QUAD_CUTOUT,
+            });
+        }
+    }
+    out
+}
+
+fn falling_block_ray_quads(entity: &mcseedr_core::SimpleEntity) -> Vec<RayQuad> {
+    let Some(model) = mcseedr_core::block_model_state(entity.carried) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for quad in &model.quads {
+        let mut corners = [[0.0f32; 4]; 4];
+        for index in 0..4 {
+            let corner = quad.corners[index];
+            corners[index] = [
+                entity.x - 0.5 + corner[0],
+                entity.y + corner[1],
+                entity.z - 0.5 + corner[2],
+                1.0,
+            ];
+        }
+        out.push(RayQuad {
+            c0: corners[0],
+            c1: corners[1],
+            c2: corners[2],
+            c3: corners[3],
+            uv0: [quad.uv[0][0], quad.uv[0][1], quad.uv[1][0], quad.uv[1][1]],
+            uv1: [quad.uv[3][0], quad.uv[3][1], quad.uv[2][0], quad.uv[2][1]],
+            tile: u32::from(quad.tile),
+            tint: 0x00ff_ffff,
+            shade: quad.shade,
+            qflags: RAY_QUAD_CUTOUT,
+        });
+    }
+    out
+}
+
+const RAY_DYE: [[u8; 3]; 16] = [
+    [249, 255, 254],
+    [249, 128, 29],
+    [199, 78, 189],
+    [58, 179, 218],
+    [254, 216, 61],
+    [112, 185, 25],
+    [243, 139, 170],
+    [71, 79, 82],
+    [157, 157, 151],
+    [22, 156, 156],
+    [137, 50, 184],
+    [60, 68, 170],
+    [131, 84, 50],
+    [94, 124, 22],
+    [176, 46, 38],
+    [29, 29, 33],
+];
+
+fn entity_ray_quads_with(
+    entity: &mcseedr_core::SimpleEntity,
+    slot: u32,
+    time: f32,
+) -> Vec<RayQuad> {
+    let kind = entity.kind.as_str();
+    let x = entity.x;
+    let y = entity.y;
+    let z = entity.z;
+    let (sy, cy) = entity.yaw.to_radians().sin_cos();
+    let Some(parts) = crate::entity_model::model_entity(slot, false, entity, Some("26.3")) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut push_parts =
+        |parts: &[crate::entity_model::TexturedPart], tile: u32, tint: [u8; 3], equipment: bool| {
+            for part in parts {
+                let mut rot = entity_static_rot(part);
+                if time != 0.0 {
+                    let width = part.max[0] - part.min[0];
+                    let limb = part.min[1] < 0.8
+                        || (part.min[1] >= 0.7
+                            && part.max[1] <= 1.6
+                            && width <= 0.3
+                            && part.min[0].abs() >= 0.2);
+                    if limb || (part.anim > 0.5 && part.anim < 24.5) {
+                        let side = if part.min[0] + part.max[0] >= 0.0 {
+                            0.0
+                        } else {
+                            2.4
+                        };
+                        let phase = part.anim.floor() + side;
+                        rot[0] += (time * 4.0 + phase).sin() * 0.32;
+                        rot[1] += (time * 2.0 + phase * 0.5).sin() * 0.10;
+                    }
+                }
+                let mut lid_offset = 0.0f32;
+                if kind == "shulker" && part.name == "lid" {
+                    let peek = 0.75f32;
+                    let f = (0.5 + peek) * std::f32::consts::PI;
+                    lid_offset = (f.sin() - 1.0) * 8.0 / 16.0;
+                    rot[1] = if peek > 0.3 {
+                        f.sin().powi(4) * std::f32::consts::PI * 0.125
+                    } else {
+                        0.0
+                    };
+                }
+                for (face_index, face) in ENTITY_FACES.iter().enumerate() {
+                    let [u0, v0, u1, v1] = part.uv[face_index];
+                    let sheet = match face_index {
+                        0 | 5 => [[u1, v1], [u0, v1], [u0, v0], [u1, v0]],
+                        1 | 2 | 4 => [[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+                        _ => [[u0, v0], [u1, v0], [u1, v1], [u0, v1]],
+                    };
+                    let mut corners = [[0.0f32; 4]; 4];
+                    for index in 0..4 {
+                        let corner = face[index];
+                        let lx = if corner[0] > 0.5 {
+                            part.max[0]
+                        } else {
+                            part.min[0]
+                        };
+                        let ly = if corner[1] > 0.5 {
+                            part.max[1]
+                        } else {
+                            part.min[1]
+                        };
+                        let lz = if corner[2] > 0.5 {
+                            part.max[2]
+                        } else {
+                            part.min[2]
+                        };
+                        let mut local = entity_rotate([lx, ly, lz], part.pivot, rot);
+                        local[1] += lid_offset;
+                        corners[index] = [
+                            x + local[0] * cy - local[2] * sy,
+                            y + local[1],
+                            z + local[0] * sy + local[2] * cy,
+                            1.0,
+                        ];
+                    }
+                    let mut uv0 = [0.0f32; 4];
+                    let mut uv1 = [0.0f32; 4];
+                    for (index, [mut u, v]) in sheet.into_iter().enumerate() {
+                        if part.mirror {
+                            u = u0 + u1 - u;
+                        }
+                        match index {
+                            0 => {
+                                uv0[0] = u;
+                                uv0[1] = v;
+                            }
+                            1 => {
+                                uv0[2] = u;
+                                uv0[3] = v;
+                            }
+                            2 => {
+                                uv1[2] = u;
+                                uv1[3] = v;
+                            }
+                            _ => {
+                                uv1[0] = u;
+                                uv1[1] = v;
+                            }
+                        }
+                    }
+                    let mut qflags = RAY_QUAD_CUTOUT | RAY_QUAD_ENTITY;
+                    if equipment {
+                        qflags |= RAY_QUAD_EQUIPMENT;
+                    }
+                    out.push(RayQuad {
+                        c0: corners[0],
+                        c1: corners[1],
+                        c2: corners[2],
+                        c3: corners[3],
+                        uv0,
+                        uv1,
+                        tile,
+                        tint: pack_rgb_bytes(tint),
+                        shade: 1.0,
+                        qflags,
+                    });
+                }
+            }
+        };
+    let skin_tile = crate::entity_model::skin_tile(kind, entity);
+    let base_slot = skin_tile.unwrap_or(slot);
+    let base_equipment = skin_tile.is_some();
+    if kind == "strider" {
+        let (base, hair) = crate::entity_model::strider_hair(&parts);
+        push_parts(&base, base_slot, [255, 255, 255], base_equipment);
+        push_parts(&hair, base_slot, [255, 255, 255], base_equipment);
+    } else {
+        push_parts(&parts, base_slot, [255, 255, 255], base_equipment);
+    }
+    if kind == "sheep"
+        && !entity.sheared()
+        && let Some(wool) = crate::entity_model::overlay_model("sheep_wool", Some("26.3"))
+    {
+        let tint = RAY_DYE[(entity.color as usize).min(RAY_DYE.len() - 1)];
+        push_parts(&wool, 118, tint, false);
+    }
+    for (layer_slot, layer, tint) in
+        crate::entity_model::layer_passes_entity(kind, &parts, entity, Some("26.3"))
+    {
+        push_parts(&layer, layer_slot, tint, true);
+    }
+    if (kind == "wolf" || kind == "cat") && entity.tame() && entity.collar < 16 {
+        let mut inflated = parts.clone();
+        for part in &mut inflated {
+            for axis in 0..3 {
+                part.min[axis] -= 0.006;
+                part.max[axis] += 0.006;
+            }
+        }
+        let tile = if kind == "wolf" { 127 } else { 126 };
+        push_parts(&inflated, tile, RAY_DYE[entity.collar as usize], false);
+    }
+    if entity.saddle() {
+        let saddle = match kind {
+            "horse" => Some(17),
+            "camel" | "camel_husk" => Some(18),
+            "pig" => Some(19),
+            "strider" => Some(20),
+            "donkey" => Some(21),
+            "mule" => Some(22),
+            "skeleton_horse" => Some(23),
+            "zombie_horse" => Some(24),
+            "nautilus" => Some(25),
+            _ => None,
+        };
+        if let Some(tile) = saddle {
+            let mut inflated = parts.clone();
+            for part in &mut inflated {
+                for axis in 0..3 {
+                    part.min[axis] -= 0.022;
+                    part.max[axis] += 0.022;
+                }
+            }
+            push_parts(&inflated, tile, [255, 255, 255], true);
+        }
+    }
+    if matches!(kind, "llama" | "trader_llama") && entity.chest() {
+        let chest = crate::entity_model::llama_chest_parts(kind);
+        let slot = mcseedr_core::entity_slot(kind)
+            .map(|slot| crate::entity_model::skin_tile(kind, entity).unwrap_or(slot))
+            .unwrap_or(0);
+        let equipment = crate::entity_model::skin_tile(kind, entity).is_some();
+        push_parts(&chest, slot, [255, 255, 255], equipment);
+    }
+    drop(push_parts);
+    for (slot, code) in crate::entity_model::held_item_codes(entity) {
+        let hand_index = if slot == 4 { 0 } else { 1 };
+        let Some(model) = mcseedr_core::item_model_state(
+            code,
+            entity.held_use[hand_index],
+            entity.held_charge[hand_index],
+        ) else {
+            continue;
+        };
+        let side = if slot == 4 { 1.0 } else { -1.0 };
+        if !model.quads.is_empty() {
+            let transform = if slot == 4 {
+                model.hand_right
+            } else {
+                model.hand_left
+            };
+            let anchor = [side * 0.46, 0.94, -0.50];
+            let bounds_size = [
+                model.bounds_max[0] - model.bounds_min[0],
+                model.bounds_max[1] - model.bounds_min[1],
+                model.bounds_max[2] - model.bounds_min[2],
+            ];
+            let bounds_center = [
+                (model.bounds_min[0] + model.bounds_max[0]) * 0.5,
+                (model.bounds_min[1] + model.bounds_max[1]) * 0.5,
+                (model.bounds_min[2] + model.bounds_max[2]) * 0.5,
+            ];
+            let tall = bounds_size[1] > bounds_size[0].max(bounds_size[2]) * 1.5;
+            let grip = [
+                bounds_center[0],
+                if tall {
+                    model.bounds_min[1] + bounds_size[1] * 0.12
+                } else {
+                    bounds_center[1]
+                },
+                bounds_center[2],
+            ];
+            for quad in &model.quads {
+                let mut corners = [[0.0f32; 4]; 4];
+                for (index, corner) in quad.corners.iter().enumerate() {
+                    let mut p = [
+                        (corner[0] - grip[0]) * 16.0 * transform.scale[0],
+                        (corner[1] - grip[1]) * 16.0 * transform.scale[1],
+                        (corner[2] - grip[2]) * 16.0 * transform.scale[2],
+                    ];
+                    p = raymarch_rotate_item(p, transform.rotation);
+                    p = [
+                        anchor[0] + (p[0] + transform.translation[0]) * 0.032,
+                        anchor[1] + (p[1] + transform.translation[1]) * 0.032,
+                        anchor[2] + (p[2] + transform.translation[2]) * 0.032,
+                    ];
+                    corners[index] = [
+                        x + p[0] * cy - p[2] * sy,
+                        y + p[1],
+                        z + p[0] * sy + p[2] * cy,
+                        1.0,
+                    ];
+                }
+                out.push(RayQuad {
+                    c0: corners[0],
+                    c1: corners[1],
+                    c2: corners[2],
+                    c3: corners[3],
+                    uv0: [quad.uv[0][0], quad.uv[0][1], quad.uv[1][0], quad.uv[1][1]],
+                    uv1: [quad.uv[3][0], quad.uv[3][1], quad.uv[2][0], quad.uv[2][1]],
+                    tile: u32::from(quad.tile),
+                    tint: 0x00ff_ffff,
+                    shade: quad.shade,
+                    qflags: RAY_QUAD_CUTOUT,
+                });
+            }
+        } else if let Some(tile) = model.fallback_tile {
+            let anchor = [side * 0.46, 0.94, -0.50];
+            let half = 0.35;
+            let angle = side * 0.55;
+            let (sa, ca) = angle.sin_cos();
+            let local = [[-half, -half], [half, -half], [half, half], [-half, half]];
+            let mut corners = [[0.0f32; 4]; 4];
+            for (index, [lx, ly]) in local.into_iter().enumerate() {
+                let p = [
+                    anchor[0] + lx * ca - ly * sa,
+                    anchor[1] + lx * sa + ly * ca,
+                    anchor[2],
+                ];
+                corners[index] = [
+                    x + p[0] * cy - p[2] * sy,
+                    y + p[1],
+                    z + p[0] * sy + p[2] * cy,
+                    1.0,
+                ];
+            }
+            out.push(RayQuad {
+                c0: corners[0],
+                c1: corners[1],
+                c2: corners[2],
+                c3: corners[3],
+                uv0: [0.0, 1.0, 1.0, 1.0],
+                uv1: [0.0, 0.0, 1.0, 0.0],
+                tile: u32::from(tile),
+                tint: 0x00ff_ffff,
+                shade: 1.0,
+                qflags: RAY_QUAD_CUTOUT,
+            });
+        }
+    }
+    out
 }
 
 pub fn model_ray_quads(model: &BlockModel, tint: [u8; 3]) -> Vec<RayQuad> {
@@ -899,5 +1491,74 @@ mod tests {
             assert!(quad.c0[1] >= 1.0 && quad.c2[1] <= 2.7);
             assert_eq!(quad.tile, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod variant_tests {
+    use super::*;
+
+    fn entity(kind: &str) -> mcseedr_core::SimpleEntity {
+        mcseedr_core::SimpleEntity::new(kind, 0.0, 0.0, 0.0, 0.0)
+    }
+
+    #[test]
+    fn variant_bytes_change_entity_quads() {
+        if mcseedr_core::item_model(60).is_none() {
+            let _ = mcseedr_java::BlockTextures::load();
+        }
+        let mut red = entity("mooshroom");
+        red.variant = 0;
+        let mut brown = entity("mooshroom");
+        brown.variant = 1;
+        assert_ne!(
+            entity_ray_quads_entity(&red),
+            entity_ray_quads_entity(&brown)
+        );
+        let mut white = entity("sheep");
+        white.color = 0;
+        let mut black = entity("sheep");
+        black.color = 15;
+        assert_ne!(
+            entity_ray_quads_entity(&white),
+            entity_ray_quads_entity(&black)
+        );
+        let plain = entity("horse");
+        let mut marked = entity("horse");
+        marked.marking = 1;
+        assert_ne!(
+            entity_ray_quads_entity(&plain),
+            entity_ray_quads_entity(&marked)
+        );
+        let mut llama = entity("llama");
+        llama.equipment[6] = 16 + 14;
+        assert_ne!(
+            entity_ray_quads_entity(&entity("llama")),
+            entity_ray_quads_entity(&llama)
+        );
+        let mut tame = entity("wolf");
+        tame.collar = 14;
+        tame.flags |= mcseedr_core::ENTITY_FLAG_TAME;
+        let mut wild = entity("wolf");
+        wild.collar = 14;
+        assert_ne!(
+            entity_ray_quads_entity(&tame),
+            entity_ray_quads_entity(&wild)
+        );
+        let mut armed = entity("vindicator");
+        armed.equipment[4] = 60;
+        assert_ne!(
+            entity_ray_quads_entity(&entity("vindicator")),
+            entity_ray_quads_entity(&armed)
+        );
+    }
+
+    #[test]
+    fn ray_entity_pose_follows_animation_time() {
+        let zombie = entity("zombie");
+        let first = entity_ray_quads_entity_at(&zombie, 0.0);
+        let second = entity_ray_quads_entity_at(&zombie, 0.35);
+        assert_ne!(first, second);
+        assert_eq!(first.len(), second.len());
     }
 }

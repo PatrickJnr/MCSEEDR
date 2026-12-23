@@ -3,6 +3,8 @@ pub(crate) use mcseedr_core::{AnimationClass, animation_class};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TexturedPart {
+    pub name: &'static str,
+    pub parent: &'static str,
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub uv: [[f32; 4]; 6],
@@ -68,6 +70,8 @@ impl TexturedPart {
             }
         }
         TexturedPart {
+            name: b.part,
+            parent: b.parent,
             min,
             max,
             uv,
@@ -96,6 +100,8 @@ fn box_uv(u: f32, v: f32, w: f32, h: f32, d: f32, tex_w: f32, tex_h: f32) -> [[f
 
 fn part(min: [f32; 3], max: [f32; 3], uv: [f32; 5], tex_w: f32, tex_h: f32) -> TexturedPart {
     TexturedPart {
+        name: "",
+        parent: "",
         min: [min[0] / 16.0, min[1] / 16.0, min[2] / 16.0],
         max: [max[0] / 16.0, max[1] / 16.0, max[2] / 16.0],
         uv: box_uv(uv[0], uv[1], uv[2], uv[3], uv[4], tex_w, tex_h),
@@ -115,6 +121,8 @@ fn translucent(mut part: TexturedPart) -> TexturedPart {
 fn stick(min: [f32; 3], max: [f32; 3], tex_w: f32, tex_h: f32) -> TexturedPart {
     let rect = [32.0 / tex_w, 0.0 / tex_h, 60.0 / tex_w, 4.0 / tex_h];
     TexturedPart {
+        name: "",
+        parent: "",
         min: [min[0] / 16.0, min[1] / 16.0, min[2] / 16.0],
         max: [max[0] / 16.0, max[1] / 16.0, max[2] / 16.0],
         uv: [rect; 6],
@@ -265,6 +273,8 @@ fn flying_old(tw: f32, th: f32, span: f32) -> Vec<TexturedPart> {
     let mut parts = upright(tw, th);
     let rect = [1.0 / tw, 33.0 / th, 21.0 / tw, 45.0 / th];
     let wing = |min: [f32; 3], max: [f32; 3]| TexturedPart {
+        name: "",
+        parent: "",
         min: [min[0] / 16.0, min[1] / 16.0, min[2] / 16.0],
         max: [max[0] / 16.0, max[1] / 16.0, max[2] / 16.0],
         uv: [rect; 6],
@@ -422,13 +432,331 @@ fn tropical_fish_b(tw: f32, th: f32) -> Vec<TexturedPart> {
     ]
 }
 
+fn historical_version(version: Option<&str>) -> Option<&str> {
+    let version = version?;
+    if crate::extracted_versions::canonical_version(version) == Some("26.3") {
+        return None;
+    }
+    Some(version)
+}
+
 pub(crate) fn overlay_model(kind: &str, version: Option<&str>) -> Option<Vec<TexturedPart>> {
-    if let Some(version) = version
+    if let Some(version) = historical_version(version)
         && let Some(parts) = crate::extracted_versions::version_model(version, kind)
     {
         return Some(parts);
     }
     crate::extracted_models::parts(kind)
+}
+
+pub(crate) const LAYER_LLAMA_DECOR: u32 = 37;
+pub(crate) const LAYER_WOLF_TAME: u32 = 38;
+pub(crate) const LAYER_MUSHROOM_RED: u32 = 40;
+
+fn inflate_parts(parts: &[TexturedPart], inflate: f32) -> Vec<TexturedPart> {
+    parts
+        .iter()
+        .map(|part| {
+            let mut copy = *part;
+            for axis in 0..3 {
+                copy.min[axis] -= inflate;
+                copy.max[axis] += inflate;
+            }
+            copy
+        })
+        .collect()
+}
+
+fn cube_part(min: [f32; 3], max: [f32; 3]) -> TexturedPart {
+    TexturedPart {
+        name: "mushroom_block",
+        parent: "",
+        min,
+        max,
+        uv: [[0.0, 0.0, 1.0, 1.0]; 6],
+        translucent: false,
+        rot: [0.0; 3],
+        pivot: [0.0; 3],
+        anim: 0.0,
+        mirror: false,
+    }
+}
+
+fn mushroom_blocks(slot: u32) -> Vec<TexturedPart> {
+    let blocks = [
+        ([0.18f32, 1.40, 0.30], -48.0f32, 0.23f32),
+        ([-0.20, 1.38, -0.10], 42.0, 0.21),
+        ([0.16, 1.43, -0.32], 0.0, 0.23),
+    ];
+    let mut parts = Vec::new();
+    for (center, deg, half) in blocks {
+        let mut part = cube_part(
+            [center[0] - half, center[1] - half, center[2] - half],
+            [center[0] + half, center[1] + half, center[2] + half],
+        );
+        part.pivot = center;
+        part.rot = [0.0, deg.to_radians(), 0.0];
+        let _ = slot;
+        parts.push(part);
+    }
+    parts
+}
+
+pub(crate) const DYE_TINT: [[u8; 3]; 16] = [
+    [249, 255, 254],
+    [249, 128, 29],
+    [199, 78, 189],
+    [58, 179, 218],
+    [254, 216, 61],
+    [112, 185, 25],
+    [243, 139, 170],
+    [71, 79, 82],
+    [157, 157, 151],
+    [22, 156, 156],
+    [137, 50, 184],
+    [60, 68, 170],
+    [131, 84, 50],
+    [94, 124, 22],
+    [176, 46, 38],
+    [29, 29, 33],
+];
+
+pub(crate) fn baby_override(kind: &str) -> Option<(&'static str, u32)> {
+    Some(match kind {
+        "cow" => ("baby_cow", 137),
+        "pig" => ("baby_pig", 146),
+        "sheep" => ("baby_sheep", 151),
+        "chicken" => ("baby_chicken", 136),
+        "wolf" => ("baby_wolf", 154),
+        "cat" => ("baby_cat", 135),
+        "villager" => ("baby_villager", 153),
+        "piglin" => ("baby_piglin", 147),
+        "zombified_piglin" => ("baby_zombified_piglin", 148),
+        "hoglin" => ("baby_hoglin", 141),
+        "strider" => ("baby_strider", 152),
+        "llama" | "trader_llama" => ("baby_llama", 144),
+        "horse" | "skeleton_horse" | "zombie_horse" => ("baby_horse", 143),
+        "donkey" | "mule" => ("baby_donkey", 142),
+        "panda" => ("baby_panda", 145),
+        "polar_bear" => ("baby_polar_bear", 130),
+        "rabbit" => ("baby_rabbit", 150),
+        "fox" => ("baby_fox", 139),
+        "goat" => ("baby_goat", 140),
+        "camel" | "camel_husk" => ("baby_camel", 133),
+        "armadillo" => ("baby_armadillo", 128),
+        "axolotl" => ("baby_axolotl", 129),
+        "bee" => ("baby_bee", 131),
+        "dolphin" => ("baby_dolphin", 138),
+        "ocelot" => ("baby_ocelot", 0),
+        "squid" | "glow_squid" => ("baby_squid", 0),
+        "turtle" => ("baby_turtle", 0),
+        "zombie" | "husk" => ("baby_zombie", 0),
+        "drowned" => ("baby_drowned", 0),
+        "sniffer" => ("snifflet", 0),
+        _ => return None,
+    })
+}
+
+pub(crate) fn skin_tile(kind: &str, entity: &mcseedr_core::SimpleEntity) -> Option<u32> {
+    if entity.baby()
+        && let Some((_, slot)) = baby_override(kind)
+        && slot != 0
+    {
+        return Some(slot);
+    }
+    if kind == "arrow" {
+        return Some(149);
+    }
+    if kind == "minecart" {
+        return Some(134);
+    }
+    if kind == "boat" {
+        return Some(132);
+    }
+    match kind {
+        "horse" => match entity.variant {
+            0 => Some(43),
+            1 => Some(41),
+            2 => Some(42),
+            4 => Some(46),
+            5 => Some(45),
+            6 => Some(44),
+            _ => None,
+        },
+        "mooshroom" => (entity.variant == 1).then_some(47),
+        "fox" => (entity.variant == 1).then_some(48),
+        "rabbit" => match entity.variant {
+            1 => Some(49),
+            2 => Some(50),
+            3 => Some(51),
+            4 => Some(52),
+            5 => Some(53),
+            6 => Some(55),
+            _ => None,
+        },
+        "parrot" => match entity.variant {
+            1 => Some(56),
+            2 => Some(57),
+            3 => Some(58),
+            4 => Some(59),
+            _ => None,
+        },
+        "cat" => match entity.variant {
+            0 => Some(60),
+            2 => Some(61),
+            3 => Some(62),
+            4 => Some(63),
+            5 => Some(64),
+            6 => Some(65),
+            7 => Some(66),
+            8 => Some(67),
+            9 => Some(68),
+            10 => Some(69),
+            _ => None,
+        },
+        "llama" | "trader_llama" => match entity.variant {
+            1 => Some(70),
+            2 => Some(71),
+            3 => Some(72),
+            _ => None,
+        },
+        "panda" => match entity.variant {
+            1 => Some(90),
+            2 => Some(91),
+            3 => Some(92),
+            4 => Some(93),
+            5 => Some(94),
+            6 => Some(73),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub(crate) fn marking_tile(marking: u8) -> Option<u32> {
+    match marking {
+        1 => Some(33),
+        2 => Some(35),
+        3 => Some(34),
+        4 => Some(36),
+        _ => None,
+    }
+}
+
+pub(crate) fn llama_carpet_tile(code: u8) -> Option<u32> {
+    if (16..32).contains(&code) {
+        Some(74 + u32::from(code - 16))
+    } else {
+        None
+    }
+}
+
+pub(crate) fn held_item_codes(entity: &mcseedr_core::SimpleEntity) -> [(usize, u32); 2] {
+    let resolve = |index: usize, slot: usize| {
+        if entity.held_items[index] != 0 {
+            entity.held_items[index]
+        } else {
+            mcseedr_core::legacy_item_name(entity.equipment[slot])
+                .map(mcseedr_core::item_model_code)
+                .unwrap_or(0)
+        }
+    };
+    [(4, resolve(0, 4)), (5, resolve(1, 5))]
+}
+
+pub(crate) fn without_llama_chest(parts: &[TexturedPart]) -> Vec<TexturedPart> {
+    parts
+        .iter()
+        .copied()
+        .filter(|part| part.name != "right_chest" && part.name != "left_chest")
+        .collect()
+}
+
+pub(crate) fn llama_chest_parts(kind: &str) -> Vec<TexturedPart> {
+    crate::extracted_models::parts(kind)
+        .map(|parts| {
+            parts
+                .into_iter()
+                .filter(|part| part.name == "right_chest" || part.name == "left_chest")
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn layer_passes(
+    kind: &str,
+    base: &[TexturedPart],
+    _version: Option<&str>,
+) -> Vec<(u32, Vec<TexturedPart>, [u8; 3])> {
+    let mut passes = Vec::new();
+    match kind {
+        "horse" => {
+            if let Some(slot) = marking_tile(1) {
+                passes.push((slot, inflate_parts(base, 0.01), [255, 255, 255]));
+            }
+        }
+        "donkey" | "mule" => {}
+        "trader_llama" => passes.push((
+            LAYER_LLAMA_DECOR,
+            inflate_parts(base, 0.01),
+            [255, 255, 255],
+        )),
+        "wolf" => passes.push((LAYER_WOLF_TAME, inflate_parts(base, 0.008), [255, 255, 255])),
+        "mooshroom" => passes.push((
+            LAYER_MUSHROOM_RED,
+            mushroom_blocks(LAYER_MUSHROOM_RED),
+            [255, 255, 255],
+        )),
+        _ => {}
+    }
+    passes
+}
+
+pub(crate) fn layer_passes_entity(
+    kind: &str,
+    base: &[TexturedPart],
+    entity: &mcseedr_core::SimpleEntity,
+    version: Option<&str>,
+) -> Vec<(u32, Vec<TexturedPart>, [u8; 3])> {
+    match kind {
+        "horse" => marking_tile(entity.marking)
+            .map(|slot| vec![(slot, inflate_parts(base, 0.01), [255, 255, 255])])
+            .unwrap_or_default(),
+        "llama" => llama_carpet_tile(entity.equipment[6])
+            .map(|slot| vec![(slot, inflate_parts(base, 0.01), [255, 255, 255])])
+            .unwrap_or_default(),
+        "trader_llama" => layer_passes(kind, base, version),
+        "donkey" | "mule" => Vec::new(),
+        "wolf" => {
+            if entity.tame() {
+                layer_passes(kind, base, version)
+            } else {
+                Vec::new()
+            }
+        }
+        "mooshroom" => {
+            let slot = if entity.variant == 1 {
+                39
+            } else {
+                LAYER_MUSHROOM_RED
+            };
+            vec![(slot, mushroom_blocks(slot), [255, 255, 255])]
+        }
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn strider_hair(parts: &[TexturedPart]) -> (Vec<TexturedPart>, Vec<TexturedPart>) {
+    let mut base = Vec::new();
+    let mut hair = Vec::new();
+    for part in parts {
+        if part.name.contains("bristle") {
+            hair.push(*part);
+        } else {
+            base.push(*part);
+        }
+    }
+    (base, inflate_parts(&hair, 0.01))
 }
 
 pub(crate) fn variant_model(
@@ -503,60 +831,59 @@ fn blob(tw: f32, th: f32, scale: f32) -> Vec<TexturedPart> {
     ]
 }
 
-fn ghast_model(th: f32) -> Vec<TexturedPart> {
-    let scale = 4.5f32;
-    let s = scale / 16.0;
-    let tw = 64.0f32;
-    let mut parts = Vec::new();
-    let body_uv = box_uv(0.0, 0.0, 16.0, 16.0, 16.0, tw, th);
-    parts.push(TexturedPart {
-        min: [-8.0 * s, (24.0 - (17.6 - 8.0 + 16.0)) * s, -8.0 * s],
-        max: [8.0 * s, (24.0 - (17.6 - 8.0)) * s, 8.0 * s],
-        uv: body_uv,
-        translucent: false,
-        rot: [0.0; 3],
-        pivot: [0.0, (24.0 - 17.6) * s, 0.0],
-        anim: 0.0,
-        mirror: false,
-    });
-    let heights = [8.0f32, 13.0, 9.0, 11.0, 11.0, 10.0, 12.0, 9.0, 12.0];
-    for (i, height) in heights.iter().enumerate() {
-        let fi = i as f32;
-        let px = ((fi % 3.0) - ((fi / 3.0).floor() % 2.0) * 0.5 + 0.25) / 2.0 * 2.0 - 1.0;
-        let pz = ((fi / 3.0).floor() / 2.0) * 2.0 - 1.0;
-        let (ox, oz) = (px * 5.0, pz * 5.0);
-        let uv = box_uv(0.0, 0.0, 2.0, *height, 2.0, tw, th);
-        parts.push(TexturedPart {
-            min: [
-                (ox - 1.0) * s,
-                (24.0 - (24.6 + *height)) * s,
-                (oz - 1.0) * s,
-            ],
-            max: [(ox + 1.0) * s, (24.0 - 24.6) * s, (oz + 1.0) * s],
-            uv,
-            translucent: false,
-            rot: [0.0; 3],
-            pivot: [ox * s, (24.0 - 24.6) * s, oz * s],
-            anim: 27.0 + i as f32,
-            mirror: false,
-        });
+pub(crate) fn model_entity(
+    slot: u32,
+    tall: bool,
+    entity: &mcseedr_core::SimpleEntity,
+    version: Option<&str>,
+) -> Option<Vec<TexturedPart>> {
+    if entity.baby()
+        && let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize)
+        && let Some((baby, _)) = baby_override(kind)
+        && let Some(parts) = crate::extracted_models::parts(baby)
+    {
+        return Some(parts);
     }
-    parts
+    model(slot, tall, version)
 }
 
 pub(crate) fn model(slot: u32, tall: bool, version: Option<&str>) -> Option<Vec<TexturedPart>> {
+    if let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize)
+        && matches!(*kind, "item" | "falling_block")
+    {
+        return None;
+    }
     if let Some(kind) = mcseedr_core::ENTITY_KINDS.get(slot as usize) {
-        if *kind == "ghast" {
-            return Some(ghast_model(32.0));
-        }
-        if *kind == "happy_ghast" {
-            return Some(ghast_model(64.0));
-        }
         let finish = |kind: &str, mut parts: Vec<TexturedPart>| {
-            if matches!(kind, "phantom") {
-                let anims = [0.0, 26.4, 26.5, 26.0, 26.1, 26.2, 26.3, 0.0];
-                for (index, part) in parts.iter_mut().enumerate() {
-                    part.anim = anims.get(index).copied().unwrap_or(0.0);
+            if matches!(kind, "ghast" | "happy_ghast") {
+                for part in &mut parts {
+                    if let Some(index) = part.name.strip_prefix("tentacle")
+                        && let Ok(index) = index.parse::<u32>()
+                    {
+                        part.anim = 27.0 + index as f32;
+                    }
+                }
+            }
+            if kind == "phantom" {
+                for part in &mut parts {
+                    part.anim = match part.name {
+                        "tail_base" => 26.4,
+                        "tail_tip" => 26.5,
+                        "left_wing_base" => 26.0,
+                        "left_wing_tip" => 26.1,
+                        "right_wing_base" => 26.2,
+                        "right_wing_tip" => 26.3,
+                        _ => 0.0,
+                    };
+                }
+            }
+            if matches!(kind, "squid" | "glow_squid") {
+                for part in &mut parts {
+                    if let Some(index) = part.name.strip_prefix("tentacle")
+                        && let Ok(index) = index.parse::<u32>()
+                    {
+                        part.anim = 36.0 + index as f32;
+                    }
                 }
             }
             if matches!(kind, "slime" | "allay" | "vex" | "sulfur_cube") {
@@ -566,7 +893,7 @@ pub(crate) fn model(slot: u32, tall: bool, version: Option<&str>) -> Option<Vec<
             }
             parts
         };
-        if let Some(version) = version
+        if let Some(version) = historical_version(version)
             && let Some(parts) = crate::extracted_versions::version_model(version, kind)
         {
             return Some(finish(kind, parts));
@@ -1732,8 +2059,59 @@ mod tests {
     }
 
     #[test]
+    fn jar_models_keep_part_tree_and_layers() {
+        let ghast = model(42, false, Some("26.3")).expect("ghast model");
+        let body = ghast.iter().find(|part| part.name == "body").expect("body");
+        assert!((body.max[0] - body.min[0] - 4.5).abs() < 0.01);
+        let tentacles: Vec<f32> = ghast
+            .iter()
+            .filter(|part| part.name.starts_with("tentacle"))
+            .map(|part| part.anim)
+            .collect();
+        assert_eq!(tentacles.len(), 9);
+        assert!(tentacles.iter().all(|anim| *anim >= 27.0 && *anim < 36.0));
+        let phantom = model(48, false, Some("26.3")).expect("phantom model");
+        assert!(
+            phantom
+                .iter()
+                .any(|part| part.name == "left_wing_tip" && part.anim > 26.0)
+        );
+        assert!(
+            phantom
+                .iter()
+                .any(|part| part.name == "tail_tip" && part.parent == "tail_base")
+        );
+        let squid = model(16, false, Some("26.3")).expect("squid model");
+        assert!(
+            squid
+                .iter()
+                .filter(|part| part.name.starts_with("tentacle"))
+                .count()
+                >= 8
+        );
+        assert!(
+            squid
+                .iter()
+                .any(|part| part.name.starts_with("tentacle") && part.anim >= 36.0)
+        );
+        let base = model(49, false, None).expect("drowned model");
+        let outer = overlay_model("drowned_outer", Some("26.3")).expect("drowned outer");
+        assert!(!outer.is_empty());
+        let base_width = base[0].max[0] - base[0].min[0];
+        let outer_width = outer[0].max[0] - outer[0].min[0];
+        assert!(outer_width > base_width);
+        assert!(outer[0].max[0] - outer[0].min[0] - (base_width + 0.5) < 0.11);
+    }
+
+    #[test]
     fn tall_models_stay_in_bounds() {
         for slot in 0..mcseedr_core::ENTITY_KINDS.len() as u32 {
+            if matches!(
+                mcseedr_core::ENTITY_KINDS.get(slot as usize),
+                Some(&"item") | Some(&"falling_block")
+            ) {
+                continue;
+            }
             for tall in [false, true] {
                 let parts = model(slot, tall, None).expect("entity model");
                 for part in parts {

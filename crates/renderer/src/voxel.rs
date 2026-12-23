@@ -668,11 +668,13 @@ fn push_entity_parts(
         } else {
             entity_part_anim_for(kind, part)
         };
-        let parent_pivot = match part.anim {
-            a if (26.05..26.15).contains(&a) => parts.get(3).map_or(part.pivot, |p| p.pivot),
-            a if (26.25..26.35).contains(&a) => parts.get(5).map_or(part.pivot, |p| p.pivot),
-            a if a > 26.45 => parts.get(1).map_or(part.pivot, |p| p.pivot),
-            _ => part.pivot,
+        let parent_pivot = if part.parent.is_empty() {
+            part.pivot
+        } else {
+            parts
+                .iter()
+                .find(|candidate| candidate.name == part.parent)
+                .map_or(part.pivot, |candidate| candidate.pivot)
         };
         let pivot_world = [
             entity.x + part.pivot[0] * cos - part.pivot[2] * sin,
@@ -803,6 +805,307 @@ fn push_equipment_layer(
     );
 }
 
+fn rotate_xyz(point: [f32; 3], rotation: [f32; 3]) -> [f32; 3] {
+    let mut p = point;
+    let (sx, cx) = rotation[0].to_radians().sin_cos();
+    p = [p[0], p[1] * cx - p[2] * sx, p[1] * sx + p[2] * cx];
+    let (sy, cy) = rotation[1].to_radians().sin_cos();
+    p = [p[0] * cy + p[2] * sy, p[1], -p[0] * sy + p[2] * cy];
+    let (sz, cz) = rotation[2].to_radians().sin_cos();
+    [p[0] * cz - p[1] * sz, p[0] * sz + p[1] * cz, p[2]]
+}
+
+fn held_sprite_part(side: f32) -> entity_model::TexturedPart {
+    entity_model::TexturedPart {
+        name: "held_item",
+        parent: "",
+        min: [side * 0.36, 0.58, -0.46],
+        max: [side * 0.36 + 0.68, 1.26, -0.44],
+        uv: [[0.0, 0.0, 1.0, 1.0]; 6],
+        translucent: false,
+        rot: [0.0, 0.0, side * 0.45],
+        pivot: [side * 0.40, 0.82, -0.45],
+        anim: 21.0,
+        mirror: side < 0.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_item_model_quads(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    model: &mcseedr_core::ItemModel,
+    transform: mcseedr_core::ItemTransform,
+    side: f32,
+    cos: f32,
+    sin: f32,
+    map: &mcseedr_core::AtlasMapping,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    let anchor = [side * 0.46, 0.94, -0.50];
+    let size = [
+        model.bounds_max[0] - model.bounds_min[0],
+        model.bounds_max[1] - model.bounds_min[1],
+        model.bounds_max[2] - model.bounds_min[2],
+    ];
+    let center = [
+        (model.bounds_min[0] + model.bounds_max[0]) * 0.5,
+        (model.bounds_min[1] + model.bounds_max[1]) * 0.5,
+        (model.bounds_min[2] + model.bounds_max[2]) * 0.5,
+    ];
+    let tall = size[1] > size[0].max(size[2]) * 1.5;
+    let grip = [
+        center[0],
+        if tall {
+            model.bounds_min[1] + size[1] * 0.12
+        } else {
+            center[1]
+        },
+        center[2],
+    ];
+    for quad in &model.quads {
+        let mut corners = [[0.0f32; 3]; 4];
+        let mut uvs = [[0.0f32; 2]; 4];
+        for index in 0..4 {
+            let corner = quad.corners[index];
+            let mut p = [
+                (corner[0] - grip[0]) * 16.0 * transform.scale[0],
+                (corner[1] - grip[1]) * 16.0 * transform.scale[1],
+                (corner[2] - grip[2]) * 16.0 * transform.scale[2],
+            ];
+            p = rotate_xyz(p, transform.rotation);
+            p = [
+                anchor[0] + (p[0] + transform.translation[0]) * 0.032,
+                anchor[1] + (p[1] + transform.translation[1]) * 0.032,
+                anchor[2] + (p[2] + transform.translation[2]) * 0.032,
+            ];
+            corners[index] = [
+                entity.x + p[0] * cos - p[2] * sin,
+                entity.y + p[1],
+                entity.z + p[0] * sin + p[2] * cos,
+            ];
+            uvs[index] = map.tile_uv_at(quad.tile, quad.uv[index][0], quad.uv[index][1]);
+        }
+        let shade = (255.0 * quad.shade).round().clamp(1.0, 255.0) as u8;
+        let color = [shade, shade, shade, 255];
+        let target = if quad.translucent {
+            &mut mesh.translucent
+        } else {
+            &mut mesh.opaque
+        };
+        push_quad_lit(target, corners, [color; 4], uvs, false, 21.0, light, glow);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_item_sprite_tile(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    model: &mcseedr_core::ItemModel,
+    tile: u16,
+    transform: mcseedr_core::ItemTransform,
+    side: f32,
+    cos: f32,
+    sin: f32,
+    map: &mcseedr_core::AtlasMapping,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    let anchor = [side * 0.34, 0.72, -0.28];
+    let center = [
+        (model.bounds_min[0] + model.bounds_max[0]) * 0.5,
+        (model.bounds_min[1] + model.bounds_max[1]) * 0.5,
+        (model.bounds_min[2] + model.bounds_max[2]) * 0.5,
+    ];
+    let local = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut corners = [[0.0f32; 3]; 4];
+    let mut uvs = [[0.0f32; 2]; 4];
+    for (index, [u, v]) in local.into_iter().enumerate() {
+        let mut p = [
+            (u - center[0]) * 16.0 * transform.scale[0],
+            (v - center[1]) * 16.0 * transform.scale[1],
+            -center[2] * 16.0 * transform.scale[2],
+        ];
+        p = rotate_xyz(p, transform.rotation);
+        let p = [
+            anchor[0] + (p[0] + transform.translation[0]) * 0.032,
+            anchor[1] + (p[1] + transform.translation[1]) * 0.032,
+            anchor[2] + (p[2] + transform.translation[2]) * 0.032,
+        ];
+        corners[index] = [
+            entity.x + p[0] * cos - p[2] * sin,
+            entity.y + p[1],
+            entity.z + p[0] * sin + p[2] * cos,
+        ];
+        uvs[index] = map.tile_uv_at(tile, u, if index < 2 { 1.0 } else { 0.0 });
+    }
+    push_quad_lit(
+        &mut mesh.opaque,
+        corners,
+        [[255, 255, 255, 255]; 4],
+        uvs,
+        false,
+        21.0,
+        light,
+        glow,
+    );
+    let reversed = [corners[3], corners[2], corners[1], corners[0]];
+    let reversed_uvs = [uvs[3], uvs[2], uvs[1], uvs[0]];
+    push_quad_lit(
+        &mut mesh.opaque,
+        reversed,
+        [[255, 255, 255, 255]; 4],
+        reversed_uvs,
+        false,
+        21.0,
+        light,
+        glow,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+type ItemEntityQuad = ([[f32; 3]; 4], [[f32; 2]; 4], f32, bool, bool);
+
+fn push_item_entity(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    map: &AtlasMapping,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    let Some(model) = mcseedr_core::item_model(entity.carried) else {
+        return;
+    };
+    let transform = model.ground;
+    let translation = [
+        (transform.translation[0] * 0.0625).clamp(-5.0, 5.0),
+        (transform.translation[1] * 0.0625).clamp(-5.0, 5.0),
+        (transform.translation[2] * 0.0625).clamp(-5.0, 5.0),
+    ];
+    let place = |corner: [f32; 3]| -> [f32; 3] {
+        let scaled = [
+            (corner[0] - 0.5) * transform.scale[0],
+            (corner[1] - 0.5) * transform.scale[1],
+            (corner[2] - 0.5) * transform.scale[2],
+        ];
+        let rotated = rotate_xyz(scaled, transform.rotation);
+        [
+            rotated[0] + translation[0],
+            rotated[1] + translation[1],
+            rotated[2] + translation[2],
+        ]
+    };
+    let mut quads: Vec<ItemEntityQuad> = Vec::new();
+    if !model.quads.is_empty() {
+        for quad in &model.quads {
+            let mut corners = [[0.0f32; 3]; 4];
+            let mut uvs = [[0.0f32; 2]; 4];
+            for index in 0..4 {
+                corners[index] = place(quad.corners[index]);
+                uvs[index] = map.tile_uv_at(quad.tile, quad.uv[index][0], quad.uv[index][1]);
+            }
+            quads.push((corners, uvs, quad.shade, quad.translucent, false));
+        }
+    } else if let Some(tile) = model.fallback_tile {
+        let local = [[0.0f32, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut corners = [[0.0f32; 3]; 4];
+        let mut uvs = [[0.0f32; 2]; 4];
+        for (index, [u, v]) in local.into_iter().enumerate() {
+            corners[index] = place([u, v, 0.5]);
+            uvs[index] = map.tile_uv_at(tile, u, if index < 2 { 1.0 } else { 0.0 });
+        }
+        quads.push((corners, uvs, 1.0, false, true));
+    } else {
+        return;
+    }
+    let min_y = quads
+        .iter()
+        .flat_map(|quad| quad.0.iter())
+        .map(|corner| corner[1])
+        .fold(f32::INFINITY, f32::min);
+    let bob = (entity.age / 10.0).sin() * 0.1 + 0.1;
+    let offset = -min_y + 0.0625 + bob;
+    let spin = entity.age / 20.0;
+    let (sin, cos) = spin.sin_cos();
+    for (corners, uvs, shade, translucent, double_sided) in quads {
+        let mut world = [[0.0f32; 3]; 4];
+        for index in 0..4 {
+            let corner = corners[index];
+            world[index] = [
+                entity.x + corner[0] * cos - corner[2] * sin,
+                entity.y + corner[1] + offset,
+                entity.z + corner[0] * sin + corner[2] * cos,
+            ];
+            if world[index][1] < mesh.bounds_min[1] {
+                mesh.bounds_min[1] = world[index][1];
+            }
+            if world[index][1] > mesh.bounds_max[1] {
+                mesh.bounds_max[1] = world[index][1];
+            }
+        }
+        let color = shaded([255, 255, 255], shade, 255);
+        let target = if translucent {
+            &mut mesh.translucent
+        } else {
+            &mut mesh.opaque
+        };
+        push_quad_lit(target, world, [color; 4], uvs, false, 0.0, light, glow);
+        if double_sided {
+            let reversed = [world[3], world[2], world[1], world[0]];
+            let reversed_uvs = [uvs[3], uvs[2], uvs[1], uvs[0]];
+            push_quad_lit(
+                target,
+                reversed,
+                [color; 4],
+                reversed_uvs,
+                false,
+                0.0,
+                light,
+                glow,
+            );
+        }
+    }
+}
+
+fn push_falling_block(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    map: &AtlasMapping,
+    light: f32,
+    glow: f32,
+) {
+    let Some(model) = mcseedr_core::block_model_state(entity.carried) else {
+        return;
+    };
+    for quad in &model.quads {
+        let mut corners = [[0.0f32; 3]; 4];
+        let mut uvs = [[0.0f32; 2]; 4];
+        for index in 0..4 {
+            let corner = quad.corners[index];
+            corners[index] = [
+                entity.x - 0.5 + corner[0],
+                entity.y + corner[1],
+                entity.z - 0.5 + corner[2],
+            ];
+            if corners[index][1] < mesh.bounds_min[1] {
+                mesh.bounds_min[1] = corners[index][1];
+            }
+            if corners[index][1] > mesh.bounds_max[1] {
+                mesh.bounds_max[1] = corners[index][1];
+            }
+            uvs[index] = map.tile_uv_at(quad.tile, quad.uv[index][0], quad.uv[index][1]);
+        }
+        let color = shaded([255, 255, 255], quad.shade, 255);
+        let target = if quad.translucent {
+            &mut mesh.translucent
+        } else {
+            &mut mesh.opaque
+        };
+        push_quad(target, corners, [color; 4], uvs, false, 0.0, light, glow);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_entity_equipment(
     mesh: &mut GpuChunkMesh,
@@ -823,7 +1126,12 @@ fn push_entity_equipment(
         "copper_golem" => Some((5, 13)),
         _ => None,
     };
-    if let Some((upper_slot, lower_slot)) = armor {
+    if let Some((upper_slot, lower_slot)) = armor
+        && (entity.equipment[0] != 0
+            || entity.equipment[1] != 0
+            || entity.equipment[2] != 0
+            || entity.equipment[3] != 0)
+    {
         push_equipment_layer(
             mesh,
             entity,
@@ -854,7 +1162,6 @@ fn push_entity_equipment(
         );
     }
     let mounted = match kind {
-        "wolf" => Some(16),
         "horse" => Some(17),
         "camel" | "camel_husk" => Some(18),
         "pig" => Some(19),
@@ -866,9 +1173,103 @@ fn push_entity_equipment(
         "nautilus" => Some(25),
         _ => None,
     };
-    if let Some(slot) = mounted {
+    if let Some(slot) = mounted
+        && entity.saddle()
+    {
         push_equipment_layer(
             mesh, entity, kind, slot, map, parts, None, 0.022, cos, sin, light, glow,
+        );
+    }
+    for (slot, code) in entity_model::held_item_codes(entity) {
+        let hand_index = if slot == 4 { 0 } else { 1 };
+        let Some(model) = mcseedr_core::item_model_state(
+            code,
+            entity.held_use[hand_index],
+            entity.held_charge[hand_index],
+        ) else {
+            continue;
+        };
+        let side = if slot == 4 { 1.0 } else { -1.0 };
+        if !model.quads.is_empty() {
+            let transform = if slot == 4 {
+                model.hand_right
+            } else {
+                model.hand_left
+            };
+            push_item_model_quads(
+                mesh, entity, model, transform, side, cos, sin, map, light, glow,
+            );
+        } else if let Some(tile) = model.fallback_tile {
+            let transform = if slot == 4 {
+                model.hand_right
+            } else {
+                model.hand_left
+            };
+            push_item_sprite_tile(
+                mesh, entity, model, tile, transform, side, cos, sin, map, light, glow,
+            );
+        } else if let Some(texture_slot) = model.fallback_slot
+            && map.has_equipment(texture_slot)
+        {
+            let item = held_sprite_part(side);
+            push_entity_parts(
+                mesh,
+                entity,
+                kind,
+                texture_slot,
+                true,
+                map,
+                &[item],
+                [255, 255, 255],
+                cos,
+                sin,
+                light,
+                glow,
+            );
+        }
+    }
+    if matches!(kind, "llama" | "trader_llama") && entity.chest() {
+        let chest = entity_model::llama_chest_parts(kind);
+        let base_slot = mcseedr_core::entity_slot(kind)
+            .map(|slot| entity_model::skin_tile(kind, entity).unwrap_or(slot))
+            .unwrap_or(0);
+        let base_equipment = entity_model::skin_tile(kind, entity).is_some();
+        push_entity_parts(
+            mesh,
+            entity,
+            kind,
+            base_slot,
+            base_equipment,
+            map,
+            &chest,
+            [255, 255, 255],
+            cos,
+            sin,
+            light,
+            glow,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_entity_layers(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    kind: &str,
+    map: &AtlasMapping,
+    parts: &[entity_model::TexturedPart],
+    version: Option<&str>,
+    cos: f32,
+    sin: f32,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    for (slot, layer, tint) in entity_model::layer_passes_entity(kind, parts, entity, version) {
+        if !map.has_equipment(slot) {
+            continue;
+        }
+        push_entity_parts(
+            mesh, entity, kind, slot, true, map, &layer, tint, cos, sin, light, glow,
         );
     }
 }
@@ -901,6 +1302,17 @@ pub(crate) fn gallery_entity_mesh(
         yaw: 0.0,
         biome: 255,
         collar: 255,
+        variant: 0,
+        marking: 0,
+        color: 0,
+        flags: 0,
+        strength: 0,
+        equipment: [0; 8],
+        held_items: [0; 2],
+        held_use: [0.0; 2],
+        held_charge: [0; 2],
+        carried: 0,
+        age: 0.0,
     };
     for layer in layers {
         push_entity_parts(
@@ -1301,6 +1713,23 @@ fn push_model(
         && model_max[2] >= 15.99;
     let cube_model = model.quads.len() == 6 && block.model_id != 0 && full_box;
     for quad in &model.quads {
+        if quad.anim & 0x80 != 0 {
+            let options = ((quad.anim >> 5) & 3) as u32 + 1;
+            let part = ((quad.anim >> 2) & 7) as i64;
+            let option = (quad.anim & 3) as u32;
+            let seed = ((x as i64).wrapping_mul(3129871)
+                ^ (z as i64).wrapping_mul(116129781)
+                ^ (y as i64))
+                .wrapping_add(part.wrapping_mul(0x9e3779b9));
+            let mixed = seed
+                .wrapping_mul(seed)
+                .wrapping_mul(42317861)
+                .wrapping_add(seed.wrapping_mul(11));
+            let pick = ((mixed >> 16) as u32) % options;
+            if option != pick {
+                continue;
+            }
+        }
         let mut corners = [[0.0f32; 3]; 4];
         for index in 0..4 {
             let corner = quad.corners[index];
@@ -1531,7 +1960,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [fx * 0.25 + 0.25, fz * 0.25 + 0.25],
                     [fx * 0.25, fz * 0.25 + 0.25],
                 ],
-                40.0,
+                50.0,
             );
         }
         2 => {
@@ -1543,11 +1972,11 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                 fy + 16.0,
                 0.35,
                 4.0,
-                41.0,
+                51.0,
             );
         }
         3 => {
-            layer_prism(mesh, fx + 0.5, fz + 0.5, fy + 1.0, 2048.0, 0.22, 16.0, 42.0);
+            layer_prism(mesh, fx + 0.5, fz + 0.5, fy + 1.0, 2048.0, 0.22, 16.0, 52.0);
         }
         4 => {
             let lo = [fx + 0.2, fy + 0.2, fz + 0.2];
@@ -1609,7 +2038,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                 ),
             ];
             for (corners, uvs) in faces {
-                layer_quad(mesh, corners, uvs, 44.0);
+                layer_quad(mesh, corners, uvs, 54.0);
             }
         }
         5 => {
@@ -1628,7 +2057,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [cx - r, y1, cz],
                 ],
                 uv,
-                43.0,
+                53.0,
             );
             layer_quad(
                 mesh,
@@ -1639,7 +2068,7 @@ fn push_layer(mesh: &mut GpuChunkMesh, x: i32, y: i32, z: i32, layer: u8) {
                     [cx, y1, cz - r],
                 ],
                 uv,
-                43.0,
+                53.0,
             );
         }
         _ => {}
@@ -1972,7 +2401,23 @@ pub fn mesh_gpu_chunk(
             }
         }
     }
+    let entity_debug = std::env::var_os("MCSEEDR_ENTITY_DEBUG").is_some();
+    let entity_verts_before = mesh.opaque.vertices.len() + mesh.translucent.vertices.len();
     for entity in center.entities() {
+        if entity_debug {
+            let slot = entity_slot(&entity.kind);
+            eprintln!(
+                "MESH_ENTITY chunk={},{} kind={} pos={},{},{} slot={:?} textured={:?}",
+                origin_x,
+                origin_z,
+                entity.kind,
+                entity.x,
+                entity.y,
+                entity.z,
+                slot,
+                slot.zip(mapping).map(|(slot, map)| map.has_entity(slot))
+            );
+        }
         let (light, glow) = if let Some(volume) = &light_volume {
             let sample_x = entity.x.floor() as i32;
             let sample_y = (entity.y + 0.6).floor() as i32;
@@ -1984,6 +2429,16 @@ pub fn mesh_gpu_chunk(
         };
         let yaw = entity.yaw.to_radians();
         let (sin, cos) = yaw.sin_cos();
+        if let Some(map) = mapping {
+            if entity.kind == "item" {
+                push_item_entity(&mut mesh, entity, &map, [light; 4], [glow; 4]);
+                continue;
+            }
+            if entity.kind == "falling_block" {
+                push_falling_block(&mut mesh, entity, &map, light, glow);
+                continue;
+            }
+        }
         let textured = entity_slot(&entity.kind)
             .zip(mapping)
             .filter(|(slot, map)| map.has_entity(*slot));
@@ -1991,12 +2446,29 @@ pub fn mesh_gpu_chunk(
             let tall = map.has_tall_entity(slot);
             let profession = (75..=88).contains(&slot);
             let model_slot = if profession { 7 } else { slot };
-            if let Some(parts) = entity_model::variant_model(
-                model_slot,
-                tall,
-                options.entity_variant,
-                options.model_version,
-            ) {
+            let skin_tile = entity_model::skin_tile(&entity.kind, entity);
+            let extra_tile = match entity.kind.as_str() {
+                "boat" => Some(132),
+                "minecart" => Some(134),
+                "arrow" => Some(149),
+                _ => None,
+            };
+            let base_slot = extra_tile.or(skin_tile).unwrap_or(slot);
+            let base_equipment = extra_tile.is_none() && skin_tile.is_some();
+            let baby_parts = entity.baby().then_some(()).and_then(|_| {
+                let kind = mcseedr_core::ENTITY_KINDS.get(model_slot as usize)?;
+                let (baby, _) = entity_model::baby_override(kind)?;
+                crate::extracted_models::parts(baby)
+            });
+            let chosen_parts = baby_parts.or_else(|| {
+                entity_model::variant_model(
+                    model_slot,
+                    tall,
+                    options.entity_variant,
+                    options.model_version,
+                )
+            });
+            if let Some(parts) = chosen_parts {
                 if profession {
                     let type_slot = if entity.biome <= 6 {
                         119 + entity.biome as u32
@@ -2037,33 +2509,103 @@ pub fn mesh_gpu_chunk(
                         [glow; 4],
                     );
                 } else {
+                    let (base_parts, hair_parts) = if entity.kind == "strider" {
+                        entity_model::strider_hair(&parts)
+                    } else if matches!(entity.kind.as_str(), "llama" | "trader_llama") {
+                        (entity_model::without_llama_chest(&parts), Vec::new())
+                    } else {
+                        (parts.clone(), Vec::new())
+                    };
                     push_entity_parts(
                         &mut mesh,
                         entity,
                         &entity.kind,
-                        slot,
-                        false,
+                        base_slot,
+                        base_equipment,
                         &map,
-                        &parts,
+                        &base_parts,
                         [255, 255, 255],
                         cos,
                         sin,
                         [light; 4],
                         [glow; 4],
                     );
+                    if !hair_parts.is_empty() {
+                        push_entity_parts(
+                            &mut mesh,
+                            entity,
+                            "strider",
+                            base_slot,
+                            base_equipment,
+                            &map,
+                            &hair_parts,
+                            [255, 255, 255],
+                            cos,
+                            sin,
+                            [light; 4],
+                            [glow; 4],
+                        );
+                    }
+                    push_entity_layers(
+                        &mut mesh,
+                        entity,
+                        &entity.kind,
+                        &map,
+                        &parts,
+                        options.model_version,
+                        cos,
+                        sin,
+                        [light; 4],
+                        [glow; 4],
+                    );
                     if slot == 2
+                        && !entity.sheared()
                         && map.has_entity(118)
                         && let Some(wool) =
                             entity_model::overlay_model("sheep_wool", options.model_version)
                     {
+                        let tint = entity_model::DYE_TINT
+                            [(entity.color as usize).min(entity_model::DYE_TINT.len() - 1)];
+                        push_entity_parts(
+                            &mut mesh, entity, "sheep", 118, false, &map, &wool, tint, cos, sin,
+                            [light; 4], [glow; 4],
+                        );
+                    }
+                    if (slot == 10 || slot == 11)
+                        && entity.tame()
+                        && entity.collar < 16
+                        && map.has_entity(if slot == 10 { 127 } else { 126 })
+                    {
+                        let slot = if slot == 10 { 127 } else { 126 };
+                        let tint = entity_model::DYE_TINT[entity.collar as usize];
                         push_entity_parts(
                             &mut mesh,
                             entity,
-                            "sheep",
-                            118,
+                            &entity.kind,
+                            slot,
                             false,
                             &map,
-                            &wool,
+                            &parts,
+                            tint,
+                            cos,
+                            sin,
+                            [light; 4],
+                            [glow; 4],
+                        );
+                    }
+                    if slot == 49
+                        && map.has_entity(49)
+                        && let Some(outer) =
+                            entity_model::overlay_model("drowned_outer", options.model_version)
+                    {
+                        push_entity_parts(
+                            &mut mesh,
+                            entity,
+                            "drowned",
+                            49,
+                            false,
+                            &map,
+                            &outer,
                             [255, 255, 255],
                             cos,
                             sin,
@@ -2075,6 +2617,13 @@ pub fn mesh_gpu_chunk(
                         let collar_slot = if slot == 11 { 127 } else { 126 };
                         if map.has_entity(collar_slot) {
                             let tint = DYE_COLORS[entity.collar as usize];
+                            let mut inflated = parts.clone();
+                            for part in &mut inflated {
+                                for axis in 0..3 {
+                                    part.min[axis] -= 0.006;
+                                    part.max[axis] += 0.006;
+                                }
+                            }
                             push_entity_parts(
                                 &mut mesh,
                                 entity,
@@ -2082,7 +2631,7 @@ pub fn mesh_gpu_chunk(
                                 collar_slot,
                                 false,
                                 &map,
-                                &parts,
+                                &inflated,
                                 tint,
                                 cos,
                                 sin,
@@ -2096,7 +2645,7 @@ pub fn mesh_gpu_chunk(
                         entity,
                         &entity.kind,
                         &map,
-                        &parts,
+                        &base_parts,
                         cos,
                         sin,
                         [light; 4],
@@ -2147,6 +2696,16 @@ pub fn mesh_gpu_chunk(
                 }
             }
         }
+    }
+    if entity_debug {
+        eprintln!(
+            "MESH_ENTITY_DONE chunk={},{} entities={} verts_before={} verts_after={}",
+            origin_x,
+            origin_z,
+            center.entities().len(),
+            entity_verts_before,
+            mesh.opaque.vertices.len() + mesh.translucent.vertices.len()
+        );
     }
     if !mesh.bounds_min[1].is_finite() {
         mesh.bounds_min[1] = 0.0;
@@ -2923,7 +3482,7 @@ mod tests {
         assert!(mesh.opaque.is_empty());
         assert_eq!(mesh.translucent.vertices.len(), 8);
         for vertex in &mesh.translucent.vertices {
-            assert!((vertex.anim - 40.0).abs() < 1e-4);
+            assert!((vertex.anim - 50.0).abs() < 1e-4);
             assert!((vertex.position[1] - 3.75).abs() < 1e-4);
         }
     }
@@ -3228,10 +3787,11 @@ mod tests {
             height: 1024,
             tile_size: 16,
             cell_size: 24,
+            tile_cols: 64,
             pad: 4,
             white_uv: [12.0 / 1024.0, 12.0 / 1024.0],
-            entity_mask: 0,
-            entity_tall_mask: 0,
+            entity_mask: [0; 4],
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
         };
         let mesh = mesh_gpu_chunk(
@@ -3400,6 +3960,17 @@ mod tests {
                     yaw: 45.0,
                     biome: 255,
                     collar: 255,
+                    variant: 0,
+                    marking: 0,
+                    color: 0,
+                    flags: 0,
+                    strength: 0,
+                    equipment: [0; 8],
+                    held_items: [0; 2],
+                    held_use: [0.0; 2],
+                    held_charge: [0; 2],
+                    carried: 0,
+                    age: 0.0,
                 },
                 mcseedr_core::SimpleEntity {
                     kind: "painting".to_string(),
@@ -3409,6 +3980,17 @@ mod tests {
                     yaw: 0.0,
                     biome: 255,
                     collar: 255,
+                    variant: 0,
+                    marking: 0,
+                    color: 0,
+                    flags: 0,
+                    strength: 0,
+                    equipment: [0; 8],
+                    held_items: [0; 2],
+                    held_use: [0.0; 2],
+                    held_charge: [0; 2],
+                    carried: 0,
+                    age: 0.0,
                 },
             ],
         };
@@ -3486,6 +4068,12 @@ mod tests {
     #[test]
     fn textured_entities_use_entity_atlas_slots() {
         for slot in 0..mcseedr_core::ENTITY_KINDS.len() as u32 {
+            if matches!(
+                mcseedr_core::ENTITY_KINDS.get(slot as usize),
+                Some(&"item") | Some(&"falling_block")
+            ) {
+                continue;
+            }
             for tall in [false, true] {
                 let parts = crate::entity_model::model(slot, tall, None).expect("entity model");
                 assert!(!parts.is_empty());
@@ -3533,6 +4121,17 @@ mod tests {
                 yaw: 30.0,
                 biome: 255,
                 collar: 255,
+                variant: 0,
+                marking: 0,
+                color: 0,
+                flags: 0,
+                strength: 0,
+                equipment: [0; 8],
+                held_items: [0; 2],
+                held_use: [0.0; 2],
+                held_charge: [0; 2],
+                carried: 0,
+                age: 0.0,
             }],
         };
         let sources: [Option<&dyn VoxelSource>; 9] = [
@@ -3551,10 +4150,11 @@ mod tests {
             height: 2048,
             tile_size: 16,
             cell_size: 24,
+            tile_cols: 64,
             pad: 4,
             white_uv: [0.01, 0.01],
-            entity_mask: 1,
-            entity_tall_mask: 0,
+            entity_mask: [1, 0, 0, 0],
+            entity_tall_mask: [0; 4],
             equipment_mask: 0,
         };
         let mesh = mesh_gpu_chunk(
@@ -3599,6 +4199,8 @@ mod tests {
     #[test]
     fn pose_parts_cover_spider_legs_enderman_arms_and_humanoid_arms() {
         let part = |min: [f32; 3], max: [f32; 3]| entity_model::TexturedPart {
+            name: "",
+            parent: "",
             min,
             max,
             uv: [[0.0; 4]; 6],

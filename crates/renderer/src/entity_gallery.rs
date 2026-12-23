@@ -186,7 +186,22 @@ fn entity_mesh(
             z,
             yaw: 0.0,
             biome: 255,
-            collar: 255,
+            collar: if kind == "wolf" || kind == "cat" {
+                14
+            } else {
+                255
+            },
+            variant: 0,
+            marking: 0,
+            color: 0,
+            flags: 0,
+            strength: 0,
+            equipment: [0; 8],
+            held_items: [0; 2],
+            held_use: [0.0; 2],
+            held_charge: [0; 2],
+            carried: 0,
+            age: 0.0,
         }],
     };
     let sources: [Option<&dyn VoxelSource>; 9] = [
@@ -365,11 +380,11 @@ fn apply_variant(atlas: &mut AtlasImage, slot: u32, pixels: &[u8], tall: bool) -
         let src = y * size * 4;
         target[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
     }
-    atlas.entity_mask |= 1u128 << slot;
+    atlas.entity_mask[slot as usize / 128] |= 1u128 << (slot % 128);
     if tall {
-        atlas.entity_tall_mask |= 1u128 << slot;
+        atlas.entity_tall_mask[slot as usize / 128] |= 1u128 << (slot % 128);
     } else {
-        atlas.entity_tall_mask &= !(1u128 << slot);
+        atlas.entity_tall_mask[slot as usize / 128] &= !(1u128 << (slot % 128));
     }
     true
 }
@@ -491,18 +506,23 @@ pub fn render_entity_gallery(
 ) -> EntityGallery {
     let cell = cell_size.max(32);
     let columns = GALLERY_COLUMNS;
-    let total = ENTITY_KINDS.len() + variants.len();
+    let kinds: Vec<(usize, &str)> = ENTITY_KINDS
+        .iter()
+        .enumerate()
+        .filter(|(_, kind)| !matches!(**kind, "item" | "falling_block"))
+        .map(|(index, kind)| (index, *kind))
+        .collect();
+    let total = kinds.len() + variants.len();
     let rows = total.div_ceil(columns);
     let width = columns * cell;
     let height = rows * cell;
     let mut sheet = vec![0u8; width * height * 3];
     let mapping = atlas.mapping();
-    let mut entries = Vec::with_capacity(ENTITY_KINDS.len());
+    let mut entries = Vec::with_capacity(kinds.len());
     let mut variant_entries = Vec::with_capacity(variants.len());
     let mut base_renders: Vec<Option<Vec<u8>>> = vec![None; ENTITY_KINDS.len()];
-    for (slot, kind) in ENTITY_KINDS.iter().enumerate() {
-        let slot = slot as u32;
-        let index = slot as usize;
+    for (index, (slot, kind)) in kinds.iter().enumerate() {
+        let slot = *slot as u32;
         let row = index / columns;
         let column = index % columns;
         let background = cell_background(row, column);
@@ -705,7 +725,12 @@ pub fn render_entity_gallery(
                 }
             }
             base_renders[index] = Some(first.image.rgb.clone());
-            write_cell(&mut sheet, width, row, column, cell, &first.image.rgb);
+            let sheet_frame = if std::env::var_os("MCSEEDR_GALLERY_ANIM").is_some() {
+                &second.image.rgb
+            } else {
+                &first.image.rgb
+            };
+            write_cell(&mut sheet, width, row, column, cell, sheet_frame);
         } else {
             fill_cell(&mut sheet, width, row, column, cell, background);
         }
@@ -737,7 +762,7 @@ pub fn render_entity_gallery(
         });
     }
     for (variant_index, variant) in variants.iter().enumerate() {
-        let index = ENTITY_KINDS.len() + variant_index;
+        let index = kinds.len() + variant_index;
         let row = index / columns;
         let column = index % columns;
         let background = cell_background(row, column);
@@ -959,16 +984,22 @@ mod tests {
             height,
             tile_size: 16,
             cell_size: 24,
+            tile_cols: 64,
             pad: 4,
             tile_count: 0,
             white_uv: [0.01, 0.01],
             source: "test".to_string(),
             texture_count: 0,
             mip_levels: vec![pixels],
-            entity_mask: (1u128 << ENTITY_KINDS.len()) - 1,
+            entity_mask: [(1u128 << ENTITY_KINDS.len()) - 1, 0, 0, 0],
             animations: Vec::new(),
             layer_tiles: [0; 4],
-            entity_tall_mask: (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
+            entity_tall_mask: [
+                (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
+                0,
+                0,
+                0,
+            ],
             equipment_mask: 0,
             end_sky: None,
             fx: None,
@@ -998,7 +1029,7 @@ mod tests {
     fn gallery_renders_every_entity_kind() {
         let atlas = test_atlas();
         let gallery = render_entity_gallery(&atlas, &[], 64);
-        assert_eq!(gallery.entries.len(), ENTITY_KINDS.len());
+        assert_eq!(gallery.entries.len(), ENTITY_KINDS.len() - 2);
         assert!(gallery.variants.is_empty());
         assert_eq!(gallery.columns, GALLERY_COLUMNS);
         assert_eq!(gallery.width, GALLERY_COLUMNS * 64);
@@ -1176,7 +1207,7 @@ mod tests {
             },
         ];
         let gallery = render_entity_gallery(&atlas, &variants, 64);
-        assert_eq!(gallery.entries.len(), ENTITY_KINDS.len());
+        assert_eq!(gallery.entries.len(), ENTITY_KINDS.len() - 2);
         assert_eq!(gallery.variants.len(), variants.len());
         assert_eq!(gallery.height, gallery.rows * 64);
         for variant in gallery.variants.iter().take(3) {

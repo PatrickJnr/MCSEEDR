@@ -75,6 +75,17 @@ impl McseedrApp {
                     yaw: 0.0,
                     biome: 255,
                     collar: 255,
+                    variant: 0,
+                    marking: 0,
+                    color: 0,
+                    flags: 0,
+                    strength: 0,
+                    equipment: [0; 8],
+                    held_items: [0; 2],
+                    held_use: [0.0; 2],
+                    held_charge: [0; 2],
+                    carried: 0,
+                    age: 0.0,
                 },
                 SimpleEntity {
                     kind: "phantom".to_string(),
@@ -84,6 +95,17 @@ impl McseedrApp {
                     yaw: 0.0,
                     biome: 255,
                     collar: 255,
+                    variant: 0,
+                    marking: 0,
+                    color: 0,
+                    flags: 0,
+                    strength: 0,
+                    equipment: [0; 8],
+                    held_items: [0; 2],
+                    held_use: [0.0; 2],
+                    held_charge: [0; 2],
+                    carried: 0,
+                    age: 0.0,
                 },
                 SimpleEntity {
                     kind: "ghast".to_string(),
@@ -93,6 +115,17 @@ impl McseedrApp {
                     yaw: 0.0,
                     biome: 255,
                     collar: 255,
+                    variant: 0,
+                    marking: 0,
+                    color: 0,
+                    flags: 0,
+                    strength: 0,
+                    equipment: [0; 8],
+                    held_items: [0; 2],
+                    held_use: [0.0; 2],
+                    held_charge: [0; 2],
+                    carried: 0,
+                    age: 0.0,
                 },
             ],
         };
@@ -205,11 +238,13 @@ impl McseedrApp {
         let p50 = frames[count / 2];
         let p95 = frames[((count as f32 * 0.95) as usize).min(count - 1)];
         let p99 = frames[((count as f32 * 0.99) as usize).min(count - 1)];
+        let p1 = frames[((count as f32 * 0.01) as usize).min(count - 1)];
         let worst = frames[count - 1];
         eprintln!(
-            "AUTOPLAY {stage} {name}: frames={count} fps={:.1} avg_ms={:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} worst_ms={:.2} near={}/{} lod={}/{} gpu_chunks={} tris={} panel={:?} view={:?} spin={:?} version={} search_rows={} search_ms={:.0} map_loading={}",
+            "AUTOPLAY {stage} {name}: frames={count} fps={:.1} avg_ms={:.2} p1_ms={:.2} p50_ms={:.2} p95_ms={:.2} p99_ms={:.2} worst_ms={:.2} near={}/{} lod={}/{} gpu_chunks={} tris={} panel={:?} view={:?} spin={:?} version={} search_rows={} search_ms={:.0} map_loading={}",
             1.0 / avg,
             avg * 1000.0,
+            p1 * 1000.0,
             p50 * 1000.0,
             p95 * 1000.0,
             p99 * 1000.0,
@@ -355,13 +390,15 @@ impl McseedrApp {
                     self.sync_fly_from_orbit();
                     self.fly_speed = 24.0;
                     let focus = self.focus_block();
-                    self.pins.push(Pin {
-                        name: "Lookout".to_string(),
-                        dimension: self.dimension,
-                        x: focus[0].floor() as i64,
-                        y: focus[1].floor() as i64,
-                        z: focus[2].floor() as i64,
-                    });
+                    let spot = self.spot_from_location(
+                        "Lookout".to_string(),
+                        self.dimension,
+                        focus[0].floor() as i64,
+                        focus[1].floor() as i64,
+                        focus[2].floor() as i64,
+                    );
+                    self.pins.push(spot);
+                    self.write_saved_spots();
                 }
                 10 => {
                     self.show_panel(PanelKind::GoTo);
@@ -1036,7 +1073,8 @@ impl McseedrApp {
                         }
                         Err(err) => self.cache_message = err,
                     }
-                    self.cache_report = Some(report);
+                    let _ = report;
+                    self.cache_report = Some(cache_data::panel_report());
                     self.show_panel(PanelKind::Cache);
                     self.reset_visual_stage();
                 }
@@ -1188,26 +1226,68 @@ impl McseedrApp {
                 }
                 58 => {
                     self.panel_open = false;
-                    self.dimension = Dimension::End;
+                    let world_mob = std::env::var_os("MCSEEDR_RAY_WORLD_MOB").is_some();
+                    self.dimension = if world_mob {
+                        Dimension::Overworld
+                    } else {
+                        Dimension::End
+                    };
                     self.apply_world_change(ctx, true);
-                    self.time_of_day = 0.4;
+                    self.time_of_day = if world_mob { 0.25 } else { 0.4 };
                     self.weather = false;
                     self.camera_mode = CameraMode::Orbit;
                     self.view_mode = ViewMode::Surface;
                     self.applied_cut = None;
                     self.animations = true;
                     self.time_cycle = false;
-                    self.orbit_target = [8.0, 64.5, 8.0];
-                    self.orbit_goal_target = [8.0, 64.5, 8.0];
-                    self.orbit_yaw = 180.0;
-                    self.orbit_goal_yaw = 180.0;
-                    self.orbit_pitch = 10.0;
-                    self.orbit_goal_pitch = 10.0;
-                    self.orbit_distance = 16.0;
-                    self.orbit_goal_distance = 16.0;
+                    let ray_mobs = std::env::var_os("MCSEEDR_RAY_MOBS").is_some();
+                    let target = if world_mob {
+                        [
+                            env_f32("MCSEEDR_RAY_WORLD_X", 355.5),
+                            env_f32("MCSEEDR_RAY_WORLD_Y", 101.5),
+                            env_f32("MCSEEDR_RAY_WORLD_Z", 3001.5),
+                        ]
+                    } else if ray_mobs {
+                        [8.0, 67.8, 8.0]
+                    } else {
+                        [8.0, 64.5, 8.0]
+                    };
+                    let distance = if world_mob {
+                        env_f32("MCSEEDR_RAY_WORLD_DISTANCE", 3.0)
+                    } else if ray_mobs {
+                        13.0
+                    } else {
+                        16.0
+                    };
+                    self.orbit_target = target;
+                    self.orbit_goal_target = target;
+                    self.orbit_yaw = if world_mob {
+                        env_f32("MCSEEDR_RAY_WORLD_YAW", 0.0)
+                    } else {
+                        180.0
+                    };
+                    self.orbit_goal_yaw = self.orbit_yaw;
+                    self.orbit_pitch = if world_mob {
+                        env_f32("MCSEEDR_RAY_WORLD_PITCH", 0.0)
+                    } else {
+                        10.0
+                    };
+                    self.orbit_goal_pitch = self.orbit_pitch;
+                    self.orbit_distance = distance;
+                    self.orbit_goal_distance = distance;
                     self.autoplay_entities = false;
                     self.autoplay_entity_chunk = None;
-                    self.apply_ray_autoplay_fixture();
+                    if std::env::var_os("MCSEEDR_END_PORTAL_ROOM").is_some() {
+                        self.streamer.set_ray_fixture(Vec::new());
+                        if self.apply_end_portal_room_fixture() {
+                            self.ray_fixture_applied = true;
+                        }
+                    } else if world_mob {
+                        self.streamer.set_ray_fixture(Vec::new());
+                        self.ray_fixture_applied = true;
+                    } else {
+                        self.apply_ray_autoplay_fixture();
+                    }
                     self.reset_visual_stage();
                 }
                 59 | 60 => {
@@ -1248,7 +1328,10 @@ impl McseedrApp {
                     };
                     self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
                     self.view_distance = 8;
-                    self.time_of_day = 0.25;
+                    self.time_of_day = std::env::var("MCSEEDR_AUTOPLAY_TIME")
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.25);
                     self.time_cycle = false;
                     self.weather = false;
                     self.animations = true;
@@ -1260,13 +1343,16 @@ impl McseedrApp {
                         77 => ([2070.5, 64.4, -2046.0], 35.0, 20.0, 6.2),
                         78 => ([2069.2, 62.3, -2035.8], 35.0, 18.0, 6.5),
                         79 => ([2068.0, 61.2, -2036.2], 55.0, 10.0, 3.8),
-                        81 | 82 => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                        81 | 82 => ([2073.0, 65.0, -2045.0], 35.0, 26.0, 7.8),
                         83 => ([2070.5, 64.35, -2046.0], 35.0, 20.0, 4.2),
                         _ => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
                     };
                     self.view_distance = 8;
                     self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
-                    self.time_of_day = 0.25;
+                    self.time_of_day = std::env::var("MCSEEDR_AUTOPLAY_TIME")
+                        .ok()
+                        .and_then(|v| v.parse::<f32>().ok())
+                        .unwrap_or(0.25);
                     self.time_cycle = false;
                     self.weather = false;
                     self.animations = true;
@@ -1290,9 +1376,152 @@ impl McseedrApp {
                     self.time_of_day = time;
                     self.time_cycle = false;
                     self.weather = false;
-                    self.animations = stage != 69;
+                    self.animations =
+                        stage != 69 && std::env::var_os("MCSEEDR_AUTOPLAY_FREEZE").is_none();
                     self.pending_auto_y = false;
                     self.panel_open = false;
+                }
+                84 => {
+                    if !self.world_active {
+                        self.edition = Edition::Java;
+                        self.version_key = "26.3".to_string();
+                        self.seed_text = "dasboot".to_string();
+                        self.dimension = Dimension::Overworld;
+                        self.apply_world_change(ctx, false);
+                    }
+                    self.cache_report = Some(cache_data::panel_report());
+                    self.show_panel(PanelKind::Cache);
+                }
+                85 => {
+                    if !self.world_active {
+                        self.edition = Edition::Java;
+                        self.version_key = "26.3".to_string();
+                        self.seed_text = "dasboot".to_string();
+                        self.dimension = Dimension::Overworld;
+                        self.apply_world_change(ctx, false);
+                    }
+                    let mut files = 0u64;
+                    let mut bytes = 0u64;
+                    let mut error = None;
+                    for id in ["entity-capture", "atlas-cache"] {
+                        match cache_data::clear_panel_category(id) {
+                            Ok(cleaned) => {
+                                files += cleaned.files;
+                                bytes += cleaned.bytes;
+                            }
+                            Err(err) => error = Some(err),
+                        }
+                    }
+                    self.cache_message = if let Some(err) = error {
+                        err
+                    } else {
+                        format!(
+                            "Cleared {} file(s), {:.1} MiB.",
+                            files,
+                            bytes as f64 / 1_048_576.0
+                        )
+                    };
+                    self.cache_report = Some(cache_data::panel_report());
+                    self.show_panel(PanelKind::Cache);
+                }
+                95..=139 => self.setup_round95_stage(ctx, stage),
+                91..=94 => {
+                    self.panel_open = true;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = if stage == 93 {
+                        "notdasboot".to_string()
+                    } else {
+                        "dasboot".to_string()
+                    };
+                    self.dimension = Dimension::Overworld;
+                    if !self.world_active && stage != 93 {
+                        self.apply_world_change(ctx, false);
+                    }
+                    self.view_distance = 8;
+                    self.time_cycle = false;
+                    if self.pins.is_empty() {
+                        self.pins = Self::default_spots();
+                    }
+                    self.show_panel(PanelKind::Pins);
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.camera_timer = 0.0;
+                        autoplay.goto_step = 0;
+                        autoplay.camera_resorts_before = 0;
+                        autoplay.motion_frames = 0;
+                    }
+                }
+                87..=90 => {
+                    self.panel_open = true;
+                    self.edition = Edition::Java;
+                    self.version_key = "26.3".to_string();
+                    self.seed_text = "dasboot".to_string();
+                    self.dimension = Dimension::Overworld;
+                    if !self.world_active {
+                        self.apply_world_change(ctx, false);
+                    }
+                    self.view_distance = 8;
+                    self.time_cycle = false;
+                    if self.pins.is_empty() {
+                        self.pins = Self::default_spots();
+                    }
+                    if stage == 89 {
+                        self.show_panel(PanelKind::Nearby);
+                    } else {
+                        self.show_panel(PanelKind::Pins);
+                    }
+                    if let Some(autoplay) = &mut self.autoplay {
+                        autoplay.camera_timer = 0.0;
+                        autoplay.goto_step = 0;
+                        autoplay.camera_resorts_before = 0;
+                    }
+                }
+                86 => {
+                    if std::env::var_os("MCSEEDR_BENCH_MOBS").is_some() {
+                        self.panel_open = false;
+                        self.dimension = Dimension::Overworld;
+                        if !self.world_active || self.seed_text != "dasboot" {
+                            self.edition = Edition::Java;
+                            self.version_key = "26.3".to_string();
+                            self.seed_text = "dasboot".to_string();
+                            self.apply_world_change(ctx, false);
+                        }
+                        self.view_distance = 8;
+                        self.time_of_day = 0.25;
+                        self.time_cycle = false;
+                        self.weather = false;
+                        self.camera_mode = CameraMode::Orbit;
+                        self.view_mode = ViewMode::Surface;
+                        self.applied_cut = None;
+                        self.animations = true;
+                        self.orbit_target = [355.5, 101.5, 3001.5];
+                        self.orbit_goal_target = [355.5, 101.5, 3001.5];
+                        self.orbit_yaw = 0.0;
+                        self.orbit_goal_yaw = 0.0;
+                        self.orbit_pitch = 0.0;
+                        self.orbit_goal_pitch = 0.0;
+                        self.orbit_distance = 3.0;
+                        self.orbit_goal_distance = 3.0;
+                        self.streamer.set_ray_fixture(Vec::new());
+                        self.ray_fixture_applied = true;
+                        self.pending_auto_y = false;
+                    } else {
+                        self.view_distance = 8;
+                        self.setup_biome_view(
+                            ctx,
+                            Dimension::Overworld,
+                            [22.0, 71.0, 183.0],
+                            90.0,
+                            10.0,
+                            16.0,
+                        );
+                        self.time_of_day = 0.25;
+                        self.time_cycle = false;
+                        self.weather = false;
+                        self.animations = true;
+                        self.pending_auto_y = false;
+                        self.panel_open = false;
+                    }
                 }
                 _ => {}
             }
@@ -1838,7 +2067,11 @@ impl McseedrApp {
                         && source.contains("1.21.4");
                     if ready {
                         if let Some(atlas) = self.atlas.as_ref() {
-                            let slot_count = atlas.entity_mask.count_ones();
+                            let slot_count = atlas
+                                .entity_mask
+                                .iter()
+                                .map(|word| word.count_ones())
+                                .sum::<u32>();
                             if let Some(autoplay) = &mut self.autoplay {
                                 autoplay.texture_atlas_a = atlas.id;
                                 autoplay.texture_entities_a = slot_count;
@@ -1878,7 +2111,13 @@ impl McseedrApp {
                         let entity_b = self
                             .atlas
                             .as_ref()
-                            .map(|atlas| atlas.entity_mask.count_ones())
+                            .map(|atlas| {
+                                atlas
+                                    .entity_mask
+                                    .iter()
+                                    .map(|word| word.count_ones())
+                                    .sum::<u32>()
+                            })
                             .unwrap_or(0);
                         if let Some(autoplay) = &mut self.autoplay {
                             autoplay.texture_atlas_b = atlas_b;
@@ -2359,7 +2598,7 @@ impl McseedrApp {
                 autoplay.goto_timer = timer;
             }
         }
-        if (20..=45).contains(&stage) || matches!(stage, 50..=83) {
+        if (20..=45).contains(&stage) || matches!(stage, 50..=86) {
             let name = AUTOPLAY_STAGES[stage].0;
             if stage == 50 {
                 self.view_distance = 8;
@@ -2475,21 +2714,61 @@ impl McseedrApp {
                 self.pending_auto_y = false;
             }
             if stage == 58 {
+                let world_mob = std::env::var_os("MCSEEDR_RAY_WORLD_MOB").is_some();
                 if !self.ray_fixture_applied {
-                    self.apply_ray_autoplay_fixture();
+                    if std::env::var_os("MCSEEDR_END_PORTAL_ROOM").is_some() {
+                        self.streamer.set_ray_fixture(Vec::new());
+                        if self.apply_end_portal_room_fixture() {
+                            self.ray_fixture_applied = true;
+                        }
+                    } else if world_mob {
+                        self.streamer.set_ray_fixture(Vec::new());
+                        self.ray_fixture_applied = true;
+                    } else {
+                        self.apply_ray_autoplay_fixture();
+                    }
                 }
-                if !matches!(self.streamer.active_seed(), Some((_, Dimension::End))) {
+                if !world_mob && !matches!(self.streamer.active_seed(), Some((_, Dimension::End))) {
                     self.dimension = Dimension::End;
                     self.apply_world_change(ctx, true);
                     self.ray_fixture_applied = false;
                     self.apply_ray_autoplay_fixture();
                 }
-                let target = [8.0, 64.5, 8.0];
+                let ray_mobs = std::env::var_os("MCSEEDR_RAY_MOBS").is_some();
+                let target = if world_mob {
+                    [
+                        env_f32("MCSEEDR_RAY_WORLD_X", 355.5),
+                        env_f32("MCSEEDR_RAY_WORLD_Y", 101.5),
+                        env_f32("MCSEEDR_RAY_WORLD_Z", 3001.5),
+                    ]
+                } else if ray_mobs {
+                    [8.0, 67.8, 8.0]
+                } else {
+                    [8.0, 64.5, 8.0]
+                };
                 let lichen =
                     std::env::var("MCSEEDR_RAY_EMITTER").ok().as_deref() == Some("glow_lichen");
-                let yaw = if lichen { 135.0 } else { 180.0 };
-                let pitch = if lichen { 24.0 } else { 10.0 };
-                let distance = 16.0;
+                let yaw = if world_mob {
+                    env_f32("MCSEEDR_RAY_WORLD_YAW", 0.0)
+                } else if lichen {
+                    135.0
+                } else {
+                    180.0
+                };
+                let pitch = if world_mob {
+                    env_f32("MCSEEDR_RAY_WORLD_PITCH", 0.0)
+                } else if lichen {
+                    24.0
+                } else {
+                    10.0
+                };
+                let distance = if world_mob {
+                    env_f32("MCSEEDR_RAY_WORLD_DISTANCE", 3.0)
+                } else if ray_mobs {
+                    13.0
+                } else {
+                    16.0
+                };
                 self.orbit_target = target;
                 self.orbit_goal_target = target;
                 self.orbit_yaw = yaw;
@@ -2551,7 +2830,10 @@ impl McseedrApp {
                     _ => ([28.0, 68.0, 186.0], 35.0, 18.0, 12.0),
                 };
                 self.view_distance = 8;
-                self.time_of_day = 0.25;
+                self.time_of_day = std::env::var("MCSEEDR_AUTOPLAY_TIME")
+                    .ok()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.25);
                 self.weather = false;
                 self.time_cycle = false;
                 self.animations = true;
@@ -2571,12 +2853,15 @@ impl McseedrApp {
                     77 => ([2070.5, 64.4, -2046.0], 35.0, 20.0, 6.2),
                     78 => ([2069.2, 62.3, -2035.8], 35.0, 18.0, 6.5),
                     79 => ([2068.0, 61.2, -2036.2], 55.0, 10.0, 3.8),
-                    81 | 82 => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                    81 | 82 => ([2073.0, 65.0, -2045.0], 35.0, 26.0, 7.8),
                     83 => ([2070.5, 64.35, -2046.0], 35.0, 20.0, 4.2),
                     _ => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
                 };
                 self.view_distance = 8;
-                self.time_of_day = 0.25;
+                self.time_of_day = std::env::var("MCSEEDR_AUTOPLAY_TIME")
+                    .ok()
+                    .and_then(|v| v.parse::<f32>().ok())
+                    .unwrap_or(0.25);
                 self.weather = false;
                 self.time_cycle = false;
                 self.animations = true;
@@ -2606,7 +2891,8 @@ impl McseedrApp {
                 self.time_of_day = time;
                 self.weather = false;
                 self.time_cycle = false;
-                self.animations = stage != 69;
+                self.animations =
+                    stage != 69 && std::env::var_os("MCSEEDR_AUTOPLAY_FREEZE").is_none();
                 self.orbit_target = target;
                 self.orbit_goal_target = target;
                 self.orbit_yaw = yaw;
@@ -2641,7 +2927,9 @@ impl McseedrApp {
             let settled = self.stream_status.near_loaded > 0
                 && self.stream_status.near_loaded >= self.stream_status.near_total
                 && self.stream_status.lod_loaded >= self.stream_status.lod_total;
+            let world_mob = std::env::var_os("MCSEEDR_RAY_WORLD_MOB").is_some();
             let ready = if stage == 58
+                && !world_mob
                 && !matches!(self.streamer.active_seed(), Some((_, Dimension::End)))
             {
                 false
@@ -2765,7 +3053,8 @@ impl McseedrApp {
                 );
                 step = 2;
             }
-            if matches!(stage, 76 | 77 | 81)
+            let ray_motion = stage == 58 && std::env::var_os("MCSEEDR_RAY_MOTION").is_some();
+            if (matches!(stage, 76 | 77 | 81) || ray_motion)
                 && step == 2
                 && timer >= 0.55
                 && self.screenshot_rx.is_none()
@@ -2775,7 +3064,7 @@ impl McseedrApp {
                 step = 3;
                 timer = 0.0;
             }
-            if matches!(stage, 76 | 77 | 81)
+            if (matches!(stage, 76 | 77 | 81) || ray_motion)
                 && step == 3
                 && timer >= 0.4
                 && self.screenshot_rx.is_none()
@@ -3276,6 +3565,232 @@ impl McseedrApp {
             }
         }
         let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1) as f64;
+        if (95..=139).contains(&stage) && self.orbit_target[0].abs() < 1.0 {
+            self.setup_round95_stage(ctx, stage);
+        }
+        if ((91..=94).contains(&stage) || (95..=139).contains(&stage))
+            && let Some(autoplay) = &mut self.autoplay
+        {
+            autoplay.camera_timer += dt as f32;
+        }
+        if (95..=139).contains(&stage)
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.camera_timer > 5.0 && a.motion_frames == 0)
+            && self.screenshot_message.is_none()
+            && (stage == 98
+                || stage == 99
+                || if stage == 130 {
+                    self.streamer
+                        .fixture_entities_front_present(25.0, 198.0, 6.0)
+                } else {
+                    self.streamer.fixture_entities_present()
+                })
+        {
+            if let Some(a) = &mut self.autoplay {
+                a.motion_frames = 1;
+            }
+            eprintln!(
+                "AUTOPLAY ROUND95 SHOT stage={} timer={:.1} entities={:?}",
+                stage,
+                self.autoplay
+                    .as_ref()
+                    .map(|a| a.camera_timer)
+                    .unwrap_or(0.0),
+                self.streamer.fixture_entity_summary()
+            );
+            self.request_view_screenshot(ctx);
+        }
+        if stage == 91
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.goto_step == 0 && a.camera_timer > 0.8)
+        {
+            if let Some(pin) = self.pins.iter_mut().find(|p| p.name == "Taiga Lake") {
+                pin.name = "Taiga Lake View".to_string();
+            }
+            self.write_saved_spots();
+            self.pin_message = "Spot renamed to Taiga Lake View".to_string();
+            if let Some(a) = &mut self.autoplay {
+                a.goto_step = 1;
+            }
+        }
+        if stage == 92
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.goto_step == 0 && a.camera_timer > 0.8)
+        {
+            if let Some(index) = self.pins.iter().position(|p| p.name == "Desert Village") {
+                self.pins.remove(index);
+            }
+            self.write_saved_spots();
+            self.pin_message = "Desert Village spot deleted".to_string();
+            if let Some(a) = &mut self.autoplay {
+                a.goto_step = 1;
+            }
+        }
+        if stage == 93
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.goto_step == 0 && a.camera_timer > 0.8)
+        {
+            if let Some(spot) = self.pins.iter().find(|p| p.name == "Fire").cloned() {
+                self.jump_to_spot(spot, ctx);
+            }
+            if let Some(a) = &mut self.autoplay {
+                a.goto_step = 1;
+            }
+        }
+        if stage == 94
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.goto_step == 0 && a.camera_timer > 2.5)
+        {
+            self.export_spot_index = self
+                .pins
+                .iter()
+                .position(|p| p.name == "Taiga Lake" || p.name == "Taiga Lake View")
+                .unwrap_or(0);
+            self.export_res_index =
+                match std::env::var("MCSEEDR_AUTOPLAY_EXPORT_RES").ok().as_deref() {
+                    Some("1080") => 0,
+                    Some("1440") => 1,
+                    Some("2160") => 2,
+                    Some("4320") => 3,
+                    _ => 2,
+                };
+            self.start_spot_export(ctx);
+            if let Some(a) = &mut self.autoplay {
+                a.goto_step = 1;
+            }
+        }
+        if (91..=93).contains(&stage)
+            && self.autoplay.as_ref().is_some_and(|a| a.camera_timer > 2.0)
+            && self.autoplay.as_ref().is_some_and(|a| a.motion_frames == 0)
+            && self.screenshot_message.is_none()
+        {
+            if let Some(a) = &mut self.autoplay {
+                a.motion_frames = 1;
+            }
+            self.request_view_screenshot(ctx);
+        }
+        if stage == 94
+            && (self.photo.is_some() || !self.export_photo_message.is_empty())
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.camera_timer > 3.0 && a.motion_frames == 0)
+            && self.screenshot_message.is_none()
+        {
+            if let Some(a) = &mut self.autoplay {
+                a.motion_frames = 1;
+            }
+            self.request_view_screenshot(ctx);
+        }
+        if (87..=90).contains(&stage)
+            && let Some(autoplay) = &mut self.autoplay
+        {
+            autoplay.camera_timer += dt as f32;
+        }
+        if stage == 88 {
+            let step = self.autoplay.as_ref().map(|a| a.goto_step).unwrap_or(0);
+            if step == 0 && self.autoplay.as_ref().is_some_and(|a| a.camera_timer > 2.0) {
+                if let Some(spot) = self.pins.iter().find(|p| p.name == "Fire").cloned() {
+                    self.jump_to_spot(spot, ctx);
+                }
+                if let Some(autoplay) = &mut self.autoplay {
+                    autoplay.goto_step = 1;
+                }
+            }
+        }
+        if stage == 89 {
+            let step = self.autoplay.as_ref().map(|a| a.goto_step).unwrap_or(0);
+            if step == 0 && self.autoplay.as_ref().is_some_and(|a| a.camera_timer > 0.3) {
+                self.start_nearby_scan();
+                if let Some(autoplay) = &mut self.autoplay {
+                    autoplay.goto_step = 1;
+                }
+            }
+        }
+        if (87..=90).contains(&stage)
+            && self.autoplay.as_ref().is_some_and(|a| match stage {
+                88 => a.camera_timer > 6.5,
+                89 => a.camera_timer > 3.0,
+                90 => a.camera_timer > 1.2,
+                _ => a.camera_timer > 2.0,
+            })
+            && !(stage == 89 && self.nearby_loading)
+            && self.nearby_rx.is_none()
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|a| a.camera_resorts_before == 0)
+            && self.screenshot_message.is_none()
+        {
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.camera_resorts_before = 1;
+            }
+            eprintln!(
+                "AUTOPLAY 91 stage={} spots={} biome={} nearby_rows={}",
+                stage,
+                self.pins.len(),
+                self.nearby_biome,
+                self.nearby_rows.len()
+            );
+            self.request_view_screenshot(ctx);
+        }
+        if stage == 86 && std::env::var_os("MCSEEDR_BENCH_WALK").is_some() {
+            self.orbit_goal_yaw += dt * 20.0;
+        }
+        if stage == 86
+            && std::env::var_os("MCSEEDR_BENCH_SHOT").is_some()
+            && self.screenshot_message.is_none()
+            && self
+                .autoplay
+                .as_ref()
+                .is_some_and(|autoplay| autoplay.start.elapsed().as_secs_f32() > 12.0)
+        {
+            self.request_view_screenshot(ctx);
+        }
+        if stage == 86 && std::env::var_os("MCSEEDR_STREAM_PROFILE").is_some() {
+            let gpu = self
+                .gpu_stats
+                .lock()
+                .map(|stats| stats.clone())
+                .unwrap_or_default();
+            let st = self.stream_status.clone();
+            if let Some(autoplay) = &mut self.autoplay {
+                let started = st.started.saturating_sub(autoplay.profile_started);
+                let finished_total = st.generated + st.meshed;
+                let finished = finished_total.saturating_sub(autoplay.profile_finished);
+                let uploaded = gpu.uploaded_total.saturating_sub(autoplay.profile_uploaded);
+                autoplay.profile_started = st.started;
+                autoplay.profile_finished = finished_total;
+                autoplay.profile_uploaded = gpu.uploaded_total;
+                eprintln!(
+                    "STREAM_PROFILE frame_ms={:.2} started={} finished={} uploaded={} bytes={} mesh_ms={:.2} upload_ms={:.2} render_ms={:.2} queued_jobs={} queued_uploads={} near={}/{} lod={}/{}",
+                    self.frame_ms,
+                    started,
+                    finished,
+                    uploaded,
+                    gpu.uploaded_bytes_this_frame,
+                    st.mesh_ms_total,
+                    gpu.upload_ms_last,
+                    gpu.last_render_us / 1000.0,
+                    st.queued_jobs,
+                    gpu.queued_uploads,
+                    st.near_loaded,
+                    st.near_total,
+                    st.lod_loaded,
+                    st.lod_total
+                );
+            }
+        }
         match stage {
             8 => {
                 self.orbit_goal_yaw += dt * 45.0;
@@ -3607,6 +4122,591 @@ fn ray_fixture_block(color: [u8; 3], opaque: bool, full_cube: bool, layer: u8) -
 }
 
 impl McseedrApp {
+    pub(super) fn setup_round95_stage(&mut self, ctx: &egui::Context, stage: usize) {
+        let (target, yaw, pitch, distance) = match stage {
+            95 | 96 => ([2073.5, 66.0, -2045.0], 35.0, 12.0, 4.2),
+            97 => ([2073.5, 66.0, -2045.0], -35.0, 12.0, 4.2),
+            98 => ([2071.0, 63.8, -2046.0], 0.0, 2.0, 6.5),
+            99 => ([2070.0, 64.8, -2047.0], 30.0, 0.0, 4.2),
+            100 => ([2074.0, 65.3, -2045.0], 0.0, 2.0, 4.8),
+            109..=111 => ([2073.5, 66.4, -2045.0], 15.0, 28.0, 3.0),
+            113..=118 => ([2073.5, 66.0, -2045.0], -25.0, 10.0, 3.4),
+            119..=120 => ([2073.5, 66.0, -2045.0], -25.0, 10.0, 3.4),
+            121 => ([2072.75, 66.2, -2045.0], 0.0, 10.0, 5.6),
+            123 => ([2072.65, 66.0, -2045.0], 0.0, 8.0, 5.2),
+            130 => ([25.0, 74.0, 198.0], 0.0, 14.0, 15.0),
+            131 => ([2073.5, 65.6, -2045.0], 0.0, 10.0, 11.0),
+            133 => ([2073.8, 65.5, -2045.0], 0.0, 8.0, 7.0),
+            134 => ([2073.8, 65.6, -2045.0], -20.0, 12.0, 5.5),
+            135 => ([2073.6, 67.4, -2044.0], 0.0, 22.0, 2.5),
+            136 => ([2073.5, 65.3, -2045.0], 25.0, 10.0, 3.4),
+            137 => ([2073.5, 67.2, -2044.5], 10.0, 24.0, 4.0),
+            138 => ([2073.6, 65.8, -2045.0], 0.0, 14.0, 3.4),
+            139 => ([2073.5, 65.9, -2045.0], 0.0, 14.0, 3.6),
+            132 => ([25.0, 73.0, 198.0], 30.0, 14.0, 14.0),
+            124 => ([2073.5, 66.0, -2045.0], -25.0, 10.0, 3.4),
+            122 => ([2073.5, 66.0, -2045.0], -25.0, 10.0, 3.4),
+            106..=112 => ([2073.5, 66.0, -2045.0], 35.0, 12.0, 4.2),
+            102 => ([2073.5, 65.4, -2045.0], 0.0, 2.0, 6.5),
+            103 => ([2073.5, 65.4, -2045.0], 0.0, 2.0, 3.4),
+            104 => ([2073.5, 65.7, -2045.0], 25.0, 10.0, 4.8),
+            105 => ([2073.5, 65.7, -2045.0], 20.0, 10.0, 5.0),
+            _ => ([2073.5, 65.6, -2045.0], 20.0, 12.0, 7.0),
+        };
+        self.view_distance = 8;
+        self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+        self.pending_auto_y = false;
+        self.time_of_day = if stage == 99 { 0.5 } else { 0.25 };
+        self.time_cycle = false;
+        self.weather = false;
+        self.animations = true;
+        self.panel_open = false;
+        self.apply_round82_fixture();
+        self.streamer.set_render_fixture(Vec::new());
+        if stage == 98 {
+            self.setup_fire_pair_fixture();
+        }
+        if stage == 99 {
+            self.setup_soul_fire_fixture();
+        }
+        let mut ground = 69.0f32;
+        if stage == 130 {
+            if let Some(surface) = self.streamer.surface_y(25, 198) {
+                ground = surface as f32;
+            }
+            if let Some(textures) = self.textures.clone() {
+                let mut blocks = Vec::new();
+                for x in 15..34 {
+                    for z in 195..202 {
+                        let (entry, model) = round82_entry(
+                            &textures,
+                            "stone",
+                            &[],
+                            FluidKind::None,
+                            false,
+                            0,
+                            [125, 125, 125],
+                        );
+                        blocks.push(crate::stream::RenderFixtureBlock {
+                            x,
+                            y: ground as i32,
+                            z,
+                            entry,
+                            model,
+                        });
+                    }
+                }
+                self.streamer.set_render_fixture(blocks);
+            }
+        }
+        let mut entities = match stage {
+            95 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 60, 0, 0, 0],
+            )],
+            96 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 63, 0, 0, 0],
+            )],
+            97 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 63, 60, 0, 0],
+            )],
+            100 => (0..=2u8)
+                .map(|variant| {
+                    Self::fixture_entity(
+                        "panda",
+                        2072.5 + f32::from(variant) * 1.4,
+                        65.0,
+                        -2045.0,
+                        180.0,
+                        variant,
+                        0,
+                        0,
+                        [0; 8],
+                    )
+                })
+                .collect(),
+            101 => vec![
+                Self::fixture_entity(
+                    "llama",
+                    2072.0,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    1,
+                    4,
+                    0,
+                    [0, 0, 0, 0, 0, 0, 16 + 14, 0],
+                ),
+                Self::fixture_entity(
+                    "llama",
+                    2075.0,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    1,
+                    4,
+                    8,
+                    [0, 0, 0, 0, 0, 0, 0, 0],
+                ),
+            ],
+            102 => (0..=5u8)
+                .map(|variant| {
+                    Self::fixture_entity(
+                        "panda",
+                        2070.875 + f32::from(variant) * 1.05,
+                        65.0,
+                        -2045.0,
+                        180.0,
+                        variant,
+                        0,
+                        0,
+                        [0; 8],
+                    )
+                })
+                .collect(),
+            103 => vec![Self::fixture_entity(
+                "panda", 2073.5, 65.0, -2045.0, 180.0, 6, 0, 0, [0; 8],
+            )],
+            104 => vec![Self::fixture_entity(
+                "llama", 2073.5, 65.0, -2045.0, 180.0, 1, 4, 8, [0; 8],
+            )],
+            105 => vec![Self::fixture_entity(
+                "llama",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                1,
+                4,
+                0,
+                [0, 0, 0, 0, 0, 0, 30, 0],
+            )],
+            106 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 69, 0, 0, 0],
+            )],
+            107 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 70, 71, 0, 0],
+            )],
+            108 => vec![Self::fixture_entity(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0, 0, 0, 0, 14, 0, 0, 0],
+            )],
+            109 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "bucket",
+                "",
+            )],
+            110 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "carrot",
+                "",
+            )],
+            111 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "shield",
+                "",
+            )],
+            112 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "iron_sword",
+                "",
+            )],
+            113 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "trident",
+                "",
+            )],
+            114 => {
+                let mut entity =
+                    Self::fixture_items("vindicator", 2073.5, 65.0, -2045.0, 180.0, "shield", "");
+                entity.held_use[0] = 1.0;
+                vec![entity]
+            }
+            115 => {
+                let mut entity =
+                    Self::fixture_items("vindicator", 2073.5, 65.0, -2045.0, 180.0, "bow", "");
+                entity.held_use[0] = 1.0;
+                vec![entity]
+            }
+            116 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "diamond_pickaxe",
+                "",
+            )],
+            117 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "torch",
+                "",
+            )],
+            118 => vec![Self::fixture_items(
+                "vindicator",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                "iron_sword",
+                "",
+            )],
+            119 => {
+                let mut entity =
+                    Self::fixture_items("vindicator", 2073.5, 65.0, -2045.0, 180.0, "bow", "");
+                entity.held_use[0] = 0.7;
+                vec![entity]
+            }
+            120 => {
+                let mut entity =
+                    Self::fixture_items("vindicator", 2073.5, 65.0, -2045.0, 180.0, "crossbow", "");
+                entity.held_charge[0] = 1;
+                vec![entity]
+            }
+            121 => [
+                ("iron_sword", 2070.8),
+                ("diamond_pickaxe", 2072.1),
+                ("torch", 2073.4),
+                ("trident", 2074.7),
+            ]
+            .into_iter()
+            .map(|(item, x)| Self::fixture_items("vindicator", x, 65.0, -2045.0, 180.0, item, ""))
+            .collect(),
+            122 => {
+                let mut entity = Self::fixture_items(
+                    "vindicator",
+                    2073.5,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    "fishing_rod",
+                    "",
+                );
+                entity.held_use[0] = 1.0;
+                vec![entity]
+            }
+            123 => [
+                ("cave_spider", 2070.2),
+                ("armor_stand", 2071.8),
+                ("illusioner", 2073.4),
+                ("zoglin", 2075.0),
+            ]
+            .into_iter()
+            .map(|(kind, x)| Self::fixture_entity(kind, x, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8]))
+            .collect(),
+            124 => vec![Self::fixture_entity(
+                "illusioner",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0; 8],
+            )],
+            125 => vec![Self::fixture_entity(
+                "zombified_piglin",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0; 8],
+            )],
+            126 => vec![
+                Self::fixture_entity("cow", 2071.5, 65.0, -2045.3, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "cow",
+                    2074.0,
+                    65.0,
+                    -2043.3,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+            ],
+            127 => vec![Self::fixture_entity(
+                "mooshroom",
+                2073.5,
+                65.0,
+                -2045.0,
+                180.0,
+                0,
+                0,
+                0,
+                [0; 8],
+            )],
+            128 => vec![Self::fixture_entity(
+                "shulker", 2073.5, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8],
+            )],
+            129 => vec![Self::fixture_entity(
+                "strider", 2073.5, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8],
+            )],
+            130 => vec![
+                Self::fixture_entity("cave_spider", 17.5, 70.0, 198.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("armor_stand", 19.5, 70.0, 198.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("illusioner", 21.5, 70.0, 198.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("zoglin", 23.5, 70.0, 198.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("giant", 25.5, 70.0, 188.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "zombie_nautilus",
+                    2078.4,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    0,
+                    [0; 8],
+                ),
+                Self::fixture_entity("cow", 29.5, 70.0, 198.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "cow",
+                    2081.6,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+            ],
+            135 => vec![
+                Self::fixture_entity("arrow", 2072.9, 66.6, -2044.0, 0.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("arrow", 2074.3, 66.6, -2044.0, 35.0, 0, 0, 0, [0; 8]),
+            ],
+            136 => vec![Self::fixture_entity(
+                "minecart", 2073.5, 65.0, -2045.0, 35.0, 0, 0, 0, [0; 8],
+            )],
+            137 => vec![Self::fixture_entity(
+                "boat", 2073.5, 65.0, -2045.0, 25.0, 0, 0, 0, [0; 8],
+            )],
+            138 => {
+                let mut sword =
+                    Self::fixture_entity("item", 2072.5, 65.0, -2045.0, 0.0, 0, 0, 0, [0; 8]);
+                sword.carried = mcseedr_core::item_model_code("diamond_sword");
+                sword.age = 15.0;
+                let mut torch =
+                    Self::fixture_entity("item", 2073.8, 65.0, -2045.0, 0.0, 0, 0, 0, [0; 8]);
+                torch.carried = mcseedr_core::item_model_code("torch");
+                let mut sand = Self::fixture_entity(
+                    "falling_block",
+                    2075.2,
+                    65.0,
+                    -2045.0,
+                    0.0,
+                    0,
+                    0,
+                    0,
+                    [0; 8],
+                );
+                sand.carried = mcseedr_core::block_model_code("sand");
+                vec![sword, torch, sand]
+            }
+            139 => [(2072.7, 15.0), (2074.3, 47.0)]
+                .into_iter()
+                .map(|(x, age)| {
+                    let mut sword =
+                        Self::fixture_entity("item", x, 65.0, -2045.0, 0.0, 0, 0, 0, [0; 8]);
+                    sword.carried = mcseedr_core::item_model_code("diamond_sword");
+                    sword.age = age;
+                    sword
+                })
+                .collect(),
+            134 => vec![
+                Self::fixture_entity("arrow", 2072.8, 66.6, -2044.8, 35.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("arrow", 2073.8, 65.7, -2044.8, 120.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity("minecart", 2075.2, 65.0, -2045.2, 180.0, 0, 0, 0, [0; 8]),
+            ],
+            133 => vec![
+                Self::fixture_entity("pig", 2070.6, 65.0, -2045.2, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "pig",
+                    2072.1,
+                    65.0,
+                    -2044.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+                Self::fixture_entity("sheep", 2073.8, 65.0, -2045.2, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "sheep",
+                    2075.3,
+                    65.0,
+                    -2044.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+                Self::fixture_entity("wolf", 2077.0, 65.0, -2045.2, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "wolf",
+                    2078.5,
+                    65.0,
+                    -2044.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+            ],
+            131 => vec![
+                Self::fixture_entity("cow", 2066.5, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "cow",
+                    2068.5,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+                Self::fixture_entity("pig", 2070.2, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "pig",
+                    2071.8,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+                Self::fixture_entity("sheep", 2073.5, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "sheep",
+                    2075.3,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+                Self::fixture_entity("wolf", 2077.0, 65.0, -2045.0, 180.0, 0, 0, 0, [0; 8]),
+                Self::fixture_entity(
+                    "wolf",
+                    2078.8,
+                    65.0,
+                    -2045.0,
+                    180.0,
+                    0,
+                    0,
+                    mcseedr_core::ENTITY_FLAG_BABY,
+                    [0; 8],
+                ),
+            ],
+            132 => vec![Self::fixture_entity(
+                "armor_stand",
+                25.0,
+                69.0,
+                198.0,
+                0.0,
+                0,
+                0,
+                0,
+                [0; 8],
+            )],
+            _ => Vec::new(),
+        };
+        if stage == 130 {
+            for entity in &mut entities {
+                entity.y = ground + 1.0;
+            }
+        }
+        self.streamer.set_fixture_entities(entities);
+        if let Some(a) = &mut self.autoplay {
+            a.camera_timer = 0.0;
+            a.motion_frames = 0;
+        }
+    }
+
     pub(super) fn apply_round82_fixture(&mut self) -> bool {
         if self.round82_fixture_applied {
             return true;
@@ -3741,7 +4841,7 @@ impl McseedrApp {
             }
         }
         push(
-            2070,
+            2069,
             63,
             -2046,
             "stone",
@@ -3752,7 +4852,7 @@ impl McseedrApp {
             [125, 125, 125],
         );
         push(
-            2071,
+            2073,
             63,
             -2046,
             "stone",
@@ -3761,6 +4861,17 @@ impl McseedrApp {
             false,
             0,
             [125, 125, 125],
+        );
+        push(
+            2070,
+            63,
+            -2047,
+            "soul_soil",
+            &[],
+            FluidKind::None,
+            false,
+            0,
+            [82, 63, 51],
         );
         let fire_props = [
             ("age", "0"),
@@ -3771,7 +4882,7 @@ impl McseedrApp {
             ("west", "false"),
         ];
         push(
-            2070,
+            2069,
             64,
             -2046,
             "fire",
@@ -3782,7 +4893,7 @@ impl McseedrApp {
             [255, 150, 40],
         );
         push(
-            2071,
+            2073,
             64,
             -2046,
             "fire",
@@ -3797,11 +4908,136 @@ impl McseedrApp {
         true
     }
 
+    fn setup_fire_pair_fixture(&mut self) {
+        let Some(textures) = self.textures.clone() else {
+            return;
+        };
+        let mut blocks = Vec::new();
+        let fire_props = [
+            ("age", "0"),
+            ("east", "false"),
+            ("north", "false"),
+            ("south", "false"),
+            ("up", "false"),
+            ("west", "false"),
+        ];
+        for (x, y, z, path, props) in [
+            (2069, 63, -2046, "stone", Vec::new()),
+            (2073, 63, -2046, "stone", Vec::new()),
+            (2069, 64, -2046, "fire", fire_props.to_vec()),
+            (2073, 64, -2046, "fire", fire_props.to_vec()),
+        ] {
+            let (entry, model) = round82_entry(
+                &textures,
+                path,
+                &props,
+                FluidKind::None,
+                false,
+                if path == "fire" { 15 } else { 0 },
+                if path == "fire" {
+                    [255, 150, 40]
+                } else {
+                    [125, 125, 125]
+                },
+            );
+            blocks.push(crate::stream::RenderFixtureBlock {
+                x,
+                y,
+                z,
+                entry,
+                model,
+            });
+        }
+        self.streamer.set_render_fixture(blocks);
+    }
+
+    fn setup_soul_fire_fixture(&mut self) {
+        let Some(textures) = self.textures.clone() else {
+            return;
+        };
+        let mut blocks = Vec::new();
+        for (x, y, z, path, props, emission, color) in [
+            (
+                2070,
+                63,
+                -2047,
+                "soul_soil",
+                Vec::new(),
+                0u8,
+                [82u8, 63, 51],
+            ),
+            (2070, 64, -2047, "soul_fire", Vec::new(), 10, [90, 190, 220]),
+        ] {
+            let (entry, model) = round82_entry(
+                &textures,
+                path,
+                &props,
+                FluidKind::None,
+                false,
+                emission,
+                color,
+            );
+            blocks.push(crate::stream::RenderFixtureBlock {
+                x,
+                y,
+                z,
+                entry,
+                model,
+            });
+        }
+        self.streamer.set_render_fixture(blocks);
+        self.streamer.set_fixture_entities(Vec::new());
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fixture_items(
+        kind: &str,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        main: &str,
+        offhand: &str,
+    ) -> SimpleEntity {
+        let mut entity = Self::fixture_entity(kind, x, y, z, yaw, 0, 0, 0, [0; 8]);
+        entity.held_items = [
+            mcseedr_core::item_model_code(main),
+            mcseedr_core::item_model_code(offhand),
+        ];
+        entity
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fixture_entity(
+        kind: &str,
+        x: f32,
+        y: f32,
+        z: f32,
+        yaw: f32,
+        variant: u8,
+        strength: u8,
+        flags: u8,
+        equipment: [u8; 8],
+    ) -> SimpleEntity {
+        let mut entity = SimpleEntity::new(kind, x, y, z, yaw);
+        entity.variant = variant;
+        entity.strength = strength;
+        entity.flags = flags;
+        entity.equipment = equipment;
+        entity
+    }
+
     pub(super) fn apply_ray_autoplay_fixture(&mut self) {
         let emitter = std::env::var("MCSEEDR_RAY_EMITTER")
             .ok()
             .map(|value| value.trim().to_string())
             .filter(|value| !value.is_empty());
+        if std::env::var_os("MCSEEDR_RAY_MOBS").is_some() {
+            self.streamer
+                .set_ray_fixture_boxes(build_ray_mobs_fixture());
+            self.ray_fixture_applied = true;
+            return;
+        }
         if let Some(name) = emitter {
             let Some(textures) = self.textures.clone() else {
                 return;
@@ -3814,6 +5050,132 @@ impl McseedrApp {
         }
         self.ray_fixture_applied = true;
     }
+
+    pub(super) fn apply_end_portal_room_fixture(&mut self) -> bool {
+        let Some(textures) = self.textures.clone() else {
+            return false;
+        };
+        let mut blocks = Vec::new();
+        let frames = [
+            (824, -1716, "south"),
+            (825, -1716, "south"),
+            (826, -1716, "south"),
+            (823, -1715, "east"),
+            (823, -1714, "east"),
+            (823, -1713, "east"),
+            (827, -1715, "west"),
+            (827, -1714, "west"),
+            (827, -1713, "west"),
+            (824, -1712, "north"),
+            (825, -1712, "north"),
+            (826, -1712, "north"),
+        ];
+        for (x, z, facing) in frames {
+            let (entry, model) = round82_entry(
+                &textures,
+                "end_portal_frame",
+                &[("eye", "true"), ("facing", facing)],
+                FluidKind::None,
+                false,
+                0,
+                [128, 160, 128],
+            );
+            blocks.push(crate::stream::RenderFixtureBlock {
+                x,
+                y: -48,
+                z,
+                entry,
+                model,
+            });
+        }
+        let portal_entry = mcseedr_java::BlockEntry {
+            state: 0,
+            name: "minecraft:end_portal".to_string(),
+            color: [20, 5, 35],
+            air: false,
+            opaque: false,
+            full_cube: false,
+            fluid: FluidKind::None,
+            face_tiles: [0; 6],
+            plant_tile: 0,
+            cactus: false,
+            model_id: 0,
+            waterlogged: false,
+            emission: 0,
+            fluid_tile: 0,
+            layer: 1,
+            tint_kind: 0,
+            fixed_tint: [255, 255, 255],
+        };
+        for x in 824..=826 {
+            for z in -1715..=-1713 {
+                blocks.push(crate::stream::RenderFixtureBlock {
+                    x,
+                    y: -48,
+                    z,
+                    entry: portal_entry.clone(),
+                    model: None,
+                });
+            }
+        }
+        for x in 824..=826 {
+            for z in -1722..=-1720 {
+                blocks.push(crate::stream::RenderFixtureBlock {
+                    x,
+                    y: -48,
+                    z,
+                    entry: portal_entry.clone(),
+                    model: None,
+                });
+            }
+        }
+        for (x, z, facing) in [
+            (823, -1723, "south"),
+            (824, -1723, "south"),
+            (825, -1723, "south"),
+            (826, -1723, "south"),
+            (827, -1723, "south"),
+            (823, -1722, "east"),
+            (823, -1721, "east"),
+            (823, -1720, "east"),
+            (823, -1719, "east"),
+            (827, -1722, "west"),
+            (827, -1721, "west"),
+            (827, -1720, "west"),
+            (827, -1719, "west"),
+            (823, -1719, "north"),
+            (824, -1719, "north"),
+            (825, -1719, "north"),
+            (826, -1719, "north"),
+            (827, -1719, "north"),
+        ] {
+            let (entry, model) = round82_entry(
+                &textures,
+                "end_portal_frame",
+                &[("eye", "true"), ("facing", facing)],
+                FluidKind::None,
+                false,
+                0,
+                [128, 160, 128],
+            );
+            blocks.push(crate::stream::RenderFixtureBlock {
+                x,
+                y: -48,
+                z,
+                entry,
+                model,
+            });
+        }
+        self.streamer.set_render_fixture(blocks);
+        true
+    }
+}
+
+fn env_f32(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|value| value.trim().parse::<f64>().ok())
+        .unwrap_or(default)
 }
 
 fn round82_entry(
@@ -3857,6 +5219,69 @@ fn round82_entry(
         fixed_tint: [255, 255, 255],
     };
     (entry, appearance.model.clone())
+}
+
+fn build_ray_mobs_fixture() -> Vec<RayFixtureEntry> {
+    let mut blocks = Vec::new();
+    let mobs = [
+        ("ghast", 42, 4.8f32, 68.85f32, 8.8f32),
+        ("phantom", 48, 8.2f32, 67.4f32, 7.6f32),
+        ("sheep", 2, 8.2f32, 65.0f32, 9.2f32),
+        ("villager", 7, 10.6f32, 65.0f32, 8.4f32),
+    ];
+    let mut used = std::collections::HashSet::new();
+    for (kind, slot, x, y, z) in mobs {
+        let quads = mcseedr_renderer::entity_ray_quads(kind, slot, x, y, z, 0.0);
+        if quads.is_empty() {
+            continue;
+        }
+        let mut min = [f32::INFINITY; 3];
+        let mut max = [f32::NEG_INFINITY; 3];
+        for quad in &quads {
+            for corner in [quad.c0, quad.c1, quad.c2, quad.c3] {
+                for axis in 0..3 {
+                    min[axis] = min[axis].min(corner[axis]);
+                    max[axis] = max[axis].max(corner[axis]);
+                }
+            }
+        }
+        let mut cell = ray_fixture_block([255, 255, 255], false, false, 0);
+        cell.emission = 15;
+        let lo = [
+            (min[0] + 0.001).floor() as i32,
+            (min[1] + 0.001).floor() as i32,
+            (min[2] + 0.001).floor() as i32,
+        ];
+        let hi = [
+            (max[0] - 0.001).ceil() as i32 - 1,
+            (max[1] - 0.001).ceil() as i32 - 1,
+            (max[2] - 0.001).ceil() as i32 - 1,
+        ];
+        for cx in lo[0]..=hi[0] {
+            for cy in lo[1]..=hi[1] {
+                for cz in lo[2]..=hi[2] {
+                    if used.insert((cx, cy, cz)) {
+                        let local: Vec<_> = quads
+                            .iter()
+                            .map(|quad| {
+                                let mut copy = *quad;
+                                for corner in
+                                    [&mut copy.c0, &mut copy.c1, &mut copy.c2, &mut copy.c3]
+                                {
+                                    corner[0] -= cx as f32;
+                                    corner[1] -= cy as f32;
+                                    corner[2] -= cz as f32;
+                                }
+                                copy
+                            })
+                            .collect();
+                        blocks.push((cx, cy, cz, cell, Vec::new(), [0, 0], local));
+                    }
+                }
+            }
+        }
+    }
+    blocks
 }
 
 fn build_ray_emitter_fixture(name: &str, textures: &BlockTextures) -> Vec<RayFixtureEntry> {

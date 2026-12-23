@@ -4,6 +4,108 @@
 
 ### Added
 
+Round 116 draws item and falling block entities in the raymarch entity path with the shared ray quads, drives item ground bob and yaw spin from the entity tick age with chunk cache revision 17, fixes ray tile column sampling for the 4096 atlas, and proves the sword, torch and sand fixture plus two item ages in `docs/round116-item-falling-ray.png` and `docs/round116-item-anim.png`
+
+
+Round 115 draws item entities from the jar item model reader with the ground display transform and falling blocks from the jar block model at world scale, adds the item-falling shot scene and views the sword, torch and sand fixture in `docs/round115-item-falling.png`
+
+Round 114 records item entity and falling block as still open with no proof shot saved, keeping the non living count at three of thirty
+
+Round 113 identifies the jar fishing bobber as a sprite drawn by FishingHookRenderer with no model class or boxes, and records item entity and falling block as still open
+
+Round 112 fixes extra entity texture lookup so boat and minecart sample their jar textures as entity atlas slots, corrects the minecart texture path, and proves oak boat and minecart hulls in clear close shots
+
+Round 111 assigns extra entity texture slots from the sorted path list before loading so failed textures cannot shift later slots, adds unique and stable slot tests, and proves the arrow in a clear close shot
+
+Round 110 adds jar boat extraction through the createBoatModel helper, wires the oak boat type and adds close arrow, minecart and boat proof stages while recording that all three still need pose or texture fixes
+
+Round 109 extends the model extractor for the jar arrow and minecart classes, wires both into the normal entity path with type codes and saves the first arrow and minecart proof shot while recording boat extraction as unavailable
+
+Round 108 records the non living entity coverage audit with six requested types still undrawn and no invented models added
+
+Round 107 fixes the mobs day shot with ground tracing, a flat shot only stone strip in the open desert, front fixture readiness and logs missing fixtures, and captures the full mob row with the giant in frame
+
+Round 106 adds a single shot command that maps a scene name to one autoplay capture, saves one image and exits with a non zero code and clear message on timeout or failure, and adds a closer pig, sheep and wolf parent and baby proof shot
+
+Round 105 adds baby texture row and atlas block proof stages, views the cow, pig, sheep and wolf pairs with separate baby textures and the 4096 atlas desert village view, and confirms block textures stay intact
+
+Round 104 enlarges the atlas image to 4096 by 4096 with existing tiles kept at their pixel coordinates, adds a dedicated allocated entity region at slots 128 to 151 for separate jar baby textures, and adds atlas overlap and bounds tests
+
+Round 103 widens entity mask storage to four 128 bit words for future atlas growth and records that baby texture slot layout and shulker shell remain open
+
+Round 102 draws zombified piglin from the jar model and texture, selects jar baby models at runtime from the age flag for thirty mob kinds, keeps the mooshroom mushroom block and strider hair layers, and adds live proof shots for the new mobs, baby pair and refreshed mob row
+
+Round 101 draws cave spider, illusioner, armor stand, zoglin, giant and zombie nautilus from the jar entity models and textures, adds day and night mob proof shots, and records before and after mob performance benchmarks
+
+Round 100 adds jar pull thresholds for bow and crossbow pull states, charged crossbow arrow and firework models, stores use progress and charge on entities with chunk cache revision 15, and adds a same camera grip row proof shot
+
+Round 99 selects jar item models by hand renderer state for trident, shield, bow, crossbow, fishing rod and spyglass, adds jar trident and shield geometry with held poses, applies each item display transform to held sprites, and stores full draw state for bent bow and crossbow models
+
+Round 98 registers every jar item definition as a real item code, draws generated item sprites from item atlas tiles, places held item models with bounds based grip anchors, draws held element models in the raymarch view, and removes the unused offscreen item transform
+
+Round 97 reads item model definitions and model JSON for held items, applies jar display transforms to item element models, draws the llama chest from the jar llama model chest parts, and adds proof shots for six panda genes, brown panda, llama chest, llama carpet, held block, held torch and apple, held bow and held sword
+
+Round 96 proof stages now place fixture mobs in local chunk coordinates before meshing and wait until every fixture entity is loaded before capture, add round96 live proof shots for held sword, held pickaxe, offhand items, three panda gene faces, carpeted and chested llamas, separate fire columns and night soul fire on soul soil
+
+Held items now use jar item sprites and block texture for iron and wooden swords, diamond and stone pickaxes, bows and oak planks in both hands, panda skin selection covers lazy, worried, playful, aggressive, weak and brown genes, llamas draw a jar chest model with captured chest flag, and fire and soul fire expand all multipart models with position based fire_0 and fire_1 variant picking
+
+Light and shadow frame cost is measured on standing and walking at 1080p for raster and ray paths, with negligible cost against round 90: raster scene time +0.004 ms at most and ray totals unchanged within 0.004 ms
+
+Night fire proof at times 0.62 and 0.75 shows hot lava glow and bloom from the fire spot, the 8K export refusal message is now visible at the top of Spots in `docs/round94-export-8k-refused.png`, and frozen-camera shadow off and on shots are in `docs/round94-shadow-off.png` and `docs/round94-shadow-on.png`
+
+Benchmark tool stops the app after the benchmark stage report instead of waiting for all later autoplay stages
+
+Raster glow now follows the game light falloff curve instead of a flat bright patch, lava flows with moving heat bands and warm bloom boost, and shadows use a view distance based soft edge that stays tight at contact while keeping the cool calm shade
+
+Wallpaper export 2560x1440 proof is in `docs/round93-export-1440.png`, and light and shadow before and after pairs are in `docs/round93-light-before.png`, `docs/round93-light-after.png`, `docs/round93-shadow-before.png`, `docs/round93-shadow-after.png` and `docs/round93-fire-night.png`
+
+The Spots panel adds high resolution wallpaper export: pick a saved spot and a size from 1920x1080, 2560x1440, 3840x2160 or 7680x4320, render the live view with the same sky, lighting and fog at 2x supersampling while every chunk is settled at 324/324 near and 1021/1021 lod, box downscale to the final size and write a clear named PNG to the exported screenshots folder with a progress bar while it runs; 8K is refused with a message naming 3840x2160 as the largest size that fits the 2x memory budget
+
+Waypoints added from the Structures panel now carry the current seed, version and dimension and save to the single spots list so they jump correctly without being saved again, and rename, delete and wrong seed rejection were exercised live with screenshots in `docs/round92-spot-renamed.png`, `docs/round92-spot-deleted.png` and `docs/round92-wrong-seed.png`
+
+Wallpaper export proof is in `docs/round92-export-progress.png`, `docs/round92-export-1080.png` at 1920x1080 and `docs/round92-export-4k.png` at 3840x2160
+
+The Spots panel saves the camera position, view direction, field of view, time of day, render mode, seed, version and dimension under a custom name from a button or F4, lists every saved spot, jumps back exactly as saved, supports rename and delete, stores spots as JSON in `spots.json` in the app data folder and loads them on start, rejects spots that belong to another seed or version with a clear message, and starts with four default spots for `dasboot` 26.3: Fire at X 2073 Y 65 Z 2045 time 0.25, Taiga Lake at X 2056 Y 65 Z 2041, Desert Village at X 35 Y 66 Z 159 and Stronghold Portal Room
+
+The Nearby panel scans the current camera position for the biome name and structure positions from the jar structure finder with distance and coordinates, shows pending while scanning and not found when nothing is in range, and lets each found structure jump the camera there
+
+The benchmark script adds 1440p moving scenarios for walking and 35 entity walking in raster and ray query: 1440p walking raster 163.9 FPS at 6.10 ms average, p95 7.78 ms, p99 23.87 ms and ray 166.7 FPS at 6.00 ms average, p95 7.30 ms, p99 21.14 ms; 1440p 35 entity walking raster 168.7 FPS at 5.93 ms average, p95 7.60 ms, p99 19.70 ms and ray 166.5 FPS at 6.01 ms average, p95 6.95 ms, p99 22.49 ms
+
+Chunk uploads are split into budgeted slices with a persistent partial upload: buffers are created once, vertices and indices are copied in blocks across frames under a 4 ms upload budget, and a chunk enters the draw map only after every slice completes, fixing the ray query walking p99 regression from 41.37 ms to 21.16 ms and giving 168.9 FPS at 5.92 ms average in the 1080p walking ray run while chunks stay settled at 324/324 near and 1021/1021 lod
+
+Queued chunk mesh jobs for chunks no longer wanted or replaced are pruned on recenter and their in flight keys are cleared, and the full benchmark matrix after this change is in `docs/round90-bench-after.txt` with before in `docs/round90-bench-before.txt`, ray walking profile in `docs/round90-stream-profile.txt` (upload p99 4.01 ms, max 12.08 ms) and mid walk proof in `docs/round90-walk-mid.png`
+Chunk streaming keeps in flight data and mesh jobs across small camera moves instead of canceling them on every recenter, drops finished meshes that are no longer wanted, and adds per frame `STREAM_PROFILE` logging with jobs started and finished, chunks and bytes uploaded, mesh build total, upload, render and frame time, with raw walking profile in `docs/round89-stream-profile.txt` and walking proof in `docs/round89-walk-mid.png`
+
+The walking benchmark was rerun after the streaming change: 1920x1080 raster walking rises to 156.3 FPS at 6.40 ms average, 14.23 ms p95 and 23.73 ms p99 from 125.6 FPS at 7.96 ms average, 20.53 ms p95 and 28.72 ms p99; ray query walking averages 144.4 FPS at 6.93 ms average and 17.41 ms p95 but p99 is 41.37 ms against 31.14 ms before, with raw numbers in `docs/round89-bench-before.txt` and `docs/round89-bench-after.txt`
+Ray query now keeps entity geometry in its own acceleration structure separate from the static world, updates the entity vertex buffer with one write per pose tick and rebuilds only the small entity BLAS, taking the 35 entity 1080p ray query scene from 86.4 FPS with 65.87 ms p99 to 167.8 FPS with 11.26 ms p99 and taking the 20 second 35 entity walking ray query scene to 139.2 FPS with 20.25 ms p95 and 28.43 ms p99 on the RTX 5060 Ti
+
+The performance benchmark now also runs the 35 entity walking ray query scene as `mobs-walk-ray-1080`, and round 88 raw runs are in `docs/round88-bench-before.txt` and `docs/round88-bench-after.txt` with entity motion frames in `docs/round88-ray-mobs-motion-1.png` and `docs/round88-ray-mobs-motion-2.png` and the settled world in `docs/round88-perf-settled.png`
+Ray query keeps its acceleration structure across entity pose ticks and rewrites only the changed entity vertices before rebuilding the BLAS, and it refreshes entity poses in ray query every fourth pose tick, cutting the 35 entity 1080p ray query result from 4.0 FPS at 250 ms clamped frame time to 86.4 FPS at 11.57 ms average and 3.07 ms lowest one percent frame time, with standing ray query at 1080p rising from 4.0 FPS to 104.2 FPS at 9.60 ms average on the RTX 5060 Ti
+
+Ray query no longer drops entities with empty initial geometry from its pose update list, so cached ray worlds update entity quads in place at 0.02 to 0.03 ms instead of rebuilding the full world and acceleration structure every frame, and the walking benchmark moves from 4.0 FPS to 72.2 FPS average over 20 seconds
+
+A repeatable performance benchmark runs `tools/bench_perf.py` and autoplay stage 86 with warmup, reporting average, lowest one percent, median, p95, p99 and worst frame milliseconds plus GPU profile milliseconds for standing still without entities, the 35 entity scene and continuous walking at 1080p and 1440p, with raw runs in `docs/round87-bench-before.txt` and `docs/round87-bench-after.txt` and a settled world proof in `docs/round87-perf-settled.png`
+Cached data panel now shows five rows from real files on disk with size in MB and age: entity capture cache, chunk and world cache, texture and model atlas, mappings cache and exported screenshots folder, with a Clear action on each clearable cache, Clear all and in app confirmation before deletion, while exported screenshots stay protected because the folder is outside the app cache, proven by `docs/round86-cache-panel.png` and `docs/round86-cache-cleared.png`
+
+Entity captures are cached per chunk in the app cache entity-captures folder and rebuild when a cached chunk loads, and the packed block and entity atlas is cached in the app cache atlas-cache folder and rebuilds on the next texture load, so entity capture and atlas rows show real files and return after a clear with no crash
+
+Sky re-check after the fx layer code move shoots the day spot X 22 Y 71 Z 183 at time 0.25, the night spot X 16 Y 68 Z 177 at time 0.62 and the fire spot X 2073 Y 65 Z -2045 at time 0.25 on seed `dasboot` 26.3 in `docs/round86-sky-day.png`, `docs/round86-sky-night.png` and `docs/round86-sky-fire.png`, confirming no pale planes or sky band under terrain, stars only at night and fire planes unchanged
+End portal and fx block layers use animation codes 50 to 54 outside the entity outer layer range 36 to 43, so the portal surface stays in place and no longer rotates away over the lava when the outer layer animation branch matches its code, with live raster and ray proofs `docs/round85-end-portal-raster.png` and `docs/round85-end-portal-ray.png` at the real stronghold portal room on seed `dasboot` 26.3 showing both active portals with whole opening starfield coverage and filled frame eyes, a frame and eye close shot `docs/round85-end-portal-frame.png`, a top down shot `docs/round85-end-portal-top.png` and a side angle shot `docs/round85-end-portal-side.png`
+
+Chunk streamer drain ignores worker mesh and data results whose epoch does not match the current streamer epoch, so stale results after a fixture update or mesh invalidation no longer overwrite the current chunk state
+
+Ray traced lighting draws captured mobs again after the entity update regression: each animated entity now stores one world grid space quad range with a dedicated world space entity flag, the hardware ray query mesh and DDA model cast both read those quads without adding cell coordinates a second time, and the live ray query proof shows the mansion mob with a clear arm pose change between `docs/round84-ray-mobs-motion-ray-1.png` and `docs/round84-ray-mobs-motion-ray-2.png`, with matching raster moments `docs/round84-ray-mobs-motion-raster-1.png`, `docs/round84-ray-mobs-motion-raster-2.png` and `docs/round84-ray-mobs-fixed.png`
+
+Entity pose ticks now update entity quads in place inside one shared ray world and increment a pose generation counter: the world clone is gone, the world id and voxel brick grid stay fixed, the entity quad storage buffer is rewritten in place when the quad count does not change, `RAY_ENTITY_UPDATE` drops from 3.2 to 8.5 ms with 16 to 171 ms spikes to 0.13 to 0.27 ms for 35 entities and 2172 quads on seed `dasboot` 26.3, rendered ray query frame GPU time measures 0.45 to 0.57 ms while the mob moves and the ray query acceleration structure still rebuilds on each pose tick as a known limit
+
+Captured chunk entities now keep the jar look bytes and equipment: mooshroom variant, horse marking and saddle, llama variant strength and carpet, sheep wool colour and sheared flag, wolf and cat collar colour and tame flag, cat variant, fox type, panda gene, rabbit type, parrot colour and held or equipped item codes, and the chunk cache revision is 12; the raster view, gallery and ray world grid read those bytes so same kind mobs can differ in one scene, with tests for each captured field and tests that two entities of the same kind with different bytes produce different ray quads and a test that ray entity poses differ with animation time, plus proof mosaics `docs/round84-variants-sheep.png`, `docs/round84-variants-mooshroom.png`, `docs/round84-variants-horse.png`, `docs/round84-variants-llama.png`, `docs/round84-variants-wolf-cat.png` and motion capture `docs/round84-ray-mobs-motion.png`
+
+Ray world entity geometry now regenerates its quads at each 20 Hz animation tick and refreshes the ray world id while leaving the voxel brick grid untouched, logging `RAY_ENTITY_UPDATE ms=3.2 to 8.5 entities=35 quads=2172 tick=...` with `MCSEEDR_RAY_ENTITY_DEBUG=1` and `GPU_PROFILE total_ms=0.632` at 1600x900, backed by `docs/round84-ray-mobs-motion.png`
+
+Entity layers render as separate inflated or transformed jar part passes over the base model: horse, donkey and mule draw the white marking overlay slot, trader llama draws the trader carpet slot, wolf draws the tame overlay and dyed collar layer, mooshroom draws three red mushroom block cubes with jar transforms, shulker draws the jar `createShellMesh` shell with lid height and peek yaw from the jar formula, and strider splits the bristle hair parts into their own pass, backed by `docs/round83-layers-horse.png`, `docs/round83-layers-wolf-collar.png`, `docs/round83-layers-mooshroom.png`, `docs/round83-layers-shulker.png` and `docs/round83-layers-strider.png`; the general ray grid now builds world space entity ray quads from captured chunk entities with jar part trees, jar UVs, alpha cutout, layer passes, part animation formulas and both DDA and hardware ray query paths, proven by `docs/round83-ray-mobs-world.png` with a real generated vindicator in view, 164 FPS, `raymarch_ms=0.811` averaged at 1600x900 and `path=ray_query`
+
+Mob entity models on 26.3 come from the real client jar through `tools/extract_models.py`, which now keeps layer scale separate from box dimensions, records each box part name and parent part name and extracts the jar `DrownedModel` outer layer with its 0.25 pixel inflation, giving 143 models and 1459 boxes in `crates/renderer/src/extracted_models.rs` with jar part names, parents, pivots, rotations, box offsets, sizes, mirror flags, texture sizes and UV offsets; `crates/renderer/src/entity_model.rs` uses the regenerated table for 26.3 and keeps the historical table for older versions, maps phantom wings and tail and ghast and happy ghast tentacles and squid and glow squid tentacles by jar part name, the CPU rasterizer and GPU shader both swing ghast tentacles with the jar formula, fold and flap phantom wings from the jar part tree and swing squid tentacles around their jar pivots, sheep wool renders from the extracted `SheepFurModel` with its 0.5, 0.6 and 1.75 pixel inflation, the drowned outer layer renders from the extracted 0.25 inflated model, the entity gallery now passes 98 base kinds and 242 variants with zero flags and is rendered at readable size including `docs/round83-mobs-gallery.png`, with live proof shots `docs/round83-mobs-ghast.png`, `docs/round83-mobs-phantom.png` for two wing moments, `docs/round83-mobs-sheep-layers.png`, `docs/round83-mobs-villager.png` and the ray traced placed mob fixture shot `docs/round83-mobs-ray.png`, and `jar_models_keep_part_tree_and_layers` covers ghast, phantom, squid and drowned outer layer data
+
 Fire, soul fire, campfire fire and soul campfire fire draw their real 26.3 jar block models, cutout atlas tiles and animation frames in raster and ray traced lighting: fire and soul fire use all twelve jar plane quads from the floor and four side parts with jar plane size, offsets, UV corner order and 0.5 alpha cutout, ray model quads set their UV top corners in the jar corner order so ray traced fire no longer twists the texture into a solid slab, and fire brightness keeps the jar orange and yellow tones instead of blowing out to white, with live proof shots `docs/round82-fire-raster-1.png`, `docs/round82-fire-raster-2.png`, `docs/round82-fire-ray.png` and `docs/round82-fire-close.png` on seed `dasboot` 26.3 at X 2073 Y 65 Z -2045 in Taiga and data tests covering fire_0, fire_1, soul fire, campfire and soul campfire jar models and cutout tiles
 
 Animated block textures play each 26.3 jar `.png.mcmeta` frame order, frame count and frame time, including object frame entries without a per frame time that use the top level `frametime`, with nearest neighbour sampling through one shared sampler used by raster, ray traced lighting and textured export and top level `--time` and `--animate` export options, with data tests covering every animated block strip in the cached jar including sea lantern, magma, prismarine, command blocks, campfire fire and soul fire, and live proof shots `docs/round82-anim-lava-1.png`, `docs/round82-anim-lava-2.png`, `docs/round82-anim-fire-1.png`, `docs/round82-anim-fire-2.png` and `docs/round82-anim-ray-lava-fire.png` on seed `dasboot` 26.3 for lava and fire

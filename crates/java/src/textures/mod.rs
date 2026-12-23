@@ -1,6 +1,6 @@
 use mcseedr_core::{
     AtlasAnimation, AtlasImage, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
-    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ModelQuad,
+    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ItemModel, ItemTransform, ModelQuad,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 static NEXT_ATLAS_ID: AtomicU64 = AtomicU64::new(1);
 use zip::ZipArchive;
 
-const ATLAS_SIZE: u32 = 2048;
+const ATLAS_SIZE: u32 = 4096;
 const ATLAS_CELL: u32 = 24;
 const ATLAS_PAD: u32 = 4;
 const TILE_SIZE: u32 = 16;
@@ -61,6 +61,9 @@ pub struct BlockTextures {
     appearances: HashMap<String, BlockAppearance>,
     states: HashMap<String, Value>,
     defs: HashMap<String, Option<RawModel>>,
+    item_models: HashMap<String, RawModel>,
+    item_pull_models: HashMap<String, Vec<(f32, RawModel)>>,
+    item_charge_models: HashMap<String, Vec<(u8, RawModel)>>,
     tiles: HashMap<String, u16>,
     state_cache: Mutex<HashMap<String, StateAppearance>>,
     pub source: String,
@@ -192,7 +195,11 @@ impl BlockTextures {
         }
         if let Some(definition) = self.states.get(block_path) {
             let props: HashMap<&str, &str> = properties.iter().copied().collect();
-            let refs = state_model_refs(definition, &props);
+            let refs = state_model_refs(
+                definition,
+                &props,
+                matches!(block_path, "fire" | "soul_fire"),
+            );
             let mut quads: Vec<ModelQuad> = Vec::new();
             let mut plant_tile = 0u16;
             let mut cross_only = false;
@@ -223,6 +230,7 @@ impl BlockTextures {
                 };
                 let translucent = (raw.translucent && !matches!(block_path, "ice" | "frosted_ice"))
                     || is_translucent_block(block_path);
+                let marker_start = quads.len();
                 for element in elements {
                     append_element_quads(
                         raw,
@@ -234,6 +242,15 @@ impl BlockTextures {
                         translucent,
                         &mut quads,
                     );
+                }
+                if let Some((part_index, option, options)) = model_ref.variant {
+                    let marker = 0x80
+                        | ((options.clamp(1, 4) - 1) << 5)
+                        | ((part_index & 7) << 2)
+                        | (option & 3);
+                    for quad in &mut quads[marker_start..] {
+                        quad.anim = marker;
+                    }
                 }
             }
             if plant_tile != 0 && quads.is_empty() && cross_only {
@@ -271,7 +288,7 @@ impl BlockTextures {
         }
         if let Some(definition) = self.states.get(block_path) {
             let props: HashMap<&str, &str> = properties.iter().copied().collect();
-            for model_ref in state_model_refs(definition, &props) {
+            for model_ref in state_model_refs(definition, &props, false) {
                 let normalized = normalize_model_ref(&model_ref.name);
                 let Some(Some(raw)) = self.defs.get(&normalized) else {
                     continue;
@@ -284,9 +301,12 @@ impl BlockTextures {
                     if let Some(tile) = self.tiles.get(&resolved).copied()
                         && tile != 0
                     {
-                        if let Some(model) =
-                            special_entity_model(block_path, &props, tile, self.atlas.entity_mask)
-                        {
+                        if let Some(model) = special_entity_model(
+                            block_path,
+                            &props,
+                            tile,
+                            self.atlas.entity_mask[0],
+                        ) {
                             return StateAppearance {
                                 face_tiles: [tile; 6],
                                 plant_tile: 0,
@@ -391,10 +411,242 @@ impl BlockTextures {
         })
     }
 
+    pub fn item_model(&self, id: &str) -> Option<ItemModel> {
+        self.item_model_for_raw(id, None)
+    }
+
+    fn item_model_for_raw(&self, id: &str, selected: Option<&RawModel>) -> Option<ItemModel> {
+        let item = id.strip_prefix("minecraft:").unwrap_or(id);
+        let raw = selected.or_else(|| self.item_models.get(item))?;
+        let transform = |key: &str| -> ItemTransform {
+            let value = raw.display.get(key);
+            let vec = |name: &str, default: [f32; 3]| -> [f32; 3] {
+                value
+                    .and_then(|entry| entry.get(name))
+                    .and_then(|array| array.as_array())
+                    .filter(|array| array.len() == 3)
+                    .map(|array| {
+                        [
+                            array[0].as_f64().unwrap_or(default[0] as f64) as f32,
+                            array[1].as_f64().unwrap_or(default[1] as f64) as f32,
+                            array[2].as_f64().unwrap_or(default[2] as f64) as f32,
+                        ]
+                    })
+                    .unwrap_or(default)
+            };
+            ItemTransform {
+                rotation: vec("rotation", [0.0; 3]),
+                translation: vec("translation", [0.0; 3]),
+                scale: vec("scale", [1.0; 3]),
+            }
+        };
+        let mut quads = Vec::new();
+        if let Some(special) = raw.special.as_deref() {
+            append_special_item_quads(raw, special, &self.tiles, &mut quads);
+        } else if let Some(elements) = raw.elements.as_ref() {
+            for element in elements {
+                append_element_quads(raw, element, &self.tiles, 0, 0, false, false, &mut quads);
+            }
+        }
+        let mut bounds_min = [f32::INFINITY; 3];
+        let mut bounds_max = [f32::NEG_INFINITY; 3];
+        for quad in &quads {
+            for corner in quad.corners {
+                for axis in 0..3 {
+                    bounds_min[axis] = bounds_min[axis].min(corner[axis]);
+                    bounds_max[axis] = bounds_max[axis].max(corner[axis]);
+                }
+            }
+        }
+        if quads.is_empty() {
+            bounds_min = [0.0; 3];
+            bounds_max = [1.0; 3];
+        }
+        let mut fallback_slot = None;
+        let mut fallback_tile = None;
+        if quads.is_empty() {
+            let texture = raw
+                .textures
+                .get("layer0")
+                .map(|value| resolve_texture(raw, value))
+                .or_else(|| {
+                    raw.textures
+                        .values()
+                        .next()
+                        .map(|value| resolve_texture(raw, value))
+                });
+            if let Some(texture) = texture {
+                let normalized = normalize_texture_name(&texture);
+                let bare = normalized
+                    .strip_prefix("item/")
+                    .unwrap_or(&normalized)
+                    .to_string();
+                fallback_tile = self
+                    .tiles
+                    .get(&normalized)
+                    .or_else(|| self.tiles.get(&bare))
+                    .copied();
+                fallback_slot = EQUIPMENT_PATHS
+                    .iter()
+                    .position(|path| {
+                        let path_name = normalize_texture_name(path);
+                        path_name.strip_prefix("item/").unwrap_or(&path_name) == bare
+                    })
+                    .map(|slot| slot as u32);
+            }
+        }
+        Some(ItemModel {
+            quads,
+            fallback_slot,
+            fallback_tile,
+            bounds_min,
+            bounds_max,
+            hand_right: transform("thirdperson_righthand"),
+            hand_left: transform("thirdperson_lefthand"),
+            ground: transform("ground"),
+        })
+    }
+
+    pub fn block_models_by_code(&self) -> HashMap<String, BlockModel> {
+        let mut names: Vec<&String> = self.states.keys().collect();
+        names.sort();
+        let props = HashMap::new();
+        let mut out = HashMap::new();
+        for name in names {
+            let Some(definition) = self.states.get(name) else {
+                continue;
+            };
+            let refs = state_model_refs(definition, &props, false);
+            let mut quads = Vec::new();
+            for model_ref in &refs {
+                let normalized = normalize_model_ref(&model_ref.name);
+                let Some(Some(raw)) = self.defs.get(&normalized) else {
+                    continue;
+                };
+                let Some(elements) = raw.elements.as_ref() else {
+                    continue;
+                };
+                let translucent = (raw.translucent
+                    && !matches!(name.as_str(), "ice" | "frosted_ice"))
+                    || is_translucent_block(name);
+                for element in elements {
+                    append_element_quads(
+                        raw,
+                        element,
+                        &self.tiles,
+                        model_ref.x,
+                        model_ref.y,
+                        model_ref.uvlock,
+                        translucent,
+                        &mut quads,
+                    );
+                }
+            }
+            if !quads.is_empty() {
+                out.insert(name.clone(), BlockModel { quads });
+            }
+        }
+        out
+    }
+
+    pub fn item_models_by_code(&self) -> HashMap<String, ItemModel> {
+        let mut out = HashMap::new();
+        for id in self.item_models.keys() {
+            if let Some(model) = self.item_model(id) {
+                out.insert(id.clone(), model);
+            }
+        }
+        out
+    }
+
+    pub fn item_pull_models_by_code(&self) -> HashMap<String, Vec<(f32, ItemModel)>> {
+        let mut out = HashMap::new();
+        for (id, states) in &self.item_pull_models {
+            let models: Vec<(f32, ItemModel)> = states
+                .iter()
+                .filter_map(|(progress, raw)| {
+                    self.item_model_for_raw(id, Some(raw))
+                        .map(|model| (*progress, model))
+                })
+                .collect();
+            if !models.is_empty() {
+                out.insert(id.clone(), models);
+            }
+        }
+        out
+    }
+
+    pub fn item_charge_models_by_code(&self) -> HashMap<String, Vec<(u8, ItemModel)>> {
+        let mut out = HashMap::new();
+        for (id, states) in &self.item_charge_models {
+            let models: Vec<(u8, ItemModel)> = states
+                .iter()
+                .filter_map(|(kind, raw)| {
+                    self.item_model_for_raw(id, Some(raw))
+                        .map(|model| (*kind, model))
+                })
+                .collect();
+            if !models.is_empty() {
+                out.insert(id.clone(), models);
+            }
+        }
+        out
+    }
+
     pub fn tile_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.tiles.keys().cloned().collect();
         names.sort();
         names
+    }
+}
+
+fn append_special_item_quads(
+    raw: &RawModel,
+    special: &str,
+    tiles: &HashMap<String, u16>,
+    quads: &mut Vec<ModelQuad>,
+) {
+    let boxes: &[([f64; 3], [f64; 3], [f64; 2])] = match special {
+        "shield" => &[
+            ([-6.0, -11.0, -2.0], [6.0, 11.0, -1.0], [0.0, 0.0]),
+            ([-1.0, -3.0, -1.0], [1.0, 3.0, 5.0], [26.0, 0.0]),
+        ],
+        "trident" => &[
+            ([-0.5, 2.0, -0.5], [0.5, 27.0, 0.5], [0.0, 6.0]),
+            ([-1.5, 0.0, -0.5], [1.5, 2.0, 0.5], [4.0, 0.0]),
+            ([-2.5, -3.0, -0.5], [-1.5, 1.0, 0.5], [4.0, 3.0]),
+            ([-0.5, -4.0, -0.5], [0.5, 0.0, 0.5], [0.0, 0.0]),
+            ([1.5, -3.0, -0.5], [2.5, 1.0, 0.5], [4.0, 3.0]),
+        ],
+        _ => &[],
+    };
+    let texture_size = 64.0f64;
+    let scale = 16.0 / texture_size;
+    for (min, max, offset) in boxes {
+        let dx = max[0] - min[0];
+        let dy = max[1] - min[1];
+        let dz = max[2] - min[2];
+        let u = offset[0];
+        let v = offset[1];
+        let face = |x: f64, y: f64, w: f64, h: f64| {
+            serde_json::json!({
+                "texture": "#tex",
+                "uv": [x * scale, y * scale, (x + w) * scale, (y + h) * scale]
+            })
+        };
+        let element = serde_json::json!({
+            "from": min,
+            "to": max,
+            "faces": {
+                "up": face(u + dz, v, dx, dz),
+                "down": face(u + dz + dx, v, dx, dz),
+                "east": face(u, v + dz, dz, dy),
+                "north": face(u + dz, v + dz, dx, dy),
+                "west": face(u + dz + dx, v + dz, dz, dy),
+                "south": face(u + dz + dx + dz, v + dz, dx, dy)
+            }
+        });
+        append_element_quads(raw, &element, tiles, 0, 0, false, false, quads);
     }
 }
 

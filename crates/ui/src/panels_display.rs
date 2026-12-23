@@ -12,139 +12,31 @@ fn credit_line(ui: &mut egui::Ui, heading: &str, text: &str) {
 }
 
 impl McseedrApp {
-    pub(super) fn pins_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            egui::RichText::new("Save labelled waypoints and jump back to them.")
-                .color(c_muted())
-                .size(12.0),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let field_w = (ui.available_width() - 122.0).clamp(90.0, 140.0);
-            text_field(ui, &mut self.pin_name, field_w, "Waypoint label");
-            if primary_button(ui, "Add waypoint", true).clicked() {
-                let name = if self.pin_name.trim().is_empty() {
-                    format!("Waypoint {}", self.pins.len() + 1)
-                } else {
-                    self.pin_name.trim().to_string()
-                };
-                let position = if let Some(hover) = &self.hover {
-                    [hover.x, hover.y, hover.z]
-                } else {
-                    let focus = self.focus_block();
-                    [
-                        focus[0].floor() as i64,
-                        focus[1].floor() as i64,
-                        focus[2].floor() as i64,
-                    ]
-                };
-                self.pins.push(Pin {
-                    name,
-                    dimension: self.dimension,
-                    x: position[0],
-                    y: position[1],
-                    z: position[2],
-                });
-                self.pin_name.clear();
-            }
-        });
-        ui.label(
-            egui::RichText::new(
-                "Adds the hovered block, or the camera focus when nothing is hovered.",
-            )
-            .color(c_muted())
-            .size(11.5),
-        );
-        ui.add_space(6.0);
-        if self.pins.is_empty() {
-            card(ui, |ui| {
-                ui.label(egui::RichText::new("No waypoints yet.").color(c_muted()));
-            });
-            return;
-        }
-        let mut remove: Option<usize> = None;
-        let mut go: Option<Pin> = None;
-        for (index, pin) in self.pins.iter().enumerate() {
-            ui.add_space(4.0);
-            card(ui, |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&pin.name).strong().size(13.0)).truncate(),
-                );
-                ui.add_space(3.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if compact_primary_button(ui, "Jump", 48.0)
-                        .on_hover_text("Move the camera to this waypoint.")
-                        .clicked()
-                    {
-                        go = Some(pin.clone());
-                    }
-                    if compact_button(ui, "Delete").clicked() {
-                        remove = Some(index);
-                    }
-                });
-                ui.label(
-                    egui::RichText::new(format!(
-                        "{} · {}, {} / {} / {}",
-                        pin.dimension.label(),
-                        pin.name,
-                        pin.x,
-                        pin.y,
-                        pin.z
-                    ))
-                    .color(c_muted())
-                    .size(11.5),
-                );
-            });
-        }
-        if let Some(index) = remove {
-            self.pins.remove(index);
-        }
-        if let Some(pin) = go {
-            record_goto(
-                &mut self.goto_history,
-                GotoHistoryEntry {
-                    dimension: pin.dimension,
-                    x: pin.x as f64 + 0.5,
-                    y: pin.y as f64,
-                    z: pin.z as f64 + 0.5,
-                },
-            );
-            let dimension_changed = self.dimension != pin.dimension;
-            self.dimension = pin.dimension;
-            if dimension_changed && self.is_terrain_version() {
-                self.apply_world_change(ctx, false);
-            }
-            self.camera_mode = CameraMode::Orbit;
-            self.orbit_goal_target = [pin.x as f64 + 0.5, pin.y as f64 + 2.0, pin.z as f64 + 0.5];
-            self.orbit_goal_distance = 42.0;
-            self.sync_fly_from_orbit();
-            self.sync_walk_from_fly();
-            ctx.request_repaint();
-        }
-    }
-
     pub(super) fn cache_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         if self.cache_report.is_none() {
-            self.cache_report = Some(cache_data::report());
+            self.cache_report = Some(cache_data::panel_report());
         }
-        let report = self.cache_report.clone().unwrap_or_default();
+        let rows = self.cache_report.clone().unwrap_or_default();
+        let clearable_bytes: u64 = rows
+            .iter()
+            .filter(|row| row.clearable)
+            .map(|row| row.bytes)
+            .sum();
+        let clearable_files: u64 = rows
+            .iter()
+            .filter(|row| row.clearable)
+            .map(|row| row.files)
+            .sum();
         card(ui, |ui| {
             ui.label(
                 egui::RichText::new(format!(
-                    "Total {:.1} MiB in {} files",
-                    report.total_bytes as f64 / 1_048_576.0,
-                    report.total_files
+                    "{:.2} MB in {} file(s) across {} clearable caches",
+                    clearable_bytes as f64 / 1_048_576.0,
+                    clearable_files,
+                    rows.iter().filter(|row| row.clearable).count()
                 ))
                 .strong(),
-            );
-            hint(
-                ui,
-                &format!(
-                    "Safe to clear: {:.1} MiB. Jars and mappings clear only by explicit category; saved seeds and exports stay.",
-                    report.safe_bytes as f64 / 1_048_576.0
-                ),
             );
         });
         if !self.cache_message.is_empty() {
@@ -154,64 +46,37 @@ impl McseedrApp {
                     .size(12.0),
             );
         }
-        section_label(ui, "Data folders");
-        for item in &report.categories {
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(item.label).strong());
-                    if !item.protected && item.clearable {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if compact_button(ui, "Clear").clicked() {
-                                self.cache_clear_category = Some(item.id);
-                                self.cache_confirm = true;
-                            }
-                        });
-                    }
-                });
-                if item.protected {
-                    ui.label(egui::RichText::new("Protected").color(c_exact()).size(11.0));
-                } else if item.clearable {
-                    ui.label(
-                        egui::RichText::new("Explicit clear only")
-                            .color(c_warn())
-                            .size(11.0),
-                    );
-                }
-                ui.label(format!(
-                    "{:.1} MiB in {} file(s)",
-                    item.bytes as f64 / 1_048_576.0,
-                    item.files
-                ));
-                ui.label(
-                    egui::RichText::new(item.path.display().to_string())
-                        .color(c_muted())
-                        .size(11.0),
-                );
-                ui.label(egui::RichText::new(item.note).color(c_muted()).size(11.5));
-            });
-        }
         ui.add_space(6.0);
         if self.cache_confirm {
             let confirmation = match self.cache_clear_category {
-                Some(id) => report
-                    .categories
+                Some(id) => rows
                     .iter()
                     .find(|item| item.id == id)
-                    .map(|item| format!("Clear {} at {}? This cannot be undone.", item.label, item.path.display()))
-                    .unwrap_or_else(|| "Clear this cache category?".to_string()),
-                None => "Clear chunk cache, mesh cache and autoplay temp data? Saved seeds, settings, exports, cached jars and mappings stay.".to_string(),
+                    .map(|item| {
+                        format!(
+                            "Clear {} at {}? This removes {:.2} MB and cannot be undone.",
+                            item.label,
+                            item.path.display(),
+                            item.bytes as f64 / 1_048_576.0
+                        )
+                    })
+                    .unwrap_or_else(|| "Clear this cache?".to_string()),
+                None => format!(
+                    "Clear all caches? This removes entity capture, chunk and world, texture and model atlas and mappings caches ({:.2} MB). Exported screenshots, jars, saved seeds and your Minecraft install stay.",
+                    clearable_bytes as f64 / 1_048_576.0
+                ),
             };
             ui.label(egui::RichText::new(confirmation).color(c_warn()).size(12.0));
             ui.horizontal(|ui| {
                 if danger_button(ui, "Confirm clear", true).clicked() {
                     let cleared = match self.cache_clear_category {
-                        Some(id) => cache_data::clear_category(id),
-                        None => cache_data::clear_safe(),
+                        Some(id) => cache_data::clear_panel_category(id),
+                        None => cache_data::clear_panel_category("all"),
                     };
                     match cleared {
                         Ok(cleaned) => {
                             self.cache_message = format!(
-                                "Cleared {} file(s), {:.1} MiB.",
+                                "Cleared {} file(s), {:.2} MB.",
                                 cleaned.files,
                                 cleaned.bytes as f64 / 1_048_576.0
                             );
@@ -221,7 +86,7 @@ impl McseedrApp {
                             );
                             self.chunk_cache_stats = cache.stats();
                             self.chunk_cache_checked = Some(Instant::now());
-                            self.cache_report = Some(cache_data::report());
+                            self.cache_report = Some(cache_data::panel_report());
                         }
                         Err(err) => self.cache_message = err,
                     }
@@ -235,20 +100,67 @@ impl McseedrApp {
             });
         } else {
             ui.horizontal(|ui| {
-                if secondary_button(ui, "Clear cache").clicked() {
+                if secondary_button(ui, "Clear all").clicked() {
                     self.cache_clear_category = None;
                     self.cache_confirm = true;
                 }
                 if secondary_button(ui, "Refresh sizes").clicked() {
-                    self.cache_report = Some(cache_data::report());
+                    self.cache_report = Some(cache_data::panel_report());
                 }
             });
         }
-        ui.label(
-            egui::RichText::new("Old-revision chunk cache files prune on start. The chunk cache has a 2 GiB cap with oldest-first eviction. Autoplay temp data is removed when a run ends. CLI: mcseedr cache --action stats|trim|clear [--category safe|chunk-cache|mesh-cache|player-skins|autoplay-temp|version-cache|jars|mappings|all].")
-                .color(c_muted())
-                .size(11.5),
-        );
+        section_label(ui, "Caches on disk");
+        let age_text = |age: Option<u64>| -> String {
+            match age {
+                None => "empty".to_string(),
+                Some(secs) if secs < 60 => "just now".to_string(),
+                Some(secs) if secs < 3600 => format!("{} min ago", secs / 60),
+                Some(secs) if secs < 86_400 => format!("{} h ago", secs / 3600),
+                Some(secs) => format!("{} d ago", secs / 86_400),
+            }
+        };
+        card(ui, |ui| {
+            for (index, item) in rows.iter().enumerate() {
+                if index > 0 {
+                    ui.separator();
+                }
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(item.label).strong())
+                        .on_hover_text(format!(
+                            "{}
+{}",
+                            item.path.display(),
+                            item.note
+                        ));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if item.clearable {
+                            if compact_button(ui, "Clear").clicked() {
+                                self.cache_clear_category = Some(item.id);
+                                self.cache_confirm = true;
+                            }
+                        } else {
+                            ui.label(egui::RichText::new("Protected").color(c_exact()).size(11.0));
+                        }
+                    });
+                });
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{:.2} MB in {} file(s) · updated {}",
+                        item.bytes as f64 / 1_048_576.0,
+                        item.files,
+                        age_text(item.age_secs)
+                    ))
+                    .color(c_muted())
+                    .size(11.0),
+                )
+                .on_hover_text(format!(
+                    "{}
+{}",
+                    item.path.display(),
+                    item.note
+                ));
+            }
+        });
     }
 
     pub(super) fn display_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

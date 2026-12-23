@@ -1,6 +1,7 @@
 use chunker_data::McVersion;
 use mcseedr_core::{
-    AtlasMapping, BlockModel, ChunkPos, Dimension, Seed, VoxelBlock, VoxelFluid, VoxelSource,
+    AtlasMapping, BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, VoxelBlock, VoxelFluid,
+    VoxelSource,
 };
 use mcseedr_java::{
     BiomeEntry, BlockEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
@@ -9,12 +10,12 @@ use mcseedr_java::{
 };
 use mcseedr_renderer::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
-    RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
-    RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT, RAYMARCH_FLAG_WATER,
-    RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial, RaymarchWorld,
-    RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes, emitter_quads,
-    emitter_uvs, mesh_gpu_chunk, mesh_gpu_lod_with, model_ray_quads, model_version_key,
-    pack_ray_boxes, plant_ray_quads,
+    RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA,
+    RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT,
+    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial,
+    RaymarchWorld, RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes,
+    emitter_quads, emitter_uvs, entity_ray_quads_entity_at, mesh_gpu_chunk, mesh_gpu_lod_with,
+    model_ray_quads, model_version_key, pack_ray_boxes, plant_ray_quads,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -72,8 +73,12 @@ fn mapping_fingerprint(mapping: Option<AtlasMapping>) -> u64 {
     bytes(&mapping.pad.to_le_bytes());
     bytes(&mapping.white_uv[0].to_bits().to_le_bytes());
     bytes(&mapping.white_uv[1].to_bits().to_le_bytes());
-    bytes(&mapping.entity_mask.to_le_bytes());
-    bytes(&mapping.entity_tall_mask.to_le_bytes());
+    for word in mapping.entity_mask {
+        bytes(&word.to_le_bytes());
+    }
+    for word in mapping.entity_tall_mask {
+        bytes(&word.to_le_bytes());
+    }
     hash
 }
 
@@ -200,6 +205,17 @@ enum JobResult {
     },
 }
 
+impl JobResult {
+    fn epoch(&self) -> u64 {
+        match self {
+            JobResult::GeneratedTile { epoch, .. }
+            | JobResult::GeneratedLod { epoch, .. }
+            | JobResult::Meshed { epoch, .. }
+            | JobResult::Failed { epoch, .. } => *epoch,
+        }
+    }
+}
+
 struct JobQueue {
     high: VecDeque<Job>,
     mid: VecDeque<Job>,
@@ -230,10 +246,12 @@ struct Queue {
     cv: Condvar,
     epoch: AtomicU64,
     shutdown: AtomicBool,
+    pushed: AtomicU64,
 }
 
 impl Queue {
     fn push(&self, job: Job) {
+        self.pushed.fetch_add(1, Ordering::Relaxed);
         if let Ok(mut guard) = self.jobs.lock() {
             match job.priority() {
                 0 => guard.high.push_back(job),
@@ -248,6 +266,24 @@ impl Queue {
         if let Ok(mut guard) = self.jobs.lock() {
             guard.clear();
         }
+    }
+
+    fn retain_mesh(&self, allowed: &HashSet<MeshKey>) -> Vec<MeshKey> {
+        let mut removed = Vec::new();
+        if let Ok(mut guard) = self.jobs.lock() {
+            guard.high.retain(|job| match job {
+                Job::MeshNear { mesh_key, .. } | Job::MeshLod { mesh_key, .. } => {
+                    if allowed.contains(mesh_key) {
+                        true
+                    } else {
+                        removed.push(mesh_key.clone());
+                        false
+                    }
+                }
+                _ => true,
+            });
+        }
+        removed
     }
 
     fn len(&self) -> usize {
@@ -631,6 +667,15 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
     }
 }
 
+type RayQuadRange = (usize, usize);
+type RaymarchEntityState = ([f32; 3], Vec<RayQuadRange>, Vec<SimpleEntity>, f32);
+type RaymarchBuild = (
+    RaymarchWorld,
+    [f32; 3],
+    Vec<RayQuadRange>,
+    Vec<SimpleEntity>,
+);
+
 #[derive(Clone, Debug, Default)]
 pub struct StreamStatus {
     pub busy: bool,
@@ -643,6 +688,8 @@ pub struct StreamStatus {
     pub meshed: u64,
     pub avg_gen_ms: f32,
     pub avg_mesh_ms: f32,
+    pub started: u64,
+    pub mesh_ms_total: f64,
     pub workers: usize,
     pub last_error: Option<String>,
 }
@@ -725,8 +772,10 @@ pub struct ChunkStreamer {
     trace_mesh_hits: u64,
     trace_mesh_regenerated: u64,
     raymarch_cache: Option<(u64, Arc<RaymarchWorld>)>,
+    raymarch_entity_state: Option<RaymarchEntityState>,
     ray_fixture: Vec<RayFixtureBlock>,
     render_fixture: Vec<RenderFixtureBlock>,
+    fixture_entities: Vec<SimpleEntity>,
 }
 
 #[derive(Clone)]
@@ -750,6 +799,7 @@ impl ChunkStreamer {
             cv: Condvar::new(),
             epoch: AtomicU64::new(0),
             shutdown: AtomicBool::new(false),
+            pushed: AtomicU64::new(0),
         });
         let (tx, results) = mpsc::channel();
         let mut worker_handles = Vec::with_capacity(workers);
@@ -814,8 +864,10 @@ impl ChunkStreamer {
             trace_mesh_hits: 0,
             trace_mesh_regenerated: 0,
             raymarch_cache: None,
+            raymarch_entity_state: None,
             ray_fixture: Vec::new(),
             render_fixture: Vec::new(),
+            fixture_entities: Vec::new(),
         }
     }
 
@@ -1083,10 +1135,6 @@ impl ChunkStreamer {
         };
         let config_id = self.config_id;
         let radius = radius.clamp(1, 8);
-        self.bump_epoch();
-        self.inflight_data.clear();
-        self.inflight_tiles.clear();
-        self.inflight_mesh.clear();
         let wanted = self.compute_wanted(center, radius, lod, max_y);
         let (min_x, max_x, min_z, max_z) = near_bounds(center, radius);
         let reach = (center.x - min_x)
@@ -1155,6 +1203,14 @@ impl ChunkStreamer {
         self.wanted_mesh = new_wanted_mesh;
         self.wanted_near_render = new_near_render;
         self.wanted_lod_mesh = new_lod_mesh;
+        let allowed: HashSet<MeshKey> = self
+            .wanted_mesh
+            .union(&self.fallback_mesh)
+            .cloned()
+            .collect();
+        for key in self.queue.retain_mesh(&allowed) {
+            self.inflight_mesh.remove(&key);
+        }
         self.last_center = Some(center);
         self.last_radius = radius;
         self.last_lod = lod;
@@ -1223,6 +1279,9 @@ impl ChunkStreamer {
                 | JobResult::Failed { epoch, .. } => *epoch,
             };
             if epoch != self.epoch {
+                continue;
+            }
+            if result.epoch() != self.epoch {
                 continue;
             }
             match result {
@@ -1316,7 +1375,11 @@ impl ChunkStreamer {
                             Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
                     }
                     self.meshed += 1;
-                    self.insert_mesh(mesh_key, Arc::new(mesh));
+                    if self.wanted_mesh.contains(&mesh_key)
+                        || self.fallback_mesh.contains(&mesh_key)
+                    {
+                        self.insert_mesh(mesh_key, Arc::new(mesh));
+                    }
                 }
                 JobResult::Failed {
                     epoch: _,
@@ -1350,9 +1413,10 @@ impl ChunkStreamer {
     }
 
     fn insert_data(&mut self, key: DataKey, mut data: Arc<ChunkData>) {
-        if !self.render_fixture.is_empty() {
+        if !self.render_fixture.is_empty() || !self.fixture_entities.is_empty() {
             let mut owned = (*data).clone();
             apply_render_fixture(&mut owned, &self.render_fixture);
+            apply_fixture_entities(&mut owned, &self.fixture_entities);
             data = Arc::new(owned);
         }
         if self.data.insert(key.clone(), data).is_none() {
@@ -1491,7 +1555,8 @@ impl ChunkStreamer {
                     },
                     cache: cache.clone(),
                     cache_key,
-                    cache_enabled: self.render_fixture.is_empty(),
+                    cache_enabled: self.render_fixture.is_empty()
+                        && self.fixture_entities.is_empty(),
                 });
             }
         }
@@ -1648,9 +1713,85 @@ impl ChunkStreamer {
             } else {
                 0.0
             },
+            started: self.queue.pushed.load(Ordering::Relaxed),
+            mesh_ms_total: self.mesh_ms_total,
             workers: self.workers,
             last_error: self.last_error.clone(),
         }
+    }
+
+    pub fn surface_y(&self, x: i32, z: i32) -> Option<i32> {
+        for chunk in self.data.values() {
+            let ox = chunk.position.block_x() as i32;
+            let oz = chunk.position.block_z() as i32;
+            if x < ox || x >= ox + 16 || z < oz || z >= oz + 16 {
+                continue;
+            }
+            for y in (chunk.min_y..chunk.min_y + chunk.height).rev() {
+                if let Some(block) = chunk.block_at(x - ox, y, z - oz)
+                    && !block.air
+                {
+                    return Some(y);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn fixture_entities_front_present(
+        &self,
+        target_x: f32,
+        target_z: f32,
+        radius: f32,
+    ) -> bool {
+        let front: Vec<&SimpleEntity> = self
+            .fixture_entities
+            .iter()
+            .filter(|e| (e.x - target_x).abs() <= radius && (e.z - target_z).abs() <= radius)
+            .collect();
+        !front.is_empty()
+            && front.iter().all(|entity| {
+                self.data
+                    .values()
+                    .any(|chunk| fixture_entity_in_chunk(chunk, entity))
+            })
+    }
+
+    pub fn fixture_entities_present(&self) -> bool {
+        !self.fixture_entities.is_empty()
+            && self.fixture_entities.iter().all(|entity| {
+                self.data
+                    .values()
+                    .any(|chunk| fixture_entity_in_chunk(chunk, entity))
+            })
+    }
+
+    pub fn fixture_entity_summary(&self) -> Vec<String> {
+        self.fixture_entities
+            .iter()
+            .map(|entity| {
+                let loaded = self
+                    .data
+                    .values()
+                    .any(|chunk| fixture_entity_in_chunk(chunk, entity));
+                format!(
+                    "{}@{:.1},{:.1},{:.1} loaded={} equip={:?}",
+                    entity.kind, entity.x, entity.y, entity.z, loaded, entity.equipment
+                )
+            })
+            .collect()
+    }
+
+    pub fn set_fixture_entities(&mut self, entities: Vec<SimpleEntity>) {
+        self.fixture_entities = entities;
+        let fixture = self.fixture_entities.clone();
+        for data in self.data.values_mut() {
+            let chunk = Arc::make_mut(data);
+            apply_fixture_entities(chunk, &fixture);
+        }
+        self.raymarch_cache = None;
+        self.raymarch_entity_state = None;
+        self.invalidate_meshes();
     }
 
     pub fn set_render_fixture(&mut self, blocks: Vec<RenderFixtureBlock>) {
@@ -1689,10 +1830,11 @@ impl ChunkStreamer {
         self.raymarch_cache = None;
     }
 
-    pub fn raymarch_world(&mut self, cut: Option<i32>) -> Arc<RaymarchWorld> {
+    pub fn raymarch_world(&mut self, cut: Option<i32>, time: f32) -> Arc<RaymarchWorld> {
         let Some(config) = self.config.as_ref() else {
             return Arc::new(RaymarchWorld::empty());
         };
+        let tick = (time.max(0.0) * 20.0).floor() * 0.05;
         let seed = config.seed.bits();
         let dimension = config.dimension;
         let mut seen = HashSet::new();
@@ -1766,12 +1908,70 @@ impl ChunkStreamer {
             }
         }
         let signature = hasher.finish();
-        if let Some((cached, world)) = &self.raymarch_cache
+        if let Some((cached, world)) = &mut self.raymarch_cache
             && *cached == signature
         {
+            if let Some((origin, ranges, entities, cached_tick)) = &mut self.raymarch_entity_state
+                && *cached_tick != tick
+                && !entities.is_empty()
+            {
+                let started = std::time::Instant::now();
+                let shift = *origin;
+                let generated: Vec<Vec<RayQuad>> = entities
+                    .iter()
+                    .map(|entity| {
+                        let mut quads = entity_ray_quads_entity_at(entity, tick);
+                        for quad in &mut quads {
+                            for corner in [&mut quad.c0, &mut quad.c1, &mut quad.c2, &mut quad.c3] {
+                                corner[0] -= shift[0];
+                                corner[1] -= shift[1];
+                                corner[2] -= shift[2];
+                            }
+                        }
+                        quads
+                    })
+                    .collect();
+                let fits = ranges.len() == generated.len()
+                    && ranges
+                        .iter()
+                        .zip(generated.iter())
+                        .all(|((offset, count), quads)| {
+                            *count == quads.len() && offset + count <= world.quads.len()
+                        });
+                if fits {
+                    let updated = Arc::make_mut(world);
+                    let mut total = 0usize;
+                    for ((offset, count), quads) in ranges.iter().zip(generated.iter()) {
+                        updated.quads[*offset..*offset + *count].copy_from_slice(quads);
+                        total += *count;
+                    }
+                    updated.pose_generation = updated.pose_generation.wrapping_add(1);
+                    *cached_tick = tick;
+                    let ms = started.elapsed().as_secs_f32() * 1000.0;
+                    if std::env::var_os("MCSEEDR_RAY_ENTITY_DEBUG").is_some() {
+                        let shared = Arc::strong_count(world) > 1;
+                        eprintln!(
+                            "RAY_ENTITY_UPDATE ms={:.3} entities={} quads={} tick={:.2} reused_buffer=true cloned_world={}",
+                            ms,
+                            entities.len(),
+                            total,
+                            tick,
+                            shared
+                        );
+                    }
+                    let out = world.clone();
+                    return out;
+                }
+                self.raymarch_cache = None;
+                self.raymarch_entity_state = None;
+                return self.raymarch_world(cut, time);
+            }
             return world.clone();
         }
-        let world = Arc::new(build_raymarch_world(&chunks, cut, &self.ray_fixture));
+        let (built, origin, ranges, entities) =
+            build_raymarch_world(&chunks, cut, &self.ray_fixture, tick);
+        let world = Arc::new(built);
+        self.raymarch_entity_state = Some((origin, ranges, entities, tick));
         self.raymarch_cache = Some((signature, world.clone()));
         world
     }
@@ -1993,6 +2193,39 @@ fn pack_rgb(color: [u8; 3]) -> u32 {
     (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
 }
 
+fn fixture_entity_in_chunk(chunk: &ChunkData, entity: &SimpleEntity) -> bool {
+    let origin_x = chunk.position.block_x() as f32;
+    let origin_z = chunk.position.block_z() as f32;
+    let local_x = entity.x - origin_x;
+    let local_z = entity.z - origin_z;
+    chunk.entities.iter().any(|existing| {
+        existing.kind == entity.kind
+            && (existing.x - local_x).abs() < 0.01
+            && (existing.z - local_z).abs() < 0.01
+    })
+}
+
+fn apply_fixture_entities(chunk: &mut ChunkData, entities: &[SimpleEntity]) {
+    let origin_x = chunk.position.block_x() as f32;
+    let origin_z = chunk.position.block_z() as f32;
+    for entity in entities {
+        if entity.x.floor() < origin_x
+            || entity.x.floor() >= origin_x + 16.0
+            || entity.z.floor() < origin_z
+            || entity.z.floor() >= origin_z + 16.0
+        {
+            continue;
+        }
+        if fixture_entity_in_chunk(chunk, entity) {
+            continue;
+        }
+        let mut local = entity.clone();
+        local.x -= origin_x;
+        local.z -= origin_z;
+        chunk.entities.push(local);
+    }
+}
+
 fn apply_render_fixture(chunk: &mut ChunkData, fixture: &[RenderFixtureBlock]) {
     let origin_x = chunk.position.block_x();
     let origin_z = chunk.position.block_z();
@@ -2031,9 +2264,10 @@ fn build_raymarch_world(
     chunks: &[Arc<ChunkData>],
     cut: Option<i32>,
     fixture: &[RayFixtureBlock],
-) -> RaymarchWorld {
+    time: f32,
+) -> RaymarchBuild {
     let Some(first) = chunks.first() else {
-        return RaymarchWorld::empty();
+        return (RaymarchWorld::empty(), [0.0; 3], Vec::new(), Vec::new());
     };
     let min_cx = chunks
         .iter()
@@ -2061,6 +2295,7 @@ fn build_raymarch_world(
     let size_z = ((max_cz - min_cz + 1) * 16).max(16) as u32;
     let origin_x = (min_cx * 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     let origin_z = (min_cz * 16).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let entity_origin = [origin_x as f32, min_y as f32, origin_z as f32];
     let total = size_x as usize * height as usize * size_z as usize;
     let mut opaque = vec![false; total];
     let mut block_light = vec![0u8; total];
@@ -2566,7 +2801,125 @@ fn build_raymarch_world(
             material_id | (sky_byte << 16) | light_bits,
         );
     }
-    builder.finish()
+    let mut ray_ranges: Vec<(usize, usize)> = Vec::new();
+    let mut ray_entities: Vec<SimpleEntity> = Vec::new();
+    let mut used_entity_cells = HashSet::new();
+    let mut entity_count = 0usize;
+    let mut entity_quad_count = 0usize;
+    for chunk in chunks {
+        let chunk_x = chunk.position.block_x() as f32;
+        let chunk_z = chunk.position.block_z() as f32;
+        for entity in &chunk.entities {
+            let mut world_entity = entity.clone();
+            world_entity.x += chunk_x;
+            world_entity.z += chunk_z;
+            let quads = entity_ray_quads_entity_at(&world_entity, time);
+            if quads.is_empty() {
+                continue;
+            }
+            ray_entities.push(world_entity.clone());
+            entity_count += 1;
+            entity_quad_count += quads.len();
+            let mut local_quads = quads.clone();
+            for quad in &mut local_quads {
+                for corner in [&mut quad.c0, &mut quad.c1, &mut quad.c2, &mut quad.c3] {
+                    corner[0] -= entity_origin[0];
+                    corner[1] -= entity_origin[1];
+                    corner[2] -= entity_origin[2];
+                }
+            }
+            let (offset, count) = builder.add_quads(&local_quads);
+            ray_ranges.push((offset as usize, count as usize));
+            let mut min = [f32::INFINITY; 3];
+            let mut max = [f32::NEG_INFINITY; 3];
+            for quad in &quads {
+                for corner in [quad.c0, quad.c1, quad.c2, quad.c3] {
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(corner[axis]);
+                        max[axis] = max[axis].max(corner[axis]);
+                    }
+                }
+            }
+            let mut lo = [
+                (min[0] + 0.001).floor() as i32,
+                (min[1] + 0.001).floor() as i32,
+                (min[2] + 0.001).floor() as i32,
+            ];
+            let mut hi = [
+                (max[0] - 0.001).ceil() as i32 - 1,
+                (max[1] - 0.001).ceil() as i32 - 1,
+                (max[2] - 0.001).ceil() as i32 - 1,
+            ];
+            for axis in 0..3 {
+                if hi[axis] < lo[axis] {
+                    let mid = ((min[axis] + max[axis]) * 0.5).floor() as i32;
+                    lo[axis] = mid;
+                    hi[axis] = mid;
+                }
+            }
+            for cx in lo[0]..=hi[0] {
+                for cy in lo[1]..=hi[1] {
+                    for cz in lo[2]..=hi[2] {
+                        let rx = cx - origin_x;
+                        let ry = cy - min_y;
+                        let rz = cz - origin_z;
+                        if rx < 0
+                            || ry < 0
+                            || rz < 0
+                            || rx as u32 >= size_x
+                            || ry as u32 >= height
+                            || rz as u32 >= size_z
+                        {
+                            continue;
+                        }
+                        if !used_entity_cells.insert((cx, cy, cz)) {
+                            continue;
+                        }
+                        let flags = RAYMARCH_FLAG_MODEL | RAYMARCH_FLAG_ENTITY | (15u32 << 8);
+                        let material = RaymarchMaterial {
+                            base_color: pack_rgb([255, 255, 255]),
+                            tint: pack_rgb([255, 255, 255]),
+                            top_tint: pack_rgb([255, 255, 255]),
+                            tiles0: 0,
+                            tiles1: 0,
+                            tiles2: 0,
+                            plant_tile: 0,
+                            fluid_tile: 0,
+                            flags,
+                            pad0: 0,
+                            pad1: 0,
+                            pad2: 0,
+                            geom_offset: offset,
+                            geom_count: count,
+                        };
+                        let material_id = builder.intern_material(material);
+                        if material_id == 0 {
+                            continue;
+                        }
+                        let wi = ((ry as usize) * size_z as usize + rz as usize) * size_x as usize
+                            + rx as usize;
+                        let sky = if wi < sky_light.len() {
+                            f32::from(sky_light[wi]) / 15.0
+                        } else {
+                            1.0
+                        };
+                        let sky_byte = (sky * 255.0).round() as u32;
+                        let light_bits = (u32::from(block_light[wi]) & 0x0f) << 24;
+                        builder.put_voxel(cx, cy, cz, material_id | (sky_byte << 16) | light_bits);
+                    }
+                }
+            }
+        }
+    }
+    if std::env::var_os("MCSEEDR_RAY_ENTITY_DEBUG").is_some() {
+        eprintln!(
+            "RAY_ENTITY entities={} quads={} cells={}",
+            entity_count,
+            entity_quad_count,
+            used_entity_cells.len()
+        );
+    }
+    (builder.finish(), entity_origin, ray_ranges, ray_entities)
 }
 
 fn encode_mesh(mesh: &GpuChunkMesh) -> Vec<u8> {
