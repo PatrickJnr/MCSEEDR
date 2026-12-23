@@ -372,6 +372,7 @@ pub fn render_player(
         texture_count: 1,
         entity_mask: 0,
         entity_tall_mask: 0,
+        equipment_mask: 0,
         animations: Vec::new(),
         layer_tiles: [0; 4],
         end_sky: None,

@@ -1,16 +1,20 @@
 use chunker_data::McVersion;
-use mcseedr_core::{AtlasMapping, ChunkPos, Dimension, Seed, VoxelBlock, VoxelFluid, VoxelSource};
+use mcseedr_core::{
+    AtlasMapping, BlockModel, ChunkPos, Dimension, Seed, VoxelBlock, VoxelFluid, VoxelSource,
+};
 use mcseedr_java::{
-    BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
+    BiomeEntry, BlockEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
     DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, MESH_CACHE_REVISION,
     chunk_cache_key, jar_fingerprint,
 };
 use mcseedr_renderer::{
-    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS,
-    RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_OPAQUE,
-    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial, RaymarchWorld,
-    RaymarchWorldBuilder, RenderChunk, Vertex, mesh_gpu_chunk, mesh_gpu_lod_with,
-    model_version_key,
+    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
+    RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
+    RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT, RAYMARCH_FLAG_WATER,
+    RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial, RaymarchWorld,
+    RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes, emitter_quads,
+    emitter_uvs, mesh_gpu_chunk, mesh_gpu_lod_with, model_ray_quads, model_version_key,
+    pack_ray_boxes, plant_ray_quads,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -147,6 +151,7 @@ enum Job {
         options: GpuMeshOptions,
         cache: ChunkDiskCache,
         cache_key: String,
+        cache_enabled: bool,
     },
     MeshLod {
         epoch: u64,
@@ -273,6 +278,27 @@ struct LocalGenerator {
     config_id: u64,
     generator: Java263Generator,
 }
+
+#[derive(Clone, Debug)]
+struct RayFixtureBlock {
+    x: i32,
+    y: i32,
+    z: i32,
+    block: VoxelBlock,
+    boxes: Vec<RayBox>,
+    uvs: [u32; 2],
+    quads: Vec<RayQuad>,
+}
+
+pub(crate) type RayFixtureEntry = (
+    i32,
+    i32,
+    i32,
+    VoxelBlock,
+    Vec<RayBox>,
+    [u32; 2],
+    Vec<RayQuad>,
+);
 
 fn ensure_generator<'a>(
     slot: &'a mut Option<LocalGenerator>,
@@ -531,12 +557,14 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 options,
                 cache,
                 cache_key,
+                cache_enabled,
             } => {
                 if queue.epoch.load(Ordering::Relaxed) != epoch {
                     continue;
                 }
                 let cached_started = Instant::now();
-                if let Some(payload) = cache.load_mesh(&cache_key)
+                if cache_enabled
+                    && let Some(payload) = cache.load_mesh(&cache_key)
                     && let Some(mesh) = decode_mesh(&payload)
                 {
                     if queue.epoch.load(Ordering::Relaxed) == epoch {
@@ -558,8 +586,10 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 });
                 let mesh = mesh_gpu_chunk(&refs, &options);
                 let mesh_ms = started.elapsed().as_secs_f32() * 1000.0;
-                let payload = encode_mesh(&mesh);
-                cache.store_mesh(&cache_key, &payload);
+                if cache_enabled {
+                    let payload = encode_mesh(&mesh);
+                    cache.store_mesh(&cache_key, &payload);
+                }
                 if queue.epoch.load(Ordering::Relaxed) == epoch {
                     let _ = results.send(JobResult::Meshed {
                         epoch,
@@ -695,7 +725,17 @@ pub struct ChunkStreamer {
     trace_mesh_hits: u64,
     trace_mesh_regenerated: u64,
     raymarch_cache: Option<(u64, Arc<RaymarchWorld>)>,
-    ray_fixture: Vec<(i32, i32, i32, VoxelBlock)>,
+    ray_fixture: Vec<RayFixtureBlock>,
+    render_fixture: Vec<RenderFixtureBlock>,
+}
+
+#[derive(Clone)]
+pub(crate) struct RenderFixtureBlock {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub entry: BlockEntry,
+    pub model: Option<Arc<BlockModel>>,
 }
 
 impl ChunkStreamer {
@@ -775,6 +815,7 @@ impl ChunkStreamer {
             trace_mesh_regenerated: 0,
             raymarch_cache: None,
             ray_fixture: Vec::new(),
+            render_fixture: Vec::new(),
         }
     }
 
@@ -1308,7 +1349,12 @@ impl ChunkStreamer {
         self.mesh_samples += 1;
     }
 
-    fn insert_data(&mut self, key: DataKey, data: Arc<ChunkData>) {
+    fn insert_data(&mut self, key: DataKey, mut data: Arc<ChunkData>) {
+        if !self.render_fixture.is_empty() {
+            let mut owned = (*data).clone();
+            apply_render_fixture(&mut owned, &self.render_fixture);
+            data = Arc::new(owned);
+        }
         if self.data.insert(key.clone(), data).is_none() {
             self.data_order.push_back(key);
         }
@@ -1445,6 +1491,7 @@ impl ChunkStreamer {
                     },
                     cache: cache.clone(),
                     cache_key,
+                    cache_enabled: self.render_fixture.is_empty(),
                 });
             }
         }
@@ -1606,8 +1653,39 @@ impl ChunkStreamer {
         }
     }
 
+    pub fn set_render_fixture(&mut self, blocks: Vec<RenderFixtureBlock>) {
+        self.render_fixture = blocks;
+        let fixture = self.render_fixture.clone();
+        for data in self.data.values_mut() {
+            let chunk = Arc::make_mut(data);
+            apply_render_fixture(chunk, &fixture);
+        }
+        self.raymarch_cache = None;
+        self.invalidate_meshes();
+    }
+
     pub fn set_ray_fixture(&mut self, blocks: Vec<(i32, i32, i32, VoxelBlock)>) {
-        self.ray_fixture = blocks;
+        self.set_ray_fixture_boxes(
+            blocks
+                .into_iter()
+                .map(|(x, y, z, block)| (x, y, z, block, Vec::new(), [0, 0], Vec::new()))
+                .collect(),
+        );
+    }
+
+    pub fn set_ray_fixture_boxes(&mut self, blocks: Vec<RayFixtureEntry>) {
+        self.ray_fixture = blocks
+            .into_iter()
+            .map(|(x, y, z, block, boxes, uvs, quads)| RayFixtureBlock {
+                x,
+                y,
+                z,
+                block,
+                boxes,
+                uvs,
+                quads,
+            })
+            .collect();
         self.raymarch_cache = None;
     }
 
@@ -1640,12 +1718,52 @@ impl ChunkStreamer {
         for chunk in &chunks {
             chunk.position.hash(&mut hasher);
         }
-        for (x, y, z, block) in &self.ray_fixture {
-            x.hash(&mut hasher);
-            y.hash(&mut hasher);
-            z.hash(&mut hasher);
-            block.color.hash(&mut hasher);
-            block.layer.hash(&mut hasher);
+        for fixture in &self.ray_fixture {
+            fixture.x.hash(&mut hasher);
+            fixture.y.hash(&mut hasher);
+            fixture.z.hash(&mut hasher);
+            fixture.block.color.hash(&mut hasher);
+            fixture.block.face_tiles.hash(&mut hasher);
+            fixture.block.emission.hash(&mut hasher);
+            fixture.block.layer.hash(&mut hasher);
+            fixture.boxes.len().hash(&mut hasher);
+            for ray_box in &fixture.boxes {
+                for value in ray_box.min.iter().chain(ray_box.max.iter()) {
+                    value.to_bits().hash(&mut hasher);
+                }
+            }
+            fixture.uvs.hash(&mut hasher);
+            fixture.quads.len().hash(&mut hasher);
+            for quad in &fixture.quads {
+                for value in [
+                    quad.c0[0],
+                    quad.c0[1],
+                    quad.c0[2],
+                    quad.c1[0],
+                    quad.c1[1],
+                    quad.c1[2],
+                    quad.c2[0],
+                    quad.c2[1],
+                    quad.c2[2],
+                    quad.c3[0],
+                    quad.c3[1],
+                    quad.c3[2],
+                    quad.uv0[0],
+                    quad.uv0[1],
+                    quad.uv0[2],
+                    quad.uv0[3],
+                    quad.uv1[0],
+                    quad.uv1[1],
+                    quad.uv1[2],
+                    quad.uv1[3],
+                    quad.shade,
+                ] {
+                    value.to_bits().hash(&mut hasher);
+                }
+                quad.tile.hash(&mut hasher);
+                quad.tint.hash(&mut hasher);
+                quad.qflags.hash(&mut hasher);
+            }
         }
         let signature = hasher.finish();
         if let Some((cached, world)) = &self.raymarch_cache
@@ -1875,10 +1993,44 @@ fn pack_rgb(color: [u8; 3]) -> u32 {
     (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
 }
 
+fn apply_render_fixture(chunk: &mut ChunkData, fixture: &[RenderFixtureBlock]) {
+    let origin_x = chunk.position.block_x();
+    let origin_z = chunk.position.block_z();
+    for block in fixture {
+        let local_x = i64::from(block.x) - origin_x;
+        let local_z = i64::from(block.z) - origin_z;
+        if !(0..16).contains(&local_x) || !(0..16).contains(&local_z) {
+            continue;
+        }
+        if block.y < chunk.min_y || block.y >= chunk.min_y + chunk.height {
+            continue;
+        }
+        let mut entry = block.entry.clone();
+        if let Some(model) = &block.model {
+            let index = chunk
+                .models
+                .iter()
+                .position(|existing| Arc::ptr_eq(existing, model))
+                .unwrap_or_else(|| {
+                    chunk.models.push(model.clone());
+                    chunk.models.len() - 1
+                });
+            entry.model_id = index as u16;
+        }
+        let palette_index = chunk.block_palette.len() as u16;
+        chunk.block_palette.push(entry);
+        let index =
+            (block.y - chunk.min_y) as usize * 256 + local_z as usize * 16 + local_x as usize;
+        if let Some(slot) = chunk.blocks.get_mut(index) {
+            *slot = palette_index;
+        }
+    }
+}
+
 fn build_raymarch_world(
     chunks: &[Arc<ChunkData>],
     cut: Option<i32>,
-    fixture: &[(i32, i32, i32, VoxelBlock)],
+    fixture: &[RayFixtureBlock],
 ) -> RaymarchWorld {
     let Some(first) = chunks.first() else {
         return RaymarchWorld::empty();
@@ -1977,7 +2129,11 @@ fn build_raymarch_world(
         let z = rem % sz;
         let y = rem / sz;
         let mut spread = |ni: usize| {
-            if !opaque[ni] && block_light[ni] < next {
+            if opaque[ni] {
+                if block_light[ni] < next {
+                    block_light[ni] = next;
+                }
+            } else if block_light[ni] < next {
                 block_light[ni] = next;
                 light_queue.push_back(ni as u32);
             }
@@ -2001,32 +2157,115 @@ fn build_raymarch_world(
             spread(i + sx * sz);
         }
     }
+    let mut sky_top = vec![-1i32; sx * sz];
+    for wz in 0..sz {
+        for wx in 0..sx {
+            let mut top = -1i32;
+            for wy in (0..=light_y_max).rev() {
+                if opaque[(wy * sz + wz) * sx + wx] {
+                    top = wy as i32;
+                    break;
+                }
+            }
+            sky_top[wz * sx + wx] = top;
+        }
+    }
+    let mut sky_light = vec![0u8; total];
+    let mut sky_queue: VecDeque<u32> = VecDeque::new();
+    for wz in 0..sz {
+        for wx in 0..sx {
+            let top = sky_top[wz * sx + wx];
+            for wy in ((top + 1) as usize)..=light_y_max {
+                sky_light[(wy * sz + wz) * sx + wx] = 15;
+            }
+        }
+    }
+    for wy in 0..=light_y_max {
+        for wz in 0..sz {
+            for wx in 0..sx {
+                let i = (wy * sz + wz) * sx + wx;
+                if sky_light[i] != 15 || opaque[i] {
+                    continue;
+                }
+                let mut seed = |ni: usize, nx: usize, nz: usize, ny: usize| {
+                    if opaque[ni] {
+                        if sky_light[ni] < 15 {
+                            sky_light[ni] = 15;
+                        }
+                    } else if sky_light[ni] == 0 && ny <= sky_top[nz * sx + nx] as usize {
+                        sky_light[ni] = 14;
+                        sky_queue.push_back(ni as u32);
+                    }
+                };
+                if wx + 1 < sx {
+                    seed(i + 1, wx + 1, wz, wy);
+                }
+                if wx > 0 {
+                    seed(i - 1, wx - 1, wz, wy);
+                }
+                if wz + 1 < sz {
+                    seed(i + sx, wx, wz + 1, wy);
+                }
+                if wz > 0 {
+                    seed(i - sx, wx, wz - 1, wy);
+                }
+                if wy < light_y_max {
+                    seed(i + sx * sz, wx, wz, wy + 1);
+                }
+                if wy > 0 {
+                    seed(i - sx * sz, wx, wz, wy - 1);
+                }
+            }
+        }
+    }
+    while let Some(packed) = sky_queue.pop_front() {
+        let i = packed as usize;
+        let level = sky_light[i];
+        if level <= 1 {
+            continue;
+        }
+        let next = level - 1;
+        let x = i % sx;
+        let rem = i / sx;
+        let z = rem % sz;
+        let y = rem / sz;
+        let mut spread = |ni: usize| {
+            if sky_light[ni] < next {
+                sky_light[ni] = next;
+                if !opaque[ni] {
+                    sky_queue.push_back(ni as u32);
+                }
+            }
+        };
+        if x > 0 {
+            spread(i - 1);
+        }
+        if x + 1 < sx {
+            spread(i + 1);
+        }
+        if z > 0 {
+            spread(i - sx);
+        }
+        if z + 1 < sz {
+            spread(i + sx);
+        }
+        if y > 0 {
+            spread(i - sx * sz);
+        }
+        if y < light_y_max {
+            spread(i + sx * sz);
+        }
+    }
     let mut builder = RaymarchWorldBuilder::new(origin_x, min_y, origin_z, size_x, height, size_z);
     let sections = height.div_ceil(16);
+    let mut model_cache: HashMap<(usize, [u8; 3]), (u32, u32)> = HashMap::new();
+    let mut plant_cache: HashMap<(u16, [u8; 3]), (u32, u32)> = HashMap::new();
     for chunk in chunks {
         let max_y = chunk.min_y + chunk.height;
         let palette = &chunk.block_palette;
         let blocks = &chunk.blocks;
         if palette.is_empty() || blocks.len() < (chunk.height.max(0) as usize) * 256 {
             continue;
-        }
-        let mut sky_tops = [[chunk.min_y - 1i32; 16]; 16];
-        for (z, row) in sky_tops.iter_mut().enumerate() {
-            for (x, top) in row.iter_mut().enumerate() {
-                for y in (chunk.min_y..max_y).rev() {
-                    let index = ((y - chunk.min_y) as usize) * 256 + z * 16 + x;
-                    let Some(&palette_index) = blocks.get(index) else {
-                        break;
-                    };
-                    let Some(entry) = palette.get(palette_index as usize) else {
-                        continue;
-                    };
-                    if entry.opaque {
-                        *top = y;
-                        break;
-                    }
-                }
-            }
         }
         let chunk_bx = (chunk.position.x - min_cx) as u32;
         let chunk_bz = (chunk.position.z - min_cz) as u32;
@@ -2051,10 +2290,42 @@ fn build_raymarch_world(
                         let Some(entry) = palette.get(palette_index as usize) else {
                             continue;
                         };
-                        if entry.air
-                            || (!entry.full_cube
-                                && entry.fluid == FluidKind::None
-                                && entry.layer == 0)
+                        if entry.air {
+                            continue;
+                        }
+                        let path = entry.name.strip_prefix("minecraft:").unwrap_or(&entry.name);
+                        let campfire = matches!(path, "campfire" | "soul_campfire");
+                        let banner = if path.ends_with("banner") {
+                            chunk.banner(lx as i32, y, lz as i32)
+                        } else {
+                            None
+                        };
+                        let model = chunk
+                            .models
+                            .get(entry.model_id as usize)
+                            .map(|model| model.as_ref());
+                        let (emitter_shape, uv_rects, mut quad_range) = if entry.emission > 0
+                            && entry.fluid == FluidKind::None
+                            && !entry.full_cube
+                            && (entry.layer == 0 || campfire)
+                        {
+                            if let Some(quads) = emitter_quads(path, model) {
+                                (Vec::new(), [0, 0], Some(builder.add_quads(&quads)))
+                            } else {
+                                (emitter_boxes(path, model), emitter_uvs(model), None)
+                            }
+                        } else {
+                            (Vec::new(), [0, 0], None)
+                        };
+                        let packed_boxes = pack_ray_boxes(&emitter_shape);
+                        if !entry.full_cube
+                            && (entry.fluid == FluidKind::None || entry.plant_tile != 0)
+                            && entry.layer == 0
+                            && packed_boxes.is_none()
+                            && quad_range.is_none()
+                            && banner.is_none()
+                            && model.is_none_or(|model| model.is_empty())
+                            && entry.plant_tile == 0
                         {
                             continue;
                         }
@@ -2066,11 +2337,52 @@ fn build_raymarch_world(
                                 .map(|block| (block.tint, block.top_tint))
                                 .unwrap_or(([255, 255, 255], [255, 255, 255]))
                         };
-                        let water = entry.fluid == FluidKind::Water;
+                        if !entry.full_cube
+                            && (entry.fluid == FluidKind::None || entry.plant_tile != 0)
+                            && entry.layer == 0
+                            && packed_boxes.is_none()
+                            && quad_range.is_none()
+                        {
+                            if let Some(banner) = &banner {
+                                let world_pos = [
+                                    (chunk.position.block_x() + lx as i64) as i32,
+                                    y,
+                                    (chunk.position.block_z() + lz as i64) as i32,
+                                ];
+                                let quads = banner_ray_quads(banner, world_pos);
+                                quad_range = Some(builder.add_quads(&quads));
+                            } else if let Some(model) = model.filter(|model| !model.is_empty()) {
+                                let key = (model as *const BlockModel as usize, tint);
+                                let range = if let Some(range) = model_cache.get(&key) {
+                                    *range
+                                } else {
+                                    let quads = model_ray_quads(model, tint);
+                                    let range = builder.add_quads(&quads);
+                                    model_cache.insert(key, range);
+                                    range
+                                };
+                                quad_range = Some(range);
+                            } else if entry.plant_tile != 0 {
+                                let key = (entry.plant_tile, tint);
+                                let range = if let Some(range) = plant_cache.get(&key) {
+                                    *range
+                                } else {
+                                    let quads = plant_ray_quads(entry.plant_tile, tint);
+                                    let range = builder.add_quads(&quads);
+                                    plant_cache.insert(key, range);
+                                    range
+                                };
+                                quad_range = Some(range);
+                            }
+                        }
+                        let water = entry.fluid == FluidKind::Water && entry.plant_tile == 0;
                         let lava = entry.fluid == FluidKind::Lava;
                         let mut flags = (u32::from(entry.emission) & 0xFF) << 8;
                         if water {
                             flags |= RAYMARCH_FLAG_WATER;
+                        }
+                        if entry.plant_tile != 0 && entry.fluid != FluidKind::None {
+                            flags |= RAYMARCH_FLAG_PLANT;
                         }
                         if lava {
                             flags |= RAYMARCH_FLAG_LAVA;
@@ -2084,9 +2396,35 @@ fn build_raymarch_world(
                         if entry.waterlogged {
                             flags |= RAYMARCH_FLAG_WATERLOGGED;
                         }
-                        if entry.layer != 0 {
+                        let layer_material =
+                            entry.layer != 0 && packed_boxes.is_none() && quad_range.is_none();
+                        if layer_material {
                             flags |= RAYMARCH_FLAG_LAYER;
                         }
+                        if quad_range.is_some() {
+                            flags |= RAYMARCH_FLAG_MODEL;
+                        }
+                        let mut pad0 = if layer_material {
+                            u32::from(entry.layer)
+                        } else {
+                            0
+                        };
+                        let mut pad1 = 0;
+                        let mut pad2 = 0;
+                        if let Some((box0, box1, box2)) = packed_boxes {
+                            flags |= RAYMARCH_FLAG_BOX;
+                            if emitter_shape.len() > 1 {
+                                flags |= RAYMARCH_FLAG_BOX_TWO;
+                            }
+                            pad0 = box0;
+                            pad1 = box1;
+                            pad2 = box2;
+                        }
+                        let (plant_meta, fluid_meta) = if packed_boxes.is_some() {
+                            (uv_rects[0], uv_rects[1])
+                        } else {
+                            (u32::from(entry.plant_tile), u32::from(entry.fluid_tile))
+                        };
                         let material = RaymarchMaterial {
                             base_color: pack_rgb(entry.color),
                             tint: pack_rgb(tint),
@@ -2097,27 +2435,29 @@ fn build_raymarch_world(
                                 | (u32::from(entry.face_tiles[3]) << 16),
                             tiles2: u32::from(entry.face_tiles[4])
                                 | (u32::from(entry.face_tiles[5]) << 16),
-                            plant_tile: u32::from(entry.plant_tile),
-                            fluid_tile: u32::from(entry.fluid_tile),
+                            plant_tile: plant_meta,
+                            fluid_tile: fluid_meta,
                             flags,
-                            pad0: u32::from(entry.layer),
-                            ..Default::default()
+                            pad0,
+                            pad1,
+                            pad2,
+                            geom_offset: quad_range.map(|range| range.0).unwrap_or(0),
+                            geom_count: quad_range.map(|range| range.1).unwrap_or(0),
                         };
                         let material_id = builder.intern_material(material);
                         if material_id == 0 {
                             continue;
                         }
-                        let sky = if entry.emission > 0 || lava {
-                            1.0
-                        } else {
-                            let depth = sky_tops[lz][lx] - y;
-                            (1.0 - depth.max(0) as f32 * 0.055).clamp(0.22, 1.0)
-                        };
-                        let sky_byte = (sky * 255.0).round() as u32;
                         let wx = (chunk_bx as usize) * 16 + lx;
                         let wz = (chunk_bz as usize) * 16 + lz;
                         let wy = (y - min_y) as usize;
                         let wi = (wy * size_z as usize + wz) * size_x as usize + wx;
+                        let sky = if entry.emission > 0 || lava {
+                            1.0
+                        } else {
+                            f32::from(sky_light[wi]) / 15.0
+                        };
+                        let sky_byte = (sky * 255.0).round() as u32;
                         let light_bits = (u32::from(block_light[wi]) & 0x0f) << 24;
                         brick[(ly * 16 + lz) * 16 + lx] =
                             material_id | (sky_byte << 16) | light_bits;
@@ -2130,15 +2470,19 @@ fn build_raymarch_world(
             }
         }
     }
-    for (x, y, z, block) in fixture {
+    for fixture in fixture {
+        let block = &fixture.block;
         if block.air {
             continue;
         }
-        let water = matches!(block.fluid, VoxelFluid::Water);
+        let water = matches!(block.fluid, VoxelFluid::Water) && block.plant_tile == 0;
         let lava = matches!(block.fluid, VoxelFluid::Lava);
         let mut flags = (u32::from(block.emission) & 0xFF) << 8;
         if water {
             flags |= RAYMARCH_FLAG_WATER;
+        }
+        if block.plant_tile != 0 && !matches!(block.fluid, VoxelFluid::None) {
+            flags |= RAYMARCH_FLAG_PLANT;
         }
         if lava {
             flags |= RAYMARCH_FLAG_LAVA;
@@ -2152,9 +2496,45 @@ fn build_raymarch_world(
         if block.waterlogged {
             flags |= RAYMARCH_FLAG_WATERLOGGED;
         }
-        if block.layer != 0 {
+        let quad_range = if fixture.quads.is_empty() {
+            None
+        } else {
+            Some(builder.add_quads(&fixture.quads))
+        };
+        let (fixture_boxes, fixture_uvs) = if quad_range.is_some() {
+            (Vec::new(), [0, 0])
+        } else {
+            (fixture.boxes.clone(), fixture.uvs)
+        };
+        let packed_boxes = pack_ray_boxes(&fixture_boxes);
+        let layer_material = block.layer != 0 && packed_boxes.is_none() && quad_range.is_none();
+        if layer_material {
             flags |= RAYMARCH_FLAG_LAYER;
         }
+        if quad_range.is_some() {
+            flags |= RAYMARCH_FLAG_MODEL;
+        }
+        let mut pad0 = if layer_material {
+            u32::from(block.layer)
+        } else {
+            0
+        };
+        let mut pad1 = 0;
+        let mut pad2 = 0;
+        if let Some((box0, box1, box2)) = packed_boxes {
+            flags |= RAYMARCH_FLAG_BOX;
+            if fixture_boxes.len() > 1 {
+                flags |= RAYMARCH_FLAG_BOX_TWO;
+            }
+            pad0 = box0;
+            pad1 = box1;
+            pad2 = box2;
+        }
+        let (plant_meta, fluid_meta) = if packed_boxes.is_some() {
+            (fixture_uvs[0], fixture_uvs[1])
+        } else {
+            (u32::from(block.plant_tile), u32::from(block.fluid_tile))
+        };
         let material = RaymarchMaterial {
             base_color: pack_rgb(block.color),
             tint: pack_rgb(block.tint),
@@ -2162,12 +2542,16 @@ fn build_raymarch_world(
             tiles0: u32::from(block.face_tiles[0]) | (u32::from(block.face_tiles[1]) << 16),
             tiles1: u32::from(block.face_tiles[2]) | (u32::from(block.face_tiles[3]) << 16),
             tiles2: u32::from(block.face_tiles[4]) | (u32::from(block.face_tiles[5]) << 16),
-            plant_tile: u32::from(block.plant_tile),
-            fluid_tile: u32::from(block.fluid_tile),
+            plant_tile: plant_meta,
+            fluid_tile: fluid_meta,
             flags,
-            pad0: u32::from(block.layer),
-            ..Default::default()
+            pad0,
+            pad1,
+            pad2,
+            geom_offset: quad_range.map(|range| range.0).unwrap_or(0),
+            geom_count: quad_range.map(|range| range.1).unwrap_or(0),
         };
+
         let material_id = builder.intern_material(material);
         if material_id == 0 {
             continue;
@@ -2175,7 +2559,12 @@ fn build_raymarch_world(
         let sky: f32 = if block.emission > 0 || lava { 1.0 } else { 0.5 };
         let sky_byte = (sky * 255.0).round() as u32;
         let light_bits = (u32::from(block.emission) & 0x0f) << 24;
-        builder.put_voxel(*x, *y, *z, material_id | (sky_byte << 16) | light_bits);
+        builder.put_voxel(
+            fixture.x,
+            fixture.y,
+            fixture.z,
+            material_id | (sky_byte << 16) | light_bits,
+        );
     }
     builder.finish()
 }

@@ -1095,7 +1095,7 @@ impl McseedrApp {
             let wh = (window_size.y * ppp).round().max(1.0) as usize;
             if secondary_button_enabled(
                 ui,
-                &format!("Export {ww} x {wh} window size transparent PNG"),
+                &format!("Export window PNG {ww} x {wh}"),
                 has_skin,
             )
             .on_hover_text("Renders the current view at the current window size with a transparent background into the MCSEEDR export folder.")

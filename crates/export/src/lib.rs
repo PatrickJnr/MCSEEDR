@@ -41,6 +41,8 @@ pub struct ExportConfig {
     pub client_jar: Option<PathBuf>,
     pub allow_download: bool,
     pub threads: Option<usize>,
+    pub time: f32,
+    pub animate: bool,
 }
 
 impl Default for ExportConfig {
@@ -59,6 +61,8 @@ impl Default for ExportConfig {
             client_jar: None,
             allow_download: true,
             threads: None,
+            time: 0.0,
+            animate: false,
         }
     }
 }
@@ -590,6 +594,33 @@ fn version_tuple(value: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
+pub fn update_result_text(current_version: &str, result: &Result<UpdateInfo, String>) -> String {
+    match result {
+        Ok(info) if info.newer => format!(
+            "Update available: {}. You have version {current_version}.",
+            info.latest_version.as_deref().unwrap_or("new release")
+        ),
+        Ok(info) => {
+            if let Some(latest) = &info.latest_version {
+                if latest == current_version {
+                    format!("Up to date. You have version {latest}.")
+                } else {
+                    format!(
+                        "Up to date. You have version {current_version}, and the latest release is {latest}."
+                    )
+                }
+            } else if let Some(commit) = &info.commit {
+                format!("No release or tag is published yet. Latest main commit: {commit}.")
+            } else {
+                format!("Up to date. You have version {current_version}.")
+            }
+        }
+        Err(_) => {
+            "Could not check for updates. You may be offline, or GitHub did not answer.".to_string()
+        }
+    }
+}
+
 pub fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(6))
@@ -1072,7 +1103,7 @@ fn export_one<F: FnMut(ExportProgress)>(
             "Generating {chunksize}x{chunksize} chunks ({blocks}x{blocks} blocks) at {width}x{height} px ({scale} px/block, {tile_chunks}-chunk tiles)"
         ),
     });
-    let tile_cache = Arc::new(TileCache::new(&textures));
+    let tile_cache = Arc::new(TileCache::new_at(&textures, config.time, config.animate));
     let queue = Arc::new(Mutex::new(VecDeque::new()));
     {
         let mut jobs = queue.lock().expect("export queue lock");
@@ -1478,12 +1509,21 @@ struct TileCache {
 
 impl TileCache {
     fn new(textures: &BlockTextures) -> Self {
-        let atlas = textures
+        Self::new_at(textures, 0.0, false)
+    }
+
+    fn new_at(textures: &BlockTextures, time: f32, animate: bool) -> Self {
+        let base = textures
             .atlas
             .mip_levels
             .first()
             .cloned()
             .unwrap_or_default();
+        let atlas = if animate {
+            textures.atlas.animated_pixels(&base, time, animate)
+        } else {
+            base
+        };
         let atlas_width = textures.atlas.width as usize;
         let atlas_height = textures.atlas.height as usize;
         let cell_size = textures.atlas.cell_size.max(1) as usize;
@@ -1723,7 +1763,38 @@ fn render_surface_tile_with_cache(tile: &SurfaceTile, cache: &TileCache, scale: 
             }
         }
     }
+    for entity in &tile.entities {
+        let px = ((entity.x - tile.base_block_x as f32) * scale as f32).floor() as i32;
+        let py = ((entity.z - tile.base_block_z as f32) * scale as f32).floor() as i32;
+        let radius = ((scale as f32 * 0.35).round() as i32).max(1);
+        let color = entity_marker_color(&entity.kind);
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let x = px + dx;
+                let y = py + dy;
+                if x < 0 || y < 0 || x >= tile_px as i32 || y >= tile_px as i32 {
+                    continue;
+                }
+                let index = (y as usize * tile_px + x as usize) * 3;
+                out[index..index + 3].copy_from_slice(&color);
+            }
+        }
+    }
     out
+}
+
+fn entity_marker_color(kind: &str) -> [u8; 3] {
+    match mcseedr_core::animation_class(kind) {
+        mcseedr_core::AnimationClass::Walk => [232, 128, 64],
+        mcseedr_core::AnimationClass::Humanoid => [230, 64, 64],
+        mcseedr_core::AnimationClass::Swim => [64, 150, 235],
+        mcseedr_core::AnimationClass::Fly => [240, 220, 80],
+        mcseedr_core::AnimationClass::Sit => [80, 200, 120],
+        mcseedr_core::AnimationClass::Hop => [190, 120, 240],
+        mcseedr_core::AnimationClass::Crawl => [140, 90, 60],
+        mcseedr_core::AnimationClass::Float => [80, 220, 220],
+        mcseedr_core::AnimationClass::Idle => [220, 220, 220],
+    }
 }
 
 #[cfg(test)]
@@ -1748,6 +1819,55 @@ mod tests {
     fn export_defaults_use_core_paths() {
         assert_eq!(default_jars_dir(), mcseedr_core::cache::default_jars_dir());
         assert_eq!(default_export_dir(), mcseedr_core::cache::exports_dir());
+    }
+
+    #[test]
+    fn update_result_text_is_plain_in_every_case() {
+        let current = "0.1.0";
+        let available = Ok(UpdateInfo {
+            newer: true,
+            latest_version: Some("0.2.0".to_string()),
+            commit: None,
+            url: "https://example.invalid".to_string(),
+        });
+        assert_eq!(
+            update_result_text(current, &available),
+            "Update available: 0.2.0. You have version 0.1.0."
+        );
+        let same = Ok(UpdateInfo {
+            newer: false,
+            latest_version: Some("0.1.0".to_string()),
+            commit: None,
+            url: "https://example.invalid".to_string(),
+        });
+        assert_eq!(
+            update_result_text(current, &same),
+            "Up to date. You have version 0.1.0."
+        );
+        let older = Ok(UpdateInfo {
+            newer: false,
+            latest_version: Some("0.1.0".to_string()),
+            commit: None,
+            url: "https://example.invalid".to_string(),
+        });
+        assert_eq!(
+            update_result_text("0.2.0", &older),
+            "Up to date. You have version 0.2.0, and the latest release is 0.1.0."
+        );
+        let commit = Ok(UpdateInfo {
+            newer: false,
+            latest_version: None,
+            commit: Some("abc123".to_string()),
+            url: "https://example.invalid".to_string(),
+        });
+        assert_eq!(
+            update_result_text(current, &commit),
+            "No release or tag is published yet. Latest main commit: abc123."
+        );
+        assert_eq!(
+            update_result_text(current, &Err("rate limited".to_string())),
+            "Could not check for updates. You may be offline, or GitHub did not answer."
+        );
     }
 
     #[test]
@@ -1783,12 +1903,14 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 1,
+            entities: Vec::new(),
             columns: vec![column(make([145, 189, 89]), None, None)],
         };
         let desert = SurfaceTile {
             base_block_x: 0,
             base_block_z: 0,
             size: 1,
+            entities: Vec::new(),
             columns: vec![column(make([191, 183, 85]), None, None)],
         };
         let plains_pixels = render_surface_tile(&plains, &textures, 16);
@@ -1814,6 +1936,7 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 1,
+            entities: Vec::new(),
             columns: vec![column(base, None, None)],
         };
         base.layer = 2;
@@ -1821,6 +1944,7 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 1,
+            entities: Vec::new(),
             columns: vec![column(base, None, None)],
         };
         let portal_pixels = render_surface_tile(&portal, &textures, 16);
@@ -1857,6 +1981,7 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 2,
+            entities: Vec::new(),
             columns: vec![
                 column(red, None, None),
                 column(green, None, None),
@@ -1950,6 +2075,7 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 2,
+            entities: Vec::new(),
             columns: vec![
                 column(water, None, Some(sand)),
                 column(sand, Some(plant), None),
@@ -2010,6 +2136,7 @@ mod tests {
             base_block_x: 0,
             base_block_z: 0,
             size: 1,
+            entities: Vec::new(),
             columns: vec![SurfaceColumn {
                 ground: block,
                 plant: None,
@@ -2119,5 +2246,94 @@ mod tests {
             .to_string();
         assert!(supplied.contains("supplied server jar"));
         let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn top_down_export_marks_entities_by_animation_class() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let grass = textures.appearance("grass_block");
+        let ground = VoxelBlock {
+            color: [145, 189, 89],
+            air: false,
+            opaque: true,
+            full_cube: true,
+            fluid: VoxelFluid::None,
+            face_tiles: grass.face_tiles,
+            plant_tile: 0,
+            tint: [255, 255, 255],
+            top_tint: [255, 255, 255],
+            cactus: false,
+            model_id: 0,
+            waterlogged: false,
+            emission: 0,
+            fluid_tile: 0,
+            layer: 0,
+            tint_kind: 0,
+        };
+        let tile = SurfaceTile {
+            base_block_x: 0,
+            base_block_z: 0,
+            size: 2,
+            columns: vec![column(ground, None, None); 4],
+            entities: vec![
+                mcseedr_core::SimpleEntity {
+                    kind: "cow".to_string(),
+                    x: 0.5,
+                    y: 64.0,
+                    z: 0.5,
+                    yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
+                },
+                mcseedr_core::SimpleEntity {
+                    kind: "zombie".to_string(),
+                    x: 1.5,
+                    y: 64.0,
+                    z: 1.5,
+                    yaw: 0.0,
+                    biome: 255,
+                    collar: 255,
+                },
+            ],
+        };
+        let pixels = render_surface_tile(&tile, &textures, 8);
+        let at = |x: usize, y: usize| {
+            let idx = (y * 16 + x) * 3;
+            [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
+        };
+        assert_eq!(at(4, 4), [232, 128, 64]);
+        assert_eq!(at(12, 12), [230, 64, 64]);
+        let empty = SurfaceTile {
+            entities: Vec::new(),
+            ..tile
+        };
+        let base = render_surface_tile(&empty, &textures, 8);
+        assert_ne!(pixels, base);
+    }
+
+    #[test]
+    fn tile_cache_animation_matches_core_at_same_time() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let base = textures
+            .atlas
+            .mip_levels
+            .first()
+            .cloned()
+            .unwrap_or_default();
+        let mut distinct = 0usize;
+        let mut previous: Option<Vec<u8>> = None;
+        for time in [0.0f32, 0.13, 0.47, 1.0] {
+            let cache = TileCache::new_at(&textures, time, true);
+            let expected = textures.atlas.animated_pixels(&base, time, true);
+            assert_eq!(cache.atlas, expected);
+            if previous.as_ref().is_some_and(|old| old != &expected) {
+                distinct += 1;
+            }
+            previous = Some(expected);
+        }
+        assert!(distinct > 0);
     }
 }

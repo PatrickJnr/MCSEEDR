@@ -1,6 +1,6 @@
 use mcseedr_core::{
     AtlasAnimation, AtlasImage, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
-    ModelQuad,
+    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ModelQuad,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -179,7 +179,7 @@ impl BlockTextures {
     }
 
     fn resolve_state(&self, block_path: &str, properties: &[(&str, &str)]) -> StateAppearance {
-        if matches!(block_path, "end_portal" | "end_gateway") {
+        if matches!(block_path, "end_portal" | "end_gateway") || block_path.ends_with("banner") {
             return StateAppearance::default();
         }
         if block_path == "seagrass"

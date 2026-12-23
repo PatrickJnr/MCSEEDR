@@ -396,12 +396,8 @@ impl McseedrApp {
             if self.world_active {
                 if self.stream_status.busy {
                     ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
-                    ui.add(
-                        egui::ProgressBar::new(self.load_progress_fraction())
-                            .desired_width(112.0)
-                            .desired_height(8.0),
-                    )
-                    .on_hover_text("Near chunks stream first, then far LOD chunks.");
+                    progress_bar(ui, self.load_progress_fraction(), 112.0, 8.0, false)
+                        .on_hover_text("Near chunks stream first, then far LOD chunks.");
                 }
                 ui.label(
                     egui::RichText::new(format!(
@@ -463,11 +459,11 @@ impl McseedrApp {
                     egui::Color32::TRANSPARENT
                 };
                 ui.painter()
-                    .rect_filled(rect, egui::CornerRadius::same(6), fill);
+                    .rect_filled(rect, egui::CornerRadius::same(RADIUS), fill);
                 if selected {
                     ui.painter().rect_stroke(
                         rect,
-                        egui::CornerRadius::same(6),
+                        egui::CornerRadius::same(RADIUS),
                         egui::Stroke::new(1.0, c_accent().gamma_multiply(0.75)),
                         egui::StrokeKind::Inside,
                     );
@@ -481,7 +477,7 @@ impl McseedrApp {
                     );
                 }
                 if focused {
-                    focus_ring(ui, rect.shrink(2.0), 5);
+                    focus_ring(ui, rect.shrink(2.0), RADIUS);
                 }
                 let color = if selected {
                     c_accent()
@@ -844,11 +840,14 @@ impl McseedrApp {
             for aspect in ALL_ASPECTS {
                 let level = entry.capability(aspect);
                 ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [128.0, 20.0],
-                        egui::Label::new(egui::RichText::new(aspect.label()).size(12.5)),
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(112.0, 20.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.label(egui::RichText::new(aspect.label()).size(12.5));
+                        },
                     );
-                    capability_chip(ui, level.label(), level);
+                    capability_chip(ui, aspect.label(), level);
                 });
             }
             ui.add_space(8.0);
@@ -940,7 +939,7 @@ impl McseedrApp {
                 });
             }
             if self.jars_downloading {
-                ui.add(egui::ProgressBar::new(self.jars_progress).show_percentage());
+                progress_bar(ui, self.jars_progress, 0.0, CONTROL_HEIGHT, true);
             }
             if !self.jars_message.is_empty() {
                 ui.label(
@@ -1093,12 +1092,12 @@ impl McseedrApp {
             .unwrap_or(CapabilityLevel::Unsupported);
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Biomes")
+                egui::RichText::new("Capability")
                     .strong()
                     .size(11.5)
                     .color(c_muted()),
             );
-            capability_chip(ui, level.label(), level);
+            capability_chip(ui, "Biomes", level);
         });
         if level == CapabilityLevel::Unsupported {
             unsupported_card(ui, "Biome maps are not available for this selection.");
@@ -1135,22 +1134,24 @@ impl McseedrApp {
             egui::Stroke::new(1.0, c_border()),
             egui::StrokeKind::Inside,
         );
-        let center = rect.center();
-        let cross = egui::Stroke::new(1.5, c_text());
-        painter.line_segment(
-            [
-                egui::pos2(center.x - 7.0, center.y),
-                egui::pos2(center.x + 7.0, center.y),
-            ],
-            cross,
-        );
-        painter.line_segment(
-            [
-                egui::pos2(center.x, center.y - 7.0),
-                egui::pos2(center.x, center.y + 7.0),
-            ],
-            cross,
-        );
+        if self.map.texture.is_some() {
+            let center = rect.center();
+            let cross = egui::Stroke::new(1.5, c_text());
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 7.0, center.y),
+                    egui::pos2(center.x + 7.0, center.y),
+                ],
+                cross,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(center.x, center.y - 7.0),
+                    egui::pos2(center.x, center.y + 7.0),
+                ],
+                cross,
+            );
+        }
         if self.map_markers && self.map.texture_size[0] > 0 {
             let span_x = self.map.texture_size[0] as f64 * self.map.blocks_per_pixel;
             let span_z = self.map.texture_size[1] as f64 * self.map.blocks_per_pixel;
@@ -1273,12 +1274,12 @@ impl McseedrApp {
             .unwrap_or(CapabilityLevel::Unsupported);
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Structures")
+                egui::RichText::new("Capability")
                     .strong()
                     .size(11.5)
                     .color(c_muted()),
             );
-            capability_chip(ui, level.label(), level);
+            capability_chip(ui, "Structures", level);
         });
         if level == CapabilityLevel::Unsupported {
             unsupported_card(
@@ -1351,7 +1352,7 @@ impl McseedrApp {
         };
         ui.add_space(4.0);
         with_focus_ring(
-            ui.add(egui::Slider::new(radius_ref, 256.0..=8192.0).text("radius (blocks)")),
+            ui.add(egui::Slider::new(radius_ref, 256.0..=8192.0).text("radius")),
             RADIUS_SMALL,
         );
         let min_ref = if find_mode {
@@ -1360,7 +1361,7 @@ impl McseedrApp {
             &mut self.struct_min_distance
         };
         with_focus_ring(
-            ui.add(egui::Slider::new(min_ref, 0.0..=8192.0).text("minimum distance (blocks)")),
+            ui.add(egui::Slider::new(min_ref, 0.0..=8192.0).text("min distance")),
             RADIUS_SMALL,
         );
         let limit_ref = if find_mode {
@@ -1542,22 +1543,6 @@ impl McseedrApp {
                             .color(c_muted())
                             .size(12.0),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if compact_primary_button(ui, "Jump", 50.0)
-                            .on_hover_text(
-                                "Move the camera to this position and switch to its dimension.",
-                            )
-                            .clicked()
-                        {
-                            jump = Some(row.clone());
-                        }
-                        if compact_button(ui, "Waypoint")
-                            .on_hover_text("Save this structure as a labelled waypoint.")
-                            .clicked()
-                        {
-                            pin = Some(row.clone());
-                        }
-                    });
                 });
                 ui.label(
                     egui::RichText::new(format!(
@@ -1569,6 +1554,24 @@ impl McseedrApp {
                     .color(c_muted())
                     .size(11.5),
                 );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if compact_primary_button(ui, "Jump", 48.0)
+                        .on_hover_text(
+                            "Move the camera to this position and switch to its dimension.",
+                        )
+                        .clicked()
+                    {
+                        jump = Some(row.clone());
+                    }
+                    if compact_button(ui, "Waypoint")
+                        .on_hover_text("Save this structure as a labelled waypoint.")
+                        .clicked()
+                    {
+                        pin = Some(row.clone());
+                    }
+                });
             });
         }
         if let Some(row) = pin {
@@ -1644,11 +1647,7 @@ impl McseedrApp {
             } else {
                 0.0
             };
-            ui.add(
-                egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                    .desired_height(6.0)
-                    .show_percentage(),
-            );
+            progress_bar(ui, fraction, 0.0, 6.0, true);
         } else {
             ui.add_space(4.0);
             if primary_button(ui, "Search seed range", true).clicked() {
@@ -1735,12 +1734,12 @@ impl McseedrApp {
             .unwrap_or(CapabilityLevel::Unsupported);
         ui.horizontal(|ui| {
             ui.label(
-                egui::RichText::new("Structures")
+                egui::RichText::new("Capability")
                     .strong()
                     .size(11.5)
                     .color(c_muted()),
             );
-            capability_chip(ui, level.label(), level);
+            capability_chip(ui, "Structures", level);
         });
         if level == CapabilityLevel::Unsupported {
             unsupported_card(
@@ -1808,13 +1807,11 @@ impl McseedrApp {
             });
         ui.add_space(4.0);
         with_focus_ring(
-            ui.add(
-                egui::Slider::new(&mut self.compare_radius, 256.0..=8192.0).text("radius (blocks)"),
-            ),
+            ui.add(egui::Slider::new(&mut self.compare_radius, 256.0..=8192.0).text("radius")),
             RADIUS_SMALL,
         );
         with_focus_ring(
-            ui.add(egui::Slider::new(&mut self.compare_limit, 1..=50).text("max results per seed")),
+            ui.add(egui::Slider::new(&mut self.compare_limit, 1..=50).text("max results")),
             RADIUS_SMALL,
         );
         let can_compare = !self.compare_loading

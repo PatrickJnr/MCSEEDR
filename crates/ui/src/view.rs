@@ -334,8 +334,17 @@ impl McseedrApp {
         let sky_state = self
             .environment
             .sky_state(self.dimension, &biome, self.time_of_day);
+        let underwater = self.streamer.is_water(
+            eye[0].floor() as i32,
+            eye[1].floor() as i32,
+            eye[2].floor() as i32,
+        );
         let sky = sky_state.sky_color;
-        let fog_color = sky_state.fog_color;
+        let fog_color = if underwater {
+            self.environment.water_fog_color(self.dimension, &biome)
+        } else {
+            sky_state.fog_color
+        };
         let palette = match self.dimension {
             Dimension::Overworld => (sky, fog_color, fog_color),
             Dimension::Nether => (fog_color, fog_color, fog_color),
@@ -352,16 +361,7 @@ impl McseedrApp {
             (forward_raw[1] / forward_len) as f32,
             (forward_raw[2] / forward_len) as f32,
         ];
-        let right_raw = [camera_forward[2], 0.0, -camera_forward[0]];
-        let right_len = (right_raw[0] * right_raw[0] + right_raw[2] * right_raw[2])
-            .sqrt()
-            .max(1e-6);
-        let camera_right = [right_raw[0] / right_len, 0.0, right_raw[2] / right_len];
-        let camera_up = [
-            camera_right[1] * camera_forward[2] - camera_right[2] * camera_forward[1],
-            camera_right[2] * camera_forward[0] - camera_right[0] * camera_forward[2],
-            camera_right[0] * camera_forward[1] - camera_right[1] * camera_forward[0],
-        ];
+        let (camera_right, camera_up) = camera_axes(camera_forward);
         let tile_id = |name: &str| -> f32 {
             self.textures
                 .as_ref()
@@ -384,6 +384,19 @@ impl McseedrApp {
             target[1].floor() as i32,
             target[2].floor() as i32,
         ];
+        let ambient_particle = self
+            .environment
+            .ambient_particle(&biome)
+            .map(|(kind, probability)| {
+                let id = match kind {
+                    "minecraft:crimson_spore" | "crimson_spore" => 1.0,
+                    "minecraft:warped_spore" | "warped_spore" => 2.0,
+                    "minecraft:ash" | "ash" => 3.0,
+                    _ => 0.0,
+                };
+                [1.0, probability, id, 0.0]
+            })
+            .unwrap_or([0.0; 4]);
         let precipitates = self.environment.biome_precipitates(&biome);
         let weather = self.weather && precipitates;
         let weather_snow =
@@ -395,7 +408,9 @@ impl McseedrApp {
         .sqrt() as f32;
         let zoom_excess = (camera_distance - 96.0).max(0.0);
         let (fog_start, fog_end) = if self.fog_enabled {
-            if let Some((start, end)) = self.environment.fog_range(self.dimension) {
+            if underwater {
+                self.environment.water_fog_range(self.dimension, &biome)
+            } else if let Some((start, end)) = self.environment.fog_range(self.dimension) {
                 let offset = if self.iso_enabled { iso_distance } else { 0.0 };
                 (start + offset, end + offset)
             } else if self.iso_enabled {
@@ -411,25 +426,30 @@ impl McseedrApp {
         } else {
             (far * 0.9, far)
         };
-        let underwater = self.streamer.is_water(
-            eye[0].floor() as i32,
-            eye[1].floor() as i32,
-            eye[2].floor() as i32,
-        );
         let frame_time = ctx.input(|input| input.time) as f32;
-        let flash_ticks = if self.animations {
-            (frame_time as f64 * 20.0) as i64
+        let flash_time = if self.animations {
+            frame_time as f64 * 20.0
         } else {
-            0
+            0.0
         };
-        let (end_flash_intensity, end_flash_x, end_flash_y) = end_flash_state(flash_ticks);
+        let flash_ticks = flash_time.floor() as i64;
+        let flash_partial = (flash_time - flash_ticks as f64) as f32;
+        let (end_flash_intensity, end_flash_x, end_flash_y) =
+            end_flash_state(flash_ticks, flash_partial);
+        let sky_fog_end = if self.fog_enabled {
+            (self.view_distance as f32 * 16.0).min(512.0)
+        } else {
+            512.0
+        };
         let globals = FrameGlobals {
             view_proj,
             anchor,
             eye,
             fog_color: palette.2,
+            ambient_particle,
             sky_top: palette.0,
             sky_bottom: palette.1,
+            sky_fog_end,
             fog_start,
             fog_end,
             time: frame_time,
@@ -468,6 +488,7 @@ impl McseedrApp {
             end_flash_y,
             sunrise_color: sky_state.sunrise_color,
             cloud_color: sky_state.cloud_color,
+            cloud_alpha: sky_state.cloud_alpha,
             star_angle: sky_state.star_angle,
             star_brightness: sky_state.star_brightness,
             sky_light_factor: sky_state.sky_light_factor,
@@ -511,6 +532,7 @@ impl McseedrApp {
                 globals,
                 chunks: chunks.clone(),
                 raymarch_world,
+                ray_query: self.ray_query,
                 stats: self.gpu_stats.clone(),
                 atlas_id: self.atlas.as_ref().map(|atlas| atlas.id).unwrap_or(0),
                 atlas: self.atlas.clone(),
@@ -867,7 +889,7 @@ impl McseedrApp {
         painter.rect_filled(rect, egui::CornerRadius::ZERO, c_placeholder());
         let card_size = egui::vec2(
             520.0_f32.min(rect.width() - 32.0),
-            300.0_f32.min(rect.height() - 32.0),
+            260.0_f32.min(rect.height() - 32.0),
         );
         let card_rect = egui::Rect::from_center_size(rect.center(), card_size);
         painter.rect_filled(card_rect, egui::CornerRadius::same(RADIUS), c_card());

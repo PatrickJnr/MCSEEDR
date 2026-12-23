@@ -3,8 +3,8 @@ use super::*;
 pub(super) const RAIL_WIDTH: f32 = 66.0;
 pub(super) const CONTROL_HEIGHT: f32 = 30.0;
 pub(super) const CONTROL_HEIGHT_SMALL: f32 = 24.0;
-pub(super) const RADIUS: u8 = 7;
-pub(super) const RADIUS_SMALL: u8 = 5;
+pub(super) const RADIUS: u8 = 4;
+pub(super) const RADIUS_SMALL: u8 = 3;
 
 pub(super) fn mix_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -21,7 +21,7 @@ pub(super) fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: u8) {
     let outer = rect.expand(2.0);
     ui.painter().rect_stroke(
         outer,
-        egui::CornerRadius::same(radius.saturating_add(2)),
+        egui::CornerRadius::same(radius.min(RADIUS)),
         egui::Stroke::new(1.8, c_accent()),
         egui::StrokeKind::Outside,
     );
@@ -31,7 +31,7 @@ pub(super) fn with_focus_ring(response: egui::Response, radius: u8) -> egui::Res
     if response.has_focus() {
         response.ctx.layer_painter(response.layer_id).rect_stroke(
             response.rect.expand(2.0),
-            egui::CornerRadius::same(radius.saturating_add(2)),
+            egui::CornerRadius::same(radius.min(RADIUS)),
             egui::Stroke::new(1.8, c_accent()),
             egui::StrokeKind::Outside,
         );
@@ -49,7 +49,10 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     visuals.faint_bg_color = p.card;
     visuals.override_text_color = Some(p.text);
     visuals.window_stroke = egui::Stroke::new(1.0, p.border_soft);
-    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.window_corner_radius = egui::CornerRadius::same(RADIUS);
+    visuals.menu_corner_radius = egui::CornerRadius::same(RADIUS);
+    visuals.window_shadow = egui::Shadow::NONE;
+    visuals.popup_shadow = egui::Shadow::NONE;
     visuals.selection.bg_fill = p.selection;
     visuals.selection.stroke = egui::Stroke::new(1.0, p.accent);
     visuals.hyperlink_color = p.accent;
@@ -57,7 +60,7 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
     visuals.widgets.noninteractive.weak_bg_fill = p.panel;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, p.border);
     visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, p.text);
-    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(RADIUS);
+    visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(RADIUS_SMALL);
     visuals.widgets.inactive.bg_fill = p.card;
     visuals.widgets.inactive.weak_bg_fill = p.tab;
     visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, p.border);
@@ -82,7 +85,7 @@ pub(super) fn apply_theme(ctx: &egui::Context, theme: Theme) {
         style.spacing.item_spacing = egui::vec2(8.0, 7.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
         style.spacing.interact_size = egui::vec2(40.0, CONTROL_HEIGHT);
-        style.spacing.slider_width = 128.0;
+        style.spacing.slider_width = 116.0;
         style.spacing.combo_width = 140.0;
         style.spacing.scroll.bar_width = 8.0;
         style.spacing.menu_margin = egui::Margin::same(8);
@@ -108,6 +111,7 @@ pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
 enum ButtonTone {
     Primary,
     Secondary,
+    Danger,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -123,7 +127,7 @@ fn action_button(
 ) -> egui::Response {
     let font = egui::FontId::proportional(font_size);
     let measure_color = match tone {
-        ButtonTone::Primary => c_accent_text(),
+        ButtonTone::Primary | ButtonTone::Danger => c_accent_text(),
         ButtonTone::Secondary => c_text(),
     };
     let galley = ui
@@ -172,6 +176,25 @@ fn action_button(
                 (c_hover(), egui::Stroke::new(1.0, c_border_soft()), c_text())
             } else {
                 (c_tab(), egui::Stroke::new(1.0, c_border()), c_text())
+            }
+        }
+        ButtonTone::Danger => {
+            if !enabled {
+                (c_tab(), egui::Stroke::new(1.0, c_border()), c_muted())
+            } else if pressed {
+                (c_accent_dim(), egui::Stroke::new(1.0, c_error()), c_error())
+            } else if hovered {
+                (
+                    mix_color(c_error(), c_text(), 0.12),
+                    egui::Stroke::new(1.0, c_error()),
+                    c_accent_text(),
+                )
+            } else {
+                (
+                    c_error(),
+                    egui::Stroke::new(1.0, c_error()),
+                    c_accent_text(),
+                )
             }
         }
     };
@@ -260,6 +283,19 @@ pub(super) fn secondary_button_enabled(
         CONTROL_HEIGHT,
         12.5,
         12.0,
+    )
+}
+
+pub(super) fn danger_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> egui::Response {
+    action_button(
+        ui,
+        text,
+        ButtonTone::Danger,
+        enabled,
+        0.0,
+        CONTROL_HEIGHT,
+        12.5,
+        13.0,
     )
 }
 
@@ -424,6 +460,27 @@ pub(super) fn text_field(
 pub(super) fn check_box(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Response {
     let response = ui.checkbox(checked, text);
     with_focus_ring(response, RADIUS_SMALL)
+}
+
+pub(super) fn progress_bar(
+    ui: &mut egui::Ui,
+    fraction: f32,
+    width: f32,
+    height: f32,
+    show_percentage: bool,
+) -> egui::Response {
+    let mut bar = egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
+        .corner_radius(egui::CornerRadius::same(RADIUS_SMALL));
+    if width > 0.0 {
+        bar = bar.desired_width(width);
+    }
+    if height > 0.0 {
+        bar = bar.desired_height(height);
+    }
+    if show_percentage {
+        bar = bar.show_percentage();
+    }
+    ui.add(bar)
 }
 
 pub(super) fn ui_thread_partition(logical: usize) -> (usize, usize) {
@@ -804,10 +861,10 @@ pub(super) fn draw_info_card(
     let width = (width.max(238.0) + pad * 2.0).min(max_width);
     let height = height + pad * 2.0;
     let rect = align.anchor_size(pos, egui::vec2(width, height));
-    painter.rect_filled(rect, egui::CornerRadius::same(8), c_overlay());
+    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS), c_overlay());
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(8),
+        egui::CornerRadius::same(RADIUS),
         egui::Stroke::new(1.0, c_border_soft()),
         egui::StrokeKind::Inside,
     );
@@ -840,37 +897,17 @@ pub(super) fn draw_pill(
     let size = galley.size();
     let pad = egui::vec2(10.0, 5.0);
     let rect = align.anchor_size(pos, size + pad * 2.0);
-    painter.rect_filled(rect, egui::CornerRadius::same(6), c_overlay_soft());
+    painter.rect_filled(rect, egui::CornerRadius::same(RADIUS), c_overlay_soft());
     painter.rect_stroke(
         rect,
-        egui::CornerRadius::same(6),
+        egui::CornerRadius::same(RADIUS),
         egui::Stroke::new(1.0, c_border_soft()),
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.min + pad, galley, color);
 }
 
-pub(super) fn end_flash_state(ticks: i64) -> (f32, f32, f32) {
-    let mask = (1_i64 << 48) - 1;
-    let mut state = ((ticks / 600) ^ 0x0005_DEEC_E66D_i64) & mask;
-    let mut next = |bits: u32| -> i64 {
-        state = state.wrapping_mul(0x0005_DEEC_E66D_i64).wrapping_add(0xB) & mask;
-        state >> (48 - bits)
-    };
-    let _ = next(24);
-    let offset = (next(31) % 201) as i32;
-    let max_duration = 380_i64.min(600 - offset as i64);
-    let duration = 100 + (next(31) % (max_duration - 100 + 1)) as i32;
-    let x_angle = (next(24) as f32 / 16_777_216.0) * 70.0 - 60.0;
-    let y_angle = (next(24) as f32 / 16_777_216.0) * 360.0 - 180.0;
-    let t = (ticks % 600) as i32;
-    let intensity = if t >= offset && t <= offset + duration {
-        (((t - offset) as f32) * std::f32::consts::PI / duration as f32).sin()
-    } else {
-        0.0
-    };
-    (intensity, x_angle, y_angle)
-}
+pub(super) use mcseedr_renderer::end_flash_state;
 
 pub(super) fn normalize3(v: [f64; 3]) -> [f64; 3] {
     let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();

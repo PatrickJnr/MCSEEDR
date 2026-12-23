@@ -37,7 +37,7 @@ use mcseedr_export::{
     ExportConfig, ExportProgress, ExportSummary, JarDownloadProgress, JarDownloadSummary,
     UpdateInfo, auto_scale, check_for_updates, default_export_dir, default_jars_dir,
     download_all_java_jars, export, jar_file_ready, structure_rows_for_saved_seed,
-    structure_rows_json as batch_structure_rows_json,
+    structure_rows_json as batch_structure_rows_json, update_result_text,
 };
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkCacheStats, ChunkData, ChunkDiskCache,
@@ -46,16 +46,17 @@ use mcseedr_java::{
 };
 use mcseedr_renderer::{
     Camera, FrameGlobals, GpuChunkMesh, GpuMeshOptions, LightingMode, RenderChunk, RenderOptions,
-    mesh_gpu_chunk, orthographic_view_projection, project_ndc, render_gpu_meshes,
-    view_projection_matrix,
+    camera_axes, emitter_boxes, emitter_quads, emitter_uvs, mesh_gpu_chunk,
+    orthographic_view_projection, project_ndc, render_gpu_meshes, view_projection_matrix,
 };
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use stream::{ChunkStreamer, DataKey, HoverHit, StreamStatus};
+use stream::{ChunkStreamer, DataKey, HoverHit, RayFixtureEntry, StreamStatus};
 use viewport::{GpuStats, ReadbackImage, ReadbackState, ViewportCallback};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -74,11 +75,13 @@ enum PanelKind {
     Help,
 }
 
+static RAY_QUERY_ADAPTER_SUPPORTED: AtomicBool = AtomicBool::new(false);
+
 const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 59] = [
+const AUTOPLAY_STAGES: [(&str, f32); 84] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -138,6 +141,31 @@ const AUTOPLAY_STAGES: [(&str, f32); 59] = [
     ("view-mansion-grass", 35.0),
     ("view-mansion-flowers", 35.0),
     ("view-ray-end-portal", 40.0),
+    ("round78-outpost-a", 40.0),
+    ("round78-outpost-b", 40.0),
+    ("round79-sky-day", 40.0),
+    ("round79-sky-night", 40.0),
+    ("round79-sky-grazing", 40.0),
+    ("round80-jar-stars", 40.0),
+    ("round80-sky-025", 40.0),
+    ("round80-sky-050", 40.0),
+    ("round80-sky-062", 40.0),
+    ("round80-sky-074", 40.0),
+    ("round80-cloud-inside", 40.0),
+    ("round80-sky-grazing", 40.0),
+    ("round80-sky-ray", 40.0),
+    ("round81-plants-raster", 40.0),
+    ("round81-plants-ray", 40.0),
+    ("round81-plants-close-raster", 40.0),
+    ("round81-plants-close-ray", 40.0),
+    ("round82-lava-moments", 22.0),
+    ("round82-fire-moments", 22.0),
+    ("round82-water-surface", 22.0),
+    ("round82-water-underwater", 22.0),
+    ("round82-ray-lava-fire", 26.0),
+    ("round82-fire-raster", 22.0),
+    ("round82-fire-ray", 26.0),
+    ("round82-fire-close", 20.0),
 ];
 
 const PANELS: [(PanelKind, &str); 12] = [
@@ -394,6 +422,7 @@ struct McseedrApp {
     pending_saved_position: Option<[f64; 3]>,
     autoplay_entities: bool,
     autoplay_entity_chunk: Option<RenderChunk>,
+    round82_fixture_applied: bool,
     gpu_readback: Arc<Mutex<ReadbackState>>,
     saved_export_out: String,
     saved_export_rx: Option<mpsc::Receiver<SavedExportEvent>>,
@@ -439,6 +468,7 @@ struct McseedrApp {
     panel_open: bool,
     streamer: ChunkStreamer,
     stream_status: StreamStatus,
+    ray_fixture_applied: bool,
     world_active: bool,
     load_error: Option<String>,
     downloading: bool,
@@ -495,6 +525,7 @@ struct McseedrApp {
     ambient_occlusion: bool,
     reflections: bool,
     raymarch: bool,
+    ray_query: bool,
     camera_mode: CameraMode,
     view_mode: ViewMode,
     orbit_target: [f64; 3],
@@ -740,6 +771,13 @@ impl McseedrApp {
         if let Ok(value) = std::env::var("MCSEEDR_RAYMARCH") {
             raymarch = value != "0";
         }
+        let mut ray_query = prefs.ray_query;
+        if let Ok(value) = std::env::var("MCSEEDR_RAY_QUERY") {
+            ray_query = !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "0" | "off" | "false" | "no" | "dda"
+            );
+        }
         let iso_enabled = if camera_env.is_empty() {
             prefs.iso_enabled
         } else {
@@ -813,6 +851,7 @@ impl McseedrApp {
             pending_saved_position: None,
             autoplay_entities: false,
             autoplay_entity_chunk: None,
+            round82_fixture_applied: false,
             gpu_readback: Arc::new(Mutex::new(ReadbackState::new())),
             saved_export_out: default_export_dir()
                 .join("saved-seeds-export")
@@ -861,6 +900,7 @@ impl McseedrApp {
             panel_open,
             streamer: ChunkStreamer::new(),
             stream_status: StreamStatus::default(),
+            ray_fixture_applied: false,
             world_active: false,
             load_error: None,
             downloading: false,
@@ -917,6 +957,7 @@ impl McseedrApp {
             ambient_occlusion,
             reflections,
             raymarch,
+            ray_query,
             camera_mode: CameraMode::Orbit,
             view_mode: ViewMode::Surface,
             orbit_target: [0.5, 80.0, 0.5],
@@ -1216,6 +1257,9 @@ fn main() -> eframe::Result {
     if let Some(icon) = load_icon() {
         viewport = viewport.with_icon(icon);
     }
+    let startup_prefs = UiSettings::load(&default_ui_settings_path());
+    let startup_theme = startup_prefs.theme;
+    let startup_ray_query = mcseedr_renderer::ray_query_requested_with(startup_prefs.ray_query);
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
         let previous = setup.device_descriptor.clone();
@@ -1223,6 +1267,18 @@ fn main() -> eframe::Result {
             let mut descriptor = previous(adapter);
             descriptor.required_features |= adapter.features()
                 & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
+            let supports_ray_query = adapter
+                .features()
+                .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+            RAY_QUERY_ADAPTER_SUPPORTED.store(supports_ray_query, Ordering::Relaxed);
+            if startup_ray_query && supports_ray_query {
+                descriptor.required_features |= wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+                descriptor.experimental_features = unsafe { wgpu::ExperimentalFeatures::enabled() };
+                descriptor.required_limits = descriptor
+                    .required_limits
+                    .clone()
+                    .using_acceleration_structure_values(adapter.limits());
+            }
             descriptor
         });
     }
@@ -1236,10 +1292,7 @@ fn main() -> eframe::Result {
         "MCSEEDR",
         options,
         Box::new(move |cc| {
-            apply_theme(
-                &cc.egui_ctx,
-                UiSettings::load(&default_ui_settings_path()).theme,
-            );
+            apply_theme(&cc.egui_ctx, startup_theme);
             if let Some(render_state) = &cc.wgpu_render_state {
                 viewport::install_renderer(render_state);
             }

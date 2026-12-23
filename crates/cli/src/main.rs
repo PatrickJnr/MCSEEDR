@@ -13,8 +13,8 @@ use mcseedr_cubiomes::{
 };
 use mcseedr_export::{ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready};
 use mcseedr_java::{
-    BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, Java263Data,
-    legacy_block_name, load_entity_variants, top_visible_y,
+    BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, EnvironmentColors,
+    FluidKind, Java263Data, legacy_block_name, load_entity_variants, top_visible_y,
 };
 use mcseedr_renderer::{
     EntityVariantTexture, GpuMeshOptions, LightingMode, OrbitCamera, RenderOptions, mesh_gpu_chunk,
@@ -57,6 +57,10 @@ struct Cli {
     threads: Option<usize>,
     #[arg(long)]
     no_download: bool,
+    #[arg(long, allow_hyphen_values = true)]
+    time: Option<f32>,
+    #[arg(long)]
+    animate: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -1901,6 +1905,11 @@ fn cmd_render(
             "--yaw, --pitch, --distance, --fov, --fog-start, --fog-end and --time must be finite numbers"
         );
     }
+    let chunk_settle = if animate {
+        (time.max(0.0) as f32 / 0.7).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
     if !(0..=12).contains(&chunk_radius) {
         bail!("--chunk-radius must be between 0 and 12");
     }
@@ -2000,13 +2009,80 @@ fn cmd_render(
         .map(|mesh| mesh.opaque.vertices.len() + mesh.translucent.vertices.len())
         .sum();
     let triangles: usize = meshes.iter().map(|mesh| mesh.triangle_count()).sum();
+    let eye = orbit.eye();
+    let eye_x = eye[0].floor() as i32;
+    let eye_y = eye[1].floor() as i32;
+    let eye_z = eye[2].floor() as i32;
+    let eye_chunk = chunk_indices
+        .get(&(
+            i64::from(eye_x.div_euclid(16)),
+            i64::from(eye_z.div_euclid(16)),
+        ))
+        .map(|&index| &chunks[index]);
+    let underwater = eye_chunk.is_some_and(|chunk| {
+        chunk
+            .block_at(eye_x.rem_euclid(16), eye_y, eye_z.rem_euclid(16))
+            .is_some_and(|block| block.fluid == FluidKind::Water)
+    });
+    let eye_biome = eye_chunk.and_then(|chunk| {
+        chunk
+            .biome_at(eye_x.rem_euclid(16), eye_y, eye_z.rem_euclid(16))
+            .map(|biome| biome.name.clone())
+    });
+    let server_jar = data.server_jar.clone().unwrap_or_else(|| {
+        default_jars_dir()
+            .join(version_id)
+            .join(format!("server-{version_id}.jar"))
+    });
+    let environment = EnvironmentColors::load_server_jar(&server_jar).unwrap_or_default();
+    let center_biome = center
+        .biome_at(8, visible_y, 8)
+        .map(|biome| biome.name.clone());
+    let look_biome = eye_biome.as_deref().or(center_biome.as_deref());
+    let ambient_particle = look_biome
+        .and_then(|biome| environment.ambient_particle(biome))
+        .map(|(kind, probability)| {
+            let id = match kind {
+                "minecraft:crimson_spore" | "crimson_spore" => 1.0,
+                "minecraft:warped_spore" | "warped_spore" => 2.0,
+                "minecraft:ash" | "ash" => 3.0,
+                _ => 0.0,
+            };
+            [1.0, probability, id, 0.0]
+        })
+        .unwrap_or([0.0; 4]);
+    let (render_fog_start, render_fog_end, underwater_fog) = if underwater {
+        let biome = look_biome.unwrap_or("plains");
+        let (water_start, water_end) = environment.water_fog_range(dimension, biome);
+        let color = environment.water_fog_color(dimension, biome);
+        (
+            f64::from(water_start),
+            f64::from(water_end),
+            [
+                (color[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (color[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+            ],
+        )
+    } else {
+        (fog_start, fog_end, [5, 5, 51])
+    };
+    let flash_time = time.max(0.0) * 20.0;
+    let (end_flash_intensity, end_flash_x, end_flash_y) = mcseedr_renderer::end_flash_state(
+        flash_time.floor() as i64,
+        (flash_time - flash_time.floor()) as f32,
+    );
     let options = RenderOptions {
         background: [135, 180, 235],
-        fog_start,
-        fog_end,
+        fog_start: render_fog_start,
+        fog_end: render_fog_end,
         near: 0.05,
         time: time.max(0.0) as f32,
         animate,
+        chunk_settle,
+        underwater,
+        underwater_fog,
+        ambient_particle,
         ..RenderOptions::default()
     };
     let meshing_started = Instant::now();
@@ -2040,6 +2116,13 @@ fn cmd_render(
                 "camera": {"eye": [camera.eye[0], camera.eye[1], camera.eye[2]], "target": camera.target, "fov_y_deg": camera.fov_y_deg},
                 "time": time.max(0.0),
                 "animate": animate,
+                "chunk_settle": chunk_settle,
+                "end_flash": {"intensity": end_flash_intensity, "x_angle": end_flash_x, "y_angle": end_flash_y},
+                "underwater": underwater,
+                "eye_biome": eye_biome,
+                "center_biome": center_biome,
+                "water_fog": underwater_fog,
+                "ambient_particle": ambient_particle,
                 "seconds": {"generation": generation_seconds, "render": render_seconds, "total": total_seconds},
                 "accuracy": if textures.is_some() { "Textured software render of real terrain, jar block models, cross plants, waterlogged blocks, full 15-level lighting and simple entity stand-ins." } else { "Software render of real terrain and jar block models with registry fallback colors, cross plants, full 15-level lighting and simple entity stand-ins; no Minecraft assets were found." },
             }))?
@@ -2335,6 +2418,8 @@ fn cmd_saved_export(file: Option<&Path>, out: &Path, chunksize: u32, json: bool)
             client_jar: None,
             allow_download: false,
             threads: Some(2),
+            time: 0.0,
+            animate: false,
         };
         let status = match export(&config, |_| {}) {
             Ok(summary) if summary.failed.is_empty() && !summary.exported.is_empty() => {
@@ -2453,6 +2538,8 @@ fn cmd_export(cli: &Cli) -> Result<()> {
         client_jar: cli.client_jar.clone(),
         allow_download: !cli.no_download,
         threads: cli.threads,
+        time: cli.time.unwrap_or(0.0),
+        animate: cli.animate,
     };
     println!(
         "MCSEEDR textured PNG export | seed {} | version {} | {}x{} chunks | pos {},{} (block coordinates) | {}",
@@ -2508,6 +2595,8 @@ fn normalize_args() -> Vec<std::ffi::OsString> {
         "client-jar",
         "threads",
         "no-download",
+        "time",
+        "animate",
         "help",
         "version",
     ];
@@ -2543,7 +2632,9 @@ fn run(cli: Cli) -> Result<()> {
             || cli.server_jar.is_some()
             || cli.client_jar.is_some()
             || cli.threads.is_some()
-            || cli.no_download;
+            || cli.no_download
+            || cli.time.is_some()
+            || cli.animate;
         if has_export {
             return cmd_export(&cli);
         }
@@ -3143,6 +3234,8 @@ fn cmd_entities(
             "rendered_aspect": entry.rendered_aspect,
             "expected_aspect": entry.expected_aspect,
             "animated_pixels": entry.animated_pixels,
+            "animation_class": entry.animation_class,
+            "animation_source": entry.animation_source,
             "opaque_triangles": entry.opaque_triangles,
             "translucent_triangles": entry.translucent_triangles,
             "semi_alpha_pixels": entry.semi_alpha_pixels,
@@ -3212,9 +3305,24 @@ fn cmd_entities(
 }
 
 fn main() {
-    let cli = Cli::parse_from(normalize_args());
-    if let Err(error) = run(cli) {
-        eprintln!("error: {error:#}");
-        std::process::exit(1);
+    let worker = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let cli = Cli::parse_from(normalize_args());
+            if let Err(error) = run(cli) {
+                eprintln!("error: {error:#}");
+                std::process::exit(1);
+            }
+        });
+    match worker {
+        Ok(handle) => {
+            if handle.join().is_err() {
+                std::process::exit(1);
+            }
+        }
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::exit(1);
+        }
     }
 }

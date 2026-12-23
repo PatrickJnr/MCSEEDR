@@ -32,8 +32,8 @@ use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
 use mcseedr_core::{
-    BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, StructureKind, VoxelBlock, VoxelFluid,
-    VoxelSource,
+    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, StructureKind,
+    VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -74,6 +74,7 @@ pub struct BlockEntityEntry {
     pub y: i32,
     pub z: i32,
     pub kind: String,
+    pub banner: Option<BannerInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,8 +329,7 @@ fn tint_info(path: &str, properties: &[(&str, &str)]) -> (u8, [u8; 3]) {
     let white = [255u8, 255, 255];
     match path {
         "grass_block" => (1, white),
-        "grass" | "short_grass" | "fern" | "bush" | "potted_fern" | "pink_petals"
-        | "wildflowers" | "sugar_cane" => (2, white),
+        "grass" | "short_grass" | "fern" | "bush" | "potted_fern" | "sugar_cane" => (2, white),
         "tall_grass" | "large_fern" => {
             if tint_property(properties, "half") == Some("upper") {
                 (12, white)
@@ -515,19 +515,26 @@ fn describe_block(
     let info = registry.block_info_of(state);
     let path = info.name.path();
     let flags = registry.flags(state);
-    let fluid = if flags.is_water_fluid() {
-        FluidKind::Water
-    } else if flags.is_lava_fluid() {
-        FluidKind::Lava
-    } else {
-        FluidKind::None
-    };
     let air = flags.is_air();
     let properties = registry.properties(state);
     let appearance = textures
         .map(|atlas| atlas.appearance_state(path, &properties))
         .unwrap_or_default();
     let plant = appearance.plant_tile != 0 && !air;
+    let waterlogged = !plant
+        && !air
+        && properties
+            .iter()
+            .any(|(name, value)| *name == "waterlogged" && *value == "true");
+    let fluid = if waterlogged {
+        FluidKind::None
+    } else if flags.is_water_fluid() {
+        FluidKind::Water
+    } else if flags.is_lava_fluid() {
+        FluidKind::Lava
+    } else {
+        FluidKind::None
+    };
     let cactus = path == "cactus";
     let textured_cube = appearance.cube && !plant && (flags.is_shape_full_block() || cactus);
     let full_cube = !air
@@ -536,7 +543,7 @@ fn describe_block(
         && (flags.is_shape_full_block() || textured_cube)
         && !cactus
         && appearance.model.is_none();
-    let opaque = full_cube && !is_leaves(path) && flags.can_occlude() && !plant;
+    let opaque = full_cube && !is_leaves(path) && !waterlogged && flags.can_occlude() && !plant;
     let model_id = if let Some(model) = appearance.model.as_ref() {
         if let Some(index) = models
             .iter()
@@ -550,19 +557,18 @@ fn describe_block(
     } else {
         0
     };
-    let waterlogged = !plant
-        && !air
-        && properties
-            .iter()
-            .any(|(name, value)| *name == "waterlogged" && *value == "true");
-    let fluid_tile = textures
-        .and_then(|atlas| {
-            atlas.tile(match fluid {
-                FluidKind::Lava => "lava_still",
-                _ => "water_still",
+    let fluid_tile = if fluid == FluidKind::None {
+        0
+    } else {
+        textures
+            .and_then(|atlas| {
+                atlas.tile(match fluid {
+                    FluidKind::Lava => "lava_still",
+                    _ => "water_still",
+                })
             })
-        })
-        .unwrap_or(0);
+            .unwrap_or(0)
+    };
     let layer = match path {
         "end_portal" => 1,
         "end_gateway" => 2,
@@ -647,6 +653,13 @@ impl VoxelSource for ChunkData {
 
     fn model(&self, id: u16) -> Option<&BlockModel> {
         self.models.get(id as usize).map(|model| model.as_ref())
+    }
+
+    fn banner(&self, local_x: i32, y: i32, local_z: i32) -> Option<BannerInfo> {
+        self.block_entities
+            .iter()
+            .find(|entry| entry.x == local_x && entry.y == y && entry.z == local_z)
+            .and_then(|entry| entry.banner.clone())
     }
 
     fn entities(&self) -> &[SimpleEntity] {
@@ -1482,6 +1495,7 @@ pub struct SurfaceTile {
     pub base_block_z: i64,
     pub size: usize,
     pub columns: Vec<SurfaceColumn>,
+    pub entities: Vec<SimpleEntity>,
 }
 
 #[derive(Clone, Copy)]
@@ -2319,11 +2333,47 @@ impl Java263Generator {
             height: self.min_y,
         };
         let mut columns = vec![fallback; side * side];
+        let mut entities = Vec::new();
         let top_y = self.min_y + self.height - 1;
         for oz in 0..t {
             for ox in 0..t {
                 let slot_index = ((oz + 2) * terrain_side + (ox + 2)) as usize;
                 let chunk = slots[slot_index].as_ref().expect("center chunk missing");
+                for tag in &chunk.entities {
+                    let id = tag.get_str("id").unwrap_or("");
+                    let kind = id.strip_prefix("minecraft:").unwrap_or(id);
+                    if kind.is_empty() {
+                        continue;
+                    }
+                    let Some(pos) = tag.get_list("Pos") else {
+                        continue;
+                    };
+                    let px = pos.get(0).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+                    let py = pos.get(1).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+                    let pz = pos.get(2).and_then(Tag::as_f64).unwrap_or(f64::NAN);
+                    if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
+                        continue;
+                    }
+                    let yaw = tag
+                        .get_list("Rotation")
+                        .and_then(|list| list.get(0))
+                        .and_then(Tag::as_f64)
+                        .unwrap_or(0.0) as f32;
+                    let collar = if kind == "cat" || kind == "wolf" {
+                        parse_collar(tag)
+                    } else {
+                        255
+                    };
+                    entities.push(SimpleEntity {
+                        kind: kind.to_string(),
+                        x: px as f32,
+                        y: py as f32,
+                        z: pz as f32,
+                        yaw,
+                        biome: 255,
+                        collar,
+                    });
+                }
                 for z in 0..16 {
                     for x in 0..16 {
                         let world_x = (cx0 + ox) * 16 + x;
@@ -2468,6 +2518,7 @@ impl Java263Generator {
             base_block_z: base_chunk_z * 16,
             size: side,
             columns,
+            entities,
         })
     }
 
@@ -2793,7 +2844,8 @@ impl Java263Generator {
         }
 
         let mut block_entities = Vec::new();
-        for &(bx, by, bz) in chunk.block_entities.keys() {
+        let registry = &self.data.registries.blocks;
+        for (&(bx, by, bz), tag) in &chunk.block_entities {
             if (bx >> 4) != cx || (bz >> 4) != cz {
                 continue;
             }
@@ -2806,15 +2858,70 @@ impl Java263Generator {
             let Some(&palette_index) = blocks.get(index) else {
                 continue;
             };
-            let kind = block_palette
-                .get(palette_index as usize)
-                .map(|entry| entry.name.clone())
-                .unwrap_or_default();
+            let palette = block_palette.get(palette_index as usize);
+            let kind = palette.map(|entry| entry.name.clone()).unwrap_or_default();
+            let banner = palette.and_then(|entry| {
+                let raw = kind.strip_prefix("minecraft:").unwrap_or(&kind);
+                if !raw.ends_with("banner") {
+                    return None;
+                }
+                let wall = raw.ends_with("wall_banner");
+                let base_name = if wall {
+                    raw.strip_suffix("_wall_banner")
+                } else {
+                    raw.strip_suffix("_banner")
+                }?;
+                let base = dye_color_index(base_name)?;
+                let mut facing = 0u8;
+                let mut rotation = 0u8;
+                for (key, value) in registry.properties(BlockState(entry.state)) {
+                    if key == "facing" {
+                        facing = match value {
+                            "east" => 1,
+                            "south" => 2,
+                            "west" => 3,
+                            _ => 0,
+                        };
+                    } else if key == "rotation" {
+                        rotation = value.parse().unwrap_or(0);
+                    }
+                }
+                let mut patterns = Vec::new();
+                for layer in tag
+                    .get_list("patterns")
+                    .into_iter()
+                    .flat_map(|list| list.compounds())
+                {
+                    let Some(pattern) = layer.get_str("pattern").and_then(banner_pattern_index)
+                    else {
+                        continue;
+                    };
+                    let color = layer
+                        .get_str("color")
+                        .and_then(dye_color_index)
+                        .or_else(|| {
+                            layer
+                                .get_i32("color")
+                                .and_then(|value| u8::try_from(value).ok())
+                                .filter(|value| *value < 16)
+                        })
+                        .unwrap_or(0);
+                    patterns.push(BannerPattern { pattern, color });
+                }
+                Some(BannerInfo {
+                    base,
+                    wall,
+                    facing,
+                    rotation,
+                    patterns,
+                })
+            });
             block_entities.push(BlockEntityEntry {
                 x: local_x as i32,
                 y: by,
                 z: local_z as i32,
                 kind,
+                banner,
             });
         }
         let mut entities = Vec::new();
@@ -3102,11 +3209,12 @@ mod tests {
             block_tint_for("leaf_litter", &plains, 0, 0),
             ([92, 105, 66], [92, 105, 66])
         );
-        for path in ["bush", "pink_petals", "wildflowers"] {
-            assert_eq!(
-                block_tint_for(path, &plains, 0, 0),
-                ([145, 189, 89], [145, 189, 89])
-            );
+        assert_eq!(
+            block_tint_for("bush", &plains, 0, 0),
+            ([145, 189, 89], [145, 189, 89])
+        );
+        for path in ["pink_petals", "wildflowers"] {
+            assert_eq!(block_tint_for(path, &plains, 0, 0), (white, white));
         }
         for path in [
             "pale_oak_leaves",
@@ -3129,7 +3237,8 @@ mod tests {
         assert!(top == [76, 118, 60] || top == [106, 112, 57]);
         assert_eq!(swamp.grass_at(0, 0), top);
         assert_eq!(block_tint_kind("grass_block"), 1);
-        assert_eq!(block_tint_kind("pink_petals"), 2);
+        assert_eq!(block_tint_kind("pink_petals"), 0);
+        assert_eq!(block_tint_kind("wildflowers"), 0);
         assert_eq!(block_tint_kind("oak_leaves"), 3);
         assert_eq!(block_tint_kind("spruce_leaves"), 4);
         assert_eq!(block_tint_kind("birch_leaves"), 5);
@@ -3427,7 +3536,28 @@ mod tests {
             }],
             surface_heights: vec![-63; 256],
             models: vec![Arc::new(BlockModel::default())],
-            block_entities: Vec::new(),
+            block_entities: vec![BlockEntityEntry {
+                x: 3,
+                y: -63,
+                z: 7,
+                kind: "minecraft:white_wall_banner".to_string(),
+                banner: Some(BannerInfo {
+                    base: 0,
+                    wall: true,
+                    facing: 3,
+                    rotation: 0,
+                    patterns: vec![
+                        BannerPattern {
+                            pattern: 22,
+                            color: 9,
+                        },
+                        BannerPattern {
+                            pattern: 0,
+                            color: 15,
+                        },
+                    ],
+                }),
+            }],
             entities: vec![SimpleEntity {
                 kind: "cow".to_string(),
                 x: 1.0,
@@ -3477,6 +3607,7 @@ mod tests {
         assert_eq!(loaded.biome_palette, chunk.biome_palette);
         assert_eq!(loaded.entities.len(), 1);
         assert_eq!(loaded.entities[0].kind, "cow");
+        assert_eq!(loaded.block_entities, chunk.block_entities);
         let stats = cache.stats();
         assert_eq!(stats.files, 1);
         assert!(stats.bytes > 0);

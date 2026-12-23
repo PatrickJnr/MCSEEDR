@@ -67,8 +67,10 @@ fn globals(camera: &Camera, size: [u32; 2], time: f32, dimension: f32) -> FrameG
         anchor,
         eye: camera.eye,
         fog_color: [0.0, 0.0, 0.0],
+        ambient_particle: [0.0; 4],
         sky_top: [0.0, 0.0, 0.0],
         sky_bottom: [0.0, 0.0, 0.0],
+        sky_fog_end: 512.0,
         fog_start: 100000.0,
         fog_end: 200000.0,
         time,
@@ -98,6 +100,7 @@ fn globals(camera: &Camera, size: [u32; 2], time: f32, dimension: f32) -> FrameG
         end_flash_y: 0.0,
         sunrise_color: [0.0; 4],
         cloud_color: [0.0; 3],
+        cloud_alpha: 0.0,
         star_angle: 0.0,
         star_brightness: 0.0,
         sky_light_factor: 1.0,
@@ -226,6 +229,7 @@ fn end_portal_gpu_shader_outputs_animated_portal_pixels() {
         texture_count: 1,
         entity_mask: 0,
         entity_tall_mask: 0,
+        equipment_mask: 0,
         animations: Vec::new(),
         layer_tiles: [0; 4],
         end_sky: Some(end_sky),
@@ -456,4 +460,169 @@ fn nether_portal_real_jar_fixture_stays_translucent() {
         red_center[0] > red_center[1] + 20 || green_center[1] > green_center[0] + 20,
         "{red_center:?} {green_center:?}"
     );
+}
+
+#[test]
+fn ambient_particles_use_jar_biome_colour() {
+    let gpu = gpu();
+    let atlas = AtlasImage {
+        id: 43,
+        width: 1,
+        height: 1,
+        mip_levels: vec![vec![255, 255, 255, 255]],
+        tile_size: 1,
+        cell_size: 1,
+        pad: 0,
+        tile_count: 1,
+        white_uv: [0.5, 0.5],
+        source: "test".to_string(),
+        texture_count: 1,
+        entity_mask: 0,
+        entity_tall_mask: 0,
+        equipment_mask: 0,
+        animations: Vec::new(),
+        layer_tiles: [0; 4],
+        end_sky: None,
+        fx: None,
+        clouds: None,
+        celestial: None,
+    };
+    let mut quad = GpuMesh {
+        vertices: vec![
+            vertex([-2.0, -2.0, 0.0], 0.0, [0.5, 0.5]),
+            vertex([6.0, -2.0, 0.0], 0.0, [0.5, 0.5]),
+            vertex([6.0, 6.0, 0.0], 0.0, [0.5, 0.5]),
+            vertex([-2.0, 6.0, 0.0], 0.0, [0.5, 0.5]),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    for v in &mut quad.vertices {
+        v.color = [40, 40, 40, 255];
+    }
+    let mesh = GpuChunkMesh {
+        origin: [0.0, 0.0, 0.0],
+        bounds_min: [-2.0, -2.0, 0.0],
+        bounds_max: [6.0, 6.0, 0.0],
+        opaque: quad,
+        ..GpuChunkMesh::default()
+    };
+    let chunk = RenderChunk {
+        id: 7,
+        origin: [0.0, 0.0, 0.0],
+        bounds_min: [-2.0, -2.0, 0.0],
+        bounds_max: [6.0, 6.0, 0.0],
+        mesh: Arc::new(mesh),
+    };
+    let wall_camera = Camera::look_at([2.0, 2.0, 4.0], [2.0, 2.0, 0.0], 60.0);
+    let enabled = FrameGlobals {
+        ambient_particle: [1.0, 0.025, 1.0, 0.0],
+        ..globals(&wall_camera, [128, 128], 2.5, 1.0)
+    };
+    let disabled = FrameGlobals {
+        ambient_particle: [0.0; 4],
+        ..enabled.clone()
+    };
+    let with = render(
+        &gpu,
+        std::slice::from_ref(&chunk),
+        &atlas,
+        &wall_camera,
+        &enabled,
+        [128, 128],
+    );
+    let without = render(
+        &gpu,
+        std::slice::from_ref(&chunk),
+        &atlas,
+        &wall_camera,
+        &disabled,
+        [128, 128],
+    );
+    let brighter = with
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(without.as_chunks::<4>().0.iter())
+        .filter(|(left, right)| left[..3] != right[..3] && left[0] > right[0])
+        .count();
+    assert!(
+        brighter > 10,
+        "expected crimson particles to tint pixels, got {brighter}"
+    );
+}
+
+#[test]
+fn underwater_fog_uses_fog_color_rgb() {
+    let gpu = gpu();
+    let atlas = AtlasImage {
+        id: 42,
+        width: 1,
+        height: 1,
+        mip_levels: vec![vec![255, 255, 255, 255]],
+        tile_size: 1,
+        cell_size: 1,
+        pad: 0,
+        tile_count: 1,
+        white_uv: [0.5, 0.5],
+        source: "test".to_string(),
+        texture_count: 1,
+        entity_mask: 0,
+        entity_tall_mask: 0,
+        equipment_mask: 0,
+        animations: Vec::new(),
+        layer_tiles: [0; 4],
+        end_sky: None,
+        fx: None,
+        clouds: None,
+        celestial: None,
+    };
+    let quad = GpuMesh {
+        vertices: vec![
+            vertex([0.0, 0.0, 1.0], 0.0, [0.5, 0.5]),
+            vertex([1.0, 0.0, 1.0], 0.0, [0.5, 0.5]),
+            vertex([1.0, 1.0, 1.0], 0.0, [0.5, 0.5]),
+            vertex([0.0, 1.0, 1.0], 0.0, [0.5, 0.5]),
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    let mesh = GpuChunkMesh {
+        origin: [0.0, 0.0, 0.0],
+        bounds_min: [0.0, 0.0, 1.0],
+        bounds_max: [1.0, 1.0, 1.0],
+        opaque: quad,
+        ..GpuChunkMesh::default()
+    };
+    let chunk = RenderChunk {
+        id: 3,
+        origin: [0.0, 0.0, 0.0],
+        bounds_min: [0.0, 0.0, 1.0],
+        bounds_max: [1.0, 1.0, 1.0],
+        mesh: Arc::new(mesh),
+    };
+    let camera = Camera::look_at([0.5, 0.5, 3.0], [0.5, 0.5, 1.0], 55.0);
+    let size = [64, 64];
+    let render_fog = |color: [f32; 3]| {
+        let mut frame = globals(&camera, size, 0.0, 0.0);
+        frame.underwater = true;
+        frame.fog_start = 0.0;
+        frame.fog_end = 1.0;
+        frame.fog_color = color;
+        pixel(
+            &render(
+                &gpu,
+                std::slice::from_ref(&chunk),
+                &atlas,
+                &camera,
+                &frame,
+                size,
+            ),
+            size[0],
+            32,
+            32,
+        )
+    };
+    let red = render_fog([1.0, 0.0, 0.0]);
+    let blue = render_fog([0.0, 0.0, 1.0]);
+    assert!(red[0] > 200 && red[2] < 40, "{red:?}");
+    assert!(blue[2] > 200 && blue[0] < 40, "{blue:?}");
 }

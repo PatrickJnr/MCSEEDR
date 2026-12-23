@@ -1,3 +1,4 @@
+pub mod banner;
 pub mod biome;
 pub mod cache;
 pub mod coords;
@@ -10,6 +11,7 @@ pub mod structure;
 pub mod version;
 pub mod voxel;
 
+pub use banner::*;
 pub use biome::{BiomeId, BiomeInfo};
 pub use coords::{ChunkPos, WorldPos};
 pub use dimension::Dimension;
@@ -24,7 +26,8 @@ pub use version::{
     matrix_markdown,
 };
 pub use voxel::{
-    AtlasAnimation, AtlasImage, AtlasMapping, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y,
-    ENTITY_ATLAS_SIZE, ENTITY_KINDS, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid, VoxelSource,
-    entity_slot,
+    AnimationClass, AtlasAnimation, AtlasImage, AtlasMapping, BlockModel, DetailTexture,
+    ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_ROWS, ENTITY_ATLAS_SIZE, ENTITY_KINDS,
+    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid,
+    VoxelSource, animation_class, entity_slot,
 };

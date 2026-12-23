@@ -208,6 +208,17 @@ pub fn view_projection_matrix(
     mat4_mul(proj, view)
 }
 
+pub fn camera_axes(forward: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let f = normalize([forward[0] as f64, forward[1] as f64, forward[2] as f64])
+        .unwrap_or([0.0, 0.0, -1.0]);
+    let right = normalize(cross(f, [0.0, 1.0, 0.0])).unwrap_or([1.0, 0.0, 0.0]);
+    let up = cross(right, f);
+    (
+        [right[0] as f32, right[1] as f32, right[2] as f32],
+        [up[0] as f32, up[1] as f32, up[2] as f32],
+    )
+}
+
 pub fn project_ndc(mvp: &[[f32; 4]; 4], point: [f32; 3]) -> Option<[f32; 2]> {
     let x = mvp[0][0] * point[0] + mvp[1][0] * point[1] + mvp[2][0] * point[2] + mvp[3][0];
     let y = mvp[0][1] * point[0] + mvp[1][1] * point[1] + mvp[2][1] * point[2] + mvp[3][1];
@@ -329,5 +340,22 @@ mod tests {
         assert!(dot(basis.right, basis.up).abs() < 1e-9);
         assert!(dot(basis.right, basis.forward).abs() < 1e-9);
         assert!((dot(basis.forward, basis.forward) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sky_axes_match_camera_basis() {
+        let camera = Camera::look_at([10.0, 70.0, 20.0], [15.0, 60.0, 5.0], 60.0);
+        let basis = camera.basis().unwrap();
+        let forward = [
+            basis.forward[0] as f32,
+            basis.forward[1] as f32,
+            basis.forward[2] as f32,
+        ];
+        let (right, up) = super::camera_axes(forward);
+        for axis in 0..3 {
+            assert!((right[axis] as f64 - basis.right[axis]).abs() < 1e-5);
+            assert!((up[axis] as f64 - basis.up[axis]).abs() < 1e-5);
+        }
+        assert!(up[1] > 0.0);
     }
 }

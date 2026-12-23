@@ -345,6 +345,18 @@ pub(super) fn append_element_quads(
         .get("shade")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let shade_override = element
+        .get("shade_direction_override")
+        .and_then(Value::as_str)
+        .and_then(|name| match name {
+            "east" => Some(0),
+            "west" => Some(1),
+            "up" => Some(2),
+            "down" => Some(3),
+            "south" => Some(4),
+            "north" => Some(5),
+            _ => None,
+        });
     let Some(faces) = element.get("faces").and_then(Value::as_object) else {
         return;
     };
@@ -430,11 +442,15 @@ pub(super) fn append_element_quads(
             uv[index] = [u.clamp(0.0, 1.0), v.clamp(0.0, 1.0)];
         }
         let shade = if element_shade {
-            let face_shade = face.get("shade").and_then(Value::as_bool).unwrap_or(true);
-            if face_shade {
-                MODEL_FACE_SHADES[dir_index]
+            if let Some(override_index) = shade_override {
+                MODEL_FACE_SHADES[override_index]
             } else {
-                1.0
+                let face_shade = face.get("shade").and_then(Value::as_bool).unwrap_or(true);
+                if face_shade {
+                    MODEL_FACE_SHADES[dir_index]
+                } else {
+                    1.0
+                }
             }
         } else {
             1.0
@@ -467,14 +483,6 @@ pub(super) fn special_boxes(block_path: &str, tile: u16) -> Option<Vec<SynthBox>
     }
     if block_path.contains("shulker_box") {
         return Some(vec![([1.0, 0.0, 1.0], [15.0, 15.0, 15.0], tile)]);
-    }
-    if block_path.contains("banner") {
-        return Some(vec![
-            ([7.0, 0.0, 7.0], [9.0, 2.0, 9.0], tile),
-            ([7.5, 0.0, 7.5], [8.5, 15.0, 8.5], tile),
-            ([1.0, 14.0, 7.5], [15.0, 15.0, 8.5], tile),
-            ([1.0, 1.0, 7.75], [15.0, 14.0, 8.25], tile),
-        ]);
     }
     if block_path.contains("sign") {
         if block_path.contains("wall_") {
@@ -591,77 +599,6 @@ pub(super) fn push_entity_box(
     }
 }
 
-pub(super) fn push_tile_box(
-    quads: &mut Vec<ModelQuad>,
-    from: [f64; 3],
-    to: [f64; 3],
-    tile: u16,
-    yaw: f64,
-) {
-    for (dir_index, dir) in MODEL_FACE_KEYS.iter().enumerate() {
-        let raw = box_face_corners(from, to, dir);
-        let mut corners = [[0.0f32; 3]; 4];
-        let mut uv = [[0.0f32; 2]; 4];
-        for index in 0..4 {
-            let point = rotate_y_point(raw[index], yaw);
-            corners[index] = [
-                (point[0] / 16.0) as f32,
-                (point[1] / 16.0) as f32,
-                (point[2] / 16.0) as f32,
-            ];
-            let pair = default_uv(dir, raw[index]);
-            uv[index] = [pair[0] as f32, pair[1] as f32];
-        }
-        quads.push(ModelQuad {
-            corners,
-            tile,
-            uv,
-            shade: MODEL_FACE_SHADES[dir_index],
-            anim: 0,
-            tint_index: -1,
-            translucent: false,
-            entity_slot: -1,
-        });
-    }
-}
-
-pub(super) fn push_entity_face(
-    quads: &mut Vec<ModelQuad>,
-    from: [f64; 3],
-    to: [f64; 3],
-    dir: &str,
-    slot: u32,
-    rect: [f32; 4],
-    yaw: f64,
-) {
-    let raw = box_face_corners(from, to, dir);
-    let mut corners = [[0.0f32; 3]; 4];
-    for index in 0..4 {
-        let point = rotate_y_point(raw[index], yaw);
-        corners[index] = [
-            (point[0] / 16.0) as f32,
-            (point[1] / 16.0) as f32,
-            (point[2] / 16.0) as f32,
-        ];
-    }
-    let [u0, v0, u1, v1] = rect;
-    let uv = [[u0, v1], [u1, v1], [u1, v0], [u0, v0]];
-    let dir_index = MODEL_FACE_KEYS
-        .iter()
-        .position(|key| *key == dir)
-        .unwrap_or(0);
-    quads.push(ModelQuad {
-        corners,
-        tile: 0,
-        uv,
-        shade: MODEL_FACE_SHADES[dir_index],
-        anim: 0,
-        tint_index: -1,
-        translucent: false,
-        entity_slot: slot as i16,
-    });
-}
-
 pub(super) fn facing_yaw(props: &HashMap<&str, &str>) -> f64 {
     match props.get("facing").copied().unwrap_or("north") {
         "east" => 90.0,
@@ -674,7 +611,7 @@ pub(super) fn facing_yaw(props: &HashMap<&str, &str>) -> f64 {
 pub(super) fn special_entity_model(
     block_path: &str,
     props: &HashMap<&str, &str>,
-    tile: u16,
+    _tile: u16,
     mask: u128,
 ) -> Option<Arc<BlockModel>> {
     if block_path.contains("chest") {
@@ -739,26 +676,6 @@ pub(super) fn special_entity_model(
                 yaw,
             );
         }
-        return Some(Arc::new(BlockModel { quads }));
-    }
-    if block_path.contains("banner") && mask & (1u128 << 117) != 0 {
-        let yaw = if block_path.contains("wall_banner") {
-            facing_yaw(props)
-        } else {
-            let rotation = props
-                .get("rotation")
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            180.0 - rotation * 22.5
-        };
-        let mut quads = Vec::new();
-        push_tile_box(&mut quads, [7.5, 0.0, 7.5], [8.5, 2.25, 8.5], tile, yaw);
-        push_tile_box(&mut quads, [5.5, 2.15, 7.5], [10.5, 2.25, 8.5], tile, yaw);
-        let rect = [1.0 / 64.0, 1.0 / 64.0, 21.0 / 64.0, 41.0 / 64.0];
-        let from = [5.5, 0.25, 7.75];
-        let to = [10.5, 2.15, 8.25];
-        push_entity_face(&mut quads, from, to, "north", 117, rect, yaw);
-        push_entity_face(&mut quads, from, to, "south", 117, rect, yaw);
         return Some(Arc::new(BlockModel { quads }));
     }
     None
@@ -862,4 +779,58 @@ pub(super) fn resolve_ref(model: &RawModel, texture: &str) -> Option<String> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cross_element_uses_jar_rotation_uv_shade_and_tint() {
+        let mut raw = RawModel::default();
+        raw.textures
+            .insert("cross".to_string(), "block/dead_bush".to_string());
+        assert!(!raw.cross);
+        let mut tiles = HashMap::new();
+        tiles.insert("dead_bush".to_string(), 7u16);
+        let element = serde_json::json!({
+            "from": [0.8, 0, 8],
+            "to": [15.2, 16, 8],
+            "rotation": { "origin": [8, 8, 8], "axis": "y", "angle": 45, "rescale": true },
+            "shade_direction_override": "up",
+            "faces": {
+                "north": { "uv": [0, 0, 16, 16], "texture": "#cross" },
+                "south": { "uv": [0, 0, 16, 16], "texture": "#cross", "tintindex": 0 }
+            }
+        });
+        let mut quads = Vec::new();
+        append_element_quads(&raw, &element, &tiles, 0, 0, false, false, &mut quads);
+        assert_eq!(quads.len(), 2);
+        let expected = [
+            [
+                [0.05, 0.0, 0.05],
+                [0.95, 0.0, 0.95],
+                [0.95, 1.0, 0.95],
+                [0.05, 1.0, 0.05],
+            ],
+            [
+                [0.95, 0.0, 0.95],
+                [0.05, 0.0, 0.05],
+                [0.05, 1.0, 0.05],
+                [0.95, 1.0, 0.95],
+            ],
+        ];
+        for (quad, target) in quads.iter().zip(expected.iter()) {
+            for (corner, target_corner) in quad.corners.iter().zip(target.iter()) {
+                for axis in 0..3 {
+                    assert!((corner[axis] - target_corner[axis]).abs() < 1e-4);
+                }
+            }
+            assert_eq!(quad.tile, 7);
+            assert_eq!(quad.shade, 1.0);
+            assert_eq!(quad.uv, [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]);
+        }
+        assert_eq!(quads[0].tint_index, 0);
+        assert_eq!(quads[1].tint_index, -1);
+    }
 }

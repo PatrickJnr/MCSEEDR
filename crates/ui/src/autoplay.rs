@@ -1207,9 +1207,92 @@ impl McseedrApp {
                     self.orbit_goal_distance = 16.0;
                     self.autoplay_entities = false;
                     self.autoplay_entity_chunk = None;
-                    self.streamer
-                        .set_ray_fixture(build_ray_end_portal_fixture());
+                    self.apply_ray_autoplay_fixture();
                     self.reset_visual_stage();
+                }
+                59 | 60 => {
+                    let (yaw, pitch, distance) = if stage == 59 {
+                        (94.0, 27.0, 22.0)
+                    } else {
+                        (-49.4, 0.0, 9.2)
+                    };
+                    let target = if stage == 59 {
+                        [-1002.0, 70.0, -233.0]
+                    } else {
+                        [-1040.0, 74.0, -225.0]
+                    };
+                    self.view_distance = 8;
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.panel_open = false;
+                }
+                61..=63 => {
+                    let (time, yaw, pitch, distance) = match stage {
+                        61 => (0.25, 35.0, 14.0, 24.0),
+                        62 => (0.62, 35.0, 14.0, 24.0),
+                        _ => (0.25, 20.0, -4.0, 16.0),
+                    };
+                    let target = if stage == 62 {
+                        [16.0, 68.0, 177.0]
+                    } else {
+                        [22.0, 71.0, 183.0]
+                    };
+                    self.view_distance = 8;
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.time_of_day = time;
+                    self.panel_open = false;
+                }
+                72..=75 => {
+                    let (target, yaw, pitch, distance) = match stage {
+                        72 | 73 => ([22.0, 71.0, 183.0], 90.0, 10.0, 16.0),
+                        _ => ([28.0, 68.0, 186.0], 35.0, 18.0, 12.0),
+                    };
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.view_distance = 8;
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.panel_open = false;
+                }
+                76..=83 => {
+                    let (target, yaw, pitch, distance) = match stage {
+                        76 => ([2070.0, 63.7, -2043.5], 35.0, 26.0, 7.5),
+                        77 => ([2070.5, 64.4, -2046.0], 35.0, 20.0, 6.2),
+                        78 => ([2069.2, 62.3, -2035.8], 35.0, 18.0, 6.5),
+                        79 => ([2068.0, 61.2, -2036.2], 55.0, 10.0, 3.8),
+                        81 | 82 => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                        83 => ([2070.5, 64.35, -2046.0], 35.0, 20.0, 4.2),
+                        _ => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                    };
+                    self.view_distance = 8;
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.pending_auto_y = false;
+                    self.apply_round82_fixture();
+                    self.show_panel(PanelKind::Display);
+                }
+                64..=71 => {
+                    let (time, yaw, pitch, distance, target) = match stage {
+                        64 => (0.62, 35.0, 14.0, 24.0, [16.0, 68.0, 177.0]),
+                        65 => (0.25, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                        66 => (0.50, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                        67 => (0.62, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                        68 => (0.74, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                        69 => (0.25, 0.0, 0.0, 4.0, [30.0, 194.0, 194.0]),
+                        70 => (0.25, 20.0, -4.0, 16.0, [22.0, 71.0, 183.0]),
+                        _ => (0.25, 35.0, 14.0, 24.0, [22.0, 71.0, 183.0]),
+                    };
+                    self.view_distance = 8;
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.time_of_day = time;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = stage != 69;
+                    self.pending_auto_y = false;
+                    self.panel_open = false;
                 }
                 _ => {}
             }
@@ -2276,7 +2359,7 @@ impl McseedrApp {
                 autoplay.goto_timer = timer;
             }
         }
-        if (20..=45).contains(&stage) || matches!(stage, 50..=58) {
+        if (20..=45).contains(&stage) || matches!(stage, 50..=83) {
             let name = AUTOPLAY_STAGES[stage].0;
             if stage == 50 {
                 self.view_distance = 8;
@@ -2392,15 +2475,20 @@ impl McseedrApp {
                 self.pending_auto_y = false;
             }
             if stage == 58 {
+                if !self.ray_fixture_applied {
+                    self.apply_ray_autoplay_fixture();
+                }
                 if !matches!(self.streamer.active_seed(), Some((_, Dimension::End))) {
                     self.dimension = Dimension::End;
                     self.apply_world_change(ctx, true);
-                    self.streamer
-                        .set_ray_fixture(build_ray_end_portal_fixture());
+                    self.ray_fixture_applied = false;
+                    self.apply_ray_autoplay_fixture();
                 }
                 let target = [8.0, 64.5, 8.0];
-                let yaw = 180.0;
-                let pitch = 10.0;
+                let lichen =
+                    std::env::var("MCSEEDR_RAY_EMITTER").ok().as_deref() == Some("glow_lichen");
+                let yaw = if lichen { 135.0 } else { 180.0 };
+                let pitch = if lichen { 24.0 } else { 10.0 };
                 let distance = 16.0;
                 self.orbit_target = target;
                 self.orbit_goal_target = target;
@@ -2411,6 +2499,129 @@ impl McseedrApp {
                 self.orbit_distance = distance;
                 self.orbit_goal_distance = distance;
                 self.pending_auto_y = false;
+            }
+            if stage == 59 || stage == 60 {
+                let (yaw, pitch, distance) = if stage == 59 {
+                    (94.0, 27.0, 22.0)
+                } else {
+                    (-49.4, 0.0, 9.2)
+                };
+                let target = if stage == 59 {
+                    [-1002.0, 70.0, -233.0]
+                } else {
+                    [-1040.0, 74.0, -225.0]
+                };
+                self.view_distance = 8;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if (61..=63).contains(&stage) {
+                let (time, yaw, pitch, distance) = match stage {
+                    61 => (0.25, 35.0, 14.0, 24.0),
+                    62 => (0.62, 35.0, 14.0, 24.0),
+                    _ => (0.25, 20.0, -4.0, 16.0),
+                };
+                let target = if stage == 62 {
+                    [16.0, 68.0, 177.0]
+                } else {
+                    [22.0, 71.0, 183.0]
+                };
+                self.view_distance = 8;
+                self.time_of_day = time;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if (72..=75).contains(&stage) {
+                let (target, yaw, pitch, distance) = match stage {
+                    72 | 73 => ([22.0, 71.0, 183.0], 90.0, 10.0, 16.0),
+                    _ => ([28.0, 68.0, 186.0], 35.0, 18.0, 12.0),
+                };
+                self.view_distance = 8;
+                self.time_of_day = 0.25;
+                self.weather = false;
+                self.time_cycle = false;
+                self.animations = true;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if (76..=83).contains(&stage) {
+                let (target, yaw, pitch, distance) = match stage {
+                    76 => ([2070.0, 63.7, -2043.5], 35.0, 26.0, 7.5),
+                    77 => ([2070.5, 64.4, -2046.0], 35.0, 20.0, 6.2),
+                    78 => ([2069.2, 62.3, -2035.8], 35.0, 18.0, 6.5),
+                    79 => ([2068.0, 61.2, -2036.2], 55.0, 10.0, 3.8),
+                    81 | 82 => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                    83 => ([2070.5, 64.35, -2046.0], 35.0, 20.0, 4.2),
+                    _ => ([2070.0, 63.9, -2044.2], 35.0, 26.0, 7.8),
+                };
+                self.view_distance = 8;
+                self.time_of_day = 0.25;
+                self.weather = false;
+                self.time_cycle = false;
+                self.animations = true;
+                self.camera_mode = CameraMode::Orbit;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if (64..=71).contains(&stage) {
+                let (time, yaw, pitch, distance, target) = match stage {
+                    64 => (0.62, 35.0, 14.0, 24.0, [16.0, 68.0, 177.0]),
+                    65 => (0.25, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                    66 => (0.50, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                    67 => (0.62, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                    68 => (0.74, 90.0, 10.0, 16.0, [22.0, 71.0, 183.0]),
+                    69 => (0.25, 0.0, 0.0, 4.0, [30.0, 194.0, 194.0]),
+                    70 => (0.25, 20.0, -4.0, 16.0, [22.0, 71.0, 183.0]),
+                    _ => (0.25, 35.0, 14.0, 24.0, [22.0, 71.0, 183.0]),
+                };
+                self.view_distance = 8;
+                self.time_of_day = time;
+                self.weather = false;
+                self.time_cycle = false;
+                self.animations = stage != 69;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if matches!(stage, 76..=83) && !self.round82_fixture_applied {
+                self.apply_round82_fixture();
+            }
+            if matches!(stage, 76..=83) {
+                self.show_panel(PanelKind::Display);
             }
             let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1);
             let mut step = self
@@ -2445,7 +2656,39 @@ impl McseedrApp {
                             140.0
                         } else if matches!(stage, 37..=45) {
                             18.0
-                        } else if matches!(stage, 27 | 28 | 36 | 52 | 53 | 55 | 56 | 57 | 58) {
+                        } else if matches!(
+                            stage,
+                            72 | 73
+                                | 74
+                                | 75
+                                | 76
+                                | 77
+                                | 78
+                                | 79
+                                | 80
+                                | 27
+                                | 28
+                                | 36
+                                | 52
+                                | 53
+                                | 55
+                                | 56
+                                | 57
+                                | 58
+                                | 59
+                                | 60
+                                | 61
+                                | 62
+                                | 63
+                                | 64
+                                | 65
+                                | 66
+                                | 67
+                                | 68
+                                | 69
+                                | 70
+                                | 71
+                        ) {
                             30.0
                         } else if stage == 25 {
                             10.5
@@ -2521,6 +2764,33 @@ impl McseedrApp {
                     self.screenshot_message
                 );
                 step = 2;
+            }
+            if matches!(stage, 76 | 77 | 81)
+                && step == 2
+                && timer >= 0.55
+                && self.screenshot_rx.is_none()
+                && !self.screenshot_busy
+            {
+                self.request_view_screenshot(ctx);
+                step = 3;
+                timer = 0.0;
+            }
+            if matches!(stage, 76 | 77 | 81)
+                && step == 3
+                && timer >= 0.4
+                && self.screenshot_rx.is_none()
+                && !self.screenshot_busy
+            {
+                let message = self.screenshot_message.clone().unwrap_or_default();
+                let pass = message.starts_with("Screenshot saved:");
+                eprintln!(
+                    "AUTOPLAY VIEW name={} shot=second screenshot={:?} check={}",
+                    name,
+                    message,
+                    if pass { "PASS" } else { "FAIL" }
+                );
+                step = 4;
+                timer = 0.0;
             }
             if step == 2 && matches!(stage, 38..=40 | 42) {
                 let result = self
@@ -3112,9 +3382,12 @@ pub(super) fn compare_gpu_reference(
         near: 0.08,
         time: image.globals.time,
         animate: image.globals.animate,
+        chunk_settle: 1.0,
         cull_back: true,
         sort_translucent: false,
         underwater: false,
+        underwater_fog: [5, 5, 51],
+        ambient_particle: [0.0; 4],
         exposure: 1.0,
         lift: 0.0,
     };
@@ -3331,6 +3604,551 @@ fn ray_fixture_block(color: [u8; 3], opaque: bool, full_cube: bool, layer: u8) -
         layer,
         tint_kind: 0,
     }
+}
+
+impl McseedrApp {
+    pub(super) fn apply_round82_fixture(&mut self) -> bool {
+        if self.round82_fixture_applied {
+            return true;
+        }
+        let Some(textures) = self.textures.clone() else {
+            return false;
+        };
+        let mut blocks = Vec::new();
+        let mut push = |x: i32,
+                        y: i32,
+                        z: i32,
+                        path: &str,
+                        props: &[(&str, &str)],
+                        fluid: FluidKind,
+                        waterlogged: bool,
+                        emission: u8,
+                        color: [u8; 3]| {
+            let (entry, model) =
+                round82_entry(&textures, path, props, fluid, waterlogged, emission, color);
+            blocks.push(crate::stream::RenderFixtureBlock {
+                x,
+                y,
+                z,
+                entry,
+                model,
+            });
+        };
+        let fence = [
+            ("north", "false"),
+            ("east", "false"),
+            ("south", "false"),
+            ("west", "false"),
+            ("waterlogged", "true"),
+        ];
+        let stairs = [
+            ("facing", "east"),
+            ("half", "bottom"),
+            ("shape", "straight"),
+            ("waterlogged", "true"),
+        ];
+        let slab = [("type", "bottom"), ("waterlogged", "true")];
+        push(
+            2068,
+            62,
+            -2035,
+            "oak_fence",
+            &fence,
+            FluidKind::None,
+            true,
+            0,
+            [162, 131, 78],
+        );
+        push(
+            2069,
+            62,
+            -2035,
+            "oak_stairs",
+            &stairs,
+            FluidKind::None,
+            true,
+            0,
+            [162, 131, 78],
+        );
+        push(
+            2070,
+            62,
+            -2035,
+            "oak_slab",
+            &slab,
+            FluidKind::None,
+            true,
+            0,
+            [162, 131, 78],
+        );
+        push(
+            2068,
+            61,
+            -2035,
+            "seagrass",
+            &[],
+            FluidKind::Water,
+            false,
+            0,
+            [64, 140, 64],
+        );
+        push(
+            2067,
+            61,
+            -2036,
+            "seagrass",
+            &[],
+            FluidKind::Water,
+            false,
+            0,
+            [64, 140, 64],
+        );
+        push(
+            2070,
+            61,
+            -2035,
+            "kelp",
+            &[],
+            FluidKind::Water,
+            false,
+            0,
+            [64, 128, 62],
+        );
+        push(
+            2071,
+            61,
+            -2034,
+            "kelp",
+            &[],
+            FluidKind::Water,
+            false,
+            0,
+            [64, 128, 62],
+        );
+        for x in [2069, 2070, 2071] {
+            for z in [-2044, -2043] {
+                push(
+                    x,
+                    63,
+                    z,
+                    "lava",
+                    &[],
+                    FluidKind::Lava,
+                    false,
+                    15,
+                    [235, 110, 25],
+                );
+            }
+        }
+        push(
+            2070,
+            63,
+            -2046,
+            "stone",
+            &[],
+            FluidKind::None,
+            false,
+            0,
+            [125, 125, 125],
+        );
+        push(
+            2071,
+            63,
+            -2046,
+            "stone",
+            &[],
+            FluidKind::None,
+            false,
+            0,
+            [125, 125, 125],
+        );
+        let fire_props = [
+            ("age", "0"),
+            ("east", "false"),
+            ("north", "false"),
+            ("south", "false"),
+            ("up", "false"),
+            ("west", "false"),
+        ];
+        push(
+            2070,
+            64,
+            -2046,
+            "fire",
+            &fire_props,
+            FluidKind::None,
+            false,
+            15,
+            [255, 150, 40],
+        );
+        push(
+            2071,
+            64,
+            -2046,
+            "fire",
+            &fire_props,
+            FluidKind::None,
+            false,
+            15,
+            [255, 150, 40],
+        );
+        self.streamer.set_render_fixture(blocks);
+        self.round82_fixture_applied = true;
+        true
+    }
+
+    pub(super) fn apply_ray_autoplay_fixture(&mut self) {
+        let emitter = std::env::var("MCSEEDR_RAY_EMITTER")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
+        if let Some(name) = emitter {
+            let Some(textures) = self.textures.clone() else {
+                return;
+            };
+            let blocks = build_ray_emitter_fixture(&name, &textures);
+            self.streamer.set_ray_fixture_boxes(blocks);
+        } else {
+            self.streamer
+                .set_ray_fixture(build_ray_end_portal_fixture());
+        }
+        self.ray_fixture_applied = true;
+    }
+}
+
+fn round82_entry(
+    textures: &BlockTextures,
+    path: &str,
+    props: &[(&str, &str)],
+    fluid: FluidKind,
+    waterlogged: bool,
+    emission: u8,
+    color: [u8; 3],
+) -> (
+    mcseedr_java::BlockEntry,
+    Option<Arc<mcseedr_core::BlockModel>>,
+) {
+    let appearance = textures.appearance_state(path, props);
+    let plant = appearance.plant_tile != 0;
+    let full_cube =
+        fluid == FluidKind::None && !plant && appearance.cube && appearance.model.is_none();
+    let fluid_tile = match fluid {
+        FluidKind::Water => textures.tile("water_still").unwrap_or(0),
+        FluidKind::Lava => textures.tile("lava_still").unwrap_or(0),
+        FluidKind::None => 0,
+    };
+    let entry = mcseedr_java::BlockEntry {
+        state: 0,
+        name: format!("minecraft:{path}"),
+        color,
+        air: false,
+        opaque: full_cube,
+        full_cube,
+        fluid,
+        face_tiles: if plant { [0; 6] } else { appearance.face_tiles },
+        plant_tile: if plant { appearance.plant_tile } else { 0 },
+        cactus: false,
+        model_id: 0,
+        waterlogged,
+        emission,
+        fluid_tile,
+        layer: 0,
+        tint_kind: if fluid == FluidKind::Water { 6 } else { 0 },
+        fixed_tint: [255, 255, 255],
+    };
+    (entry, appearance.model.clone())
+}
+
+fn build_ray_emitter_fixture(name: &str, textures: &BlockTextures) -> Vec<RayFixtureEntry> {
+    let mut blocks = Vec::new();
+    let floor = ray_fixture_block([15, 13, 24], true, true, 0);
+    for x in 5..=11 {
+        for z in 5..=11 {
+            blocks.push((x, 63, z, floor, Vec::new(), [0, 0], Vec::new()));
+        }
+    }
+    let mut push_emitter = |path: &str,
+                            props: &[(&str, &str)],
+                            emission: u8,
+                            color: [u8; 3],
+                            layer: u8,
+                            cube: bool,
+                            fallback_tile: &str| {
+        let appearance = textures.appearance_state(path, props);
+        let fallback = textures.tile(fallback_tile).unwrap_or(0);
+        let mut face_tiles = appearance.face_tiles;
+        for tile in &mut face_tiles {
+            if *tile == 0 {
+                *tile = fallback;
+            }
+        }
+        let (boxes, uvs, quads) = if cube {
+            (Vec::new(), [0, 0], Vec::new())
+        } else if let Some(quads) = emitter_quads(path, appearance.model.as_deref()) {
+            (Vec::new(), [0, 0], quads)
+        } else {
+            (
+                emitter_boxes(path, appearance.model.as_deref()),
+                emitter_uvs(appearance.model.as_deref()),
+                Vec::new(),
+            )
+        };
+        eprintln!(
+            "AUTOPLAY EMITTER name={path} boxes={} quads={} model={} tiles={:?} fallback_tile={fallback}",
+            boxes.len(),
+            quads.len(),
+            appearance.model.is_some(),
+            face_tiles
+        );
+        let block = VoxelBlock {
+            color,
+            air: false,
+            opaque: cube,
+            full_cube: cube,
+            fluid: VoxelFluid::None,
+            face_tiles,
+            plant_tile: 0,
+            tint: [255, 255, 255],
+            top_tint: [255, 255, 255],
+            cactus: false,
+            model_id: 0,
+            waterlogged: false,
+            emission,
+            fluid_tile: 0,
+            layer,
+            tint_kind: 0,
+        };
+        blocks.push((8, 64, 8, block, boxes, uvs, quads));
+    };
+    match name {
+        "lava" => {
+            let block = VoxelBlock {
+                color: [255, 120, 30],
+                air: false,
+                opaque: false,
+                full_cube: false,
+                fluid: VoxelFluid::Lava,
+                face_tiles: [0; 6],
+                plant_tile: 0,
+                tint: [255, 255, 255],
+                top_tint: [255, 255, 255],
+                cactus: false,
+                model_id: 0,
+                waterlogged: false,
+                emission: 15,
+                fluid_tile: textures.tile("lava_still").unwrap_or(0),
+                layer: 0,
+                tint_kind: 0,
+            };
+            eprintln!("AUTOPLAY EMITTER name=lava fluid_tile={}", block.fluid_tile);
+            blocks.push((8, 64, 8, block, Vec::new(), [0, 0], Vec::new()));
+        }
+        "glowstone" => push_emitter("glowstone", &[], 15, [255, 220, 140], 0, true, "glowstone"),
+        "magma_block" => push_emitter("magma_block", &[], 3, [180, 80, 20], 0, true, "magma"),
+        "sea_lantern" => push_emitter(
+            "sea_lantern",
+            &[],
+            15,
+            [190, 240, 230],
+            0,
+            true,
+            "sea_lantern",
+        ),
+        "shroomlight" => push_emitter(
+            "shroomlight",
+            &[],
+            15,
+            [255, 190, 80],
+            0,
+            true,
+            "shroomlight",
+        ),
+        "jack_o_lantern" => push_emitter(
+            "jack_o_lantern",
+            &[("facing", "south")],
+            15,
+            [220, 140, 50],
+            0,
+            true,
+            "jack_o_lantern",
+        ),
+        "fire" => push_emitter(
+            "fire",
+            &[
+                ("age", "0"),
+                ("east", "false"),
+                ("north", "false"),
+                ("south", "false"),
+                ("up", "false"),
+                ("west", "false"),
+            ],
+            15,
+            [255, 150, 40],
+            0,
+            false,
+            "fire_0",
+        ),
+        "fire_up" => push_emitter(
+            "fire",
+            &[
+                ("age", "0"),
+                ("east", "false"),
+                ("north", "false"),
+                ("south", "false"),
+                ("up", "true"),
+                ("west", "false"),
+            ],
+            15,
+            [255, 150, 40],
+            0,
+            false,
+            "fire_0",
+        ),
+        "soul_fire" => push_emitter(
+            "soul_fire",
+            &[
+                ("age", "0"),
+                ("east", "false"),
+                ("north", "false"),
+                ("south", "false"),
+                ("up", "false"),
+                ("west", "false"),
+            ],
+            10,
+            [80, 190, 255],
+            0,
+            false,
+            "soul_fire_0",
+        ),
+        "campfire" => push_emitter(
+            "campfire",
+            &[
+                ("facing", "south"),
+                ("lit", "true"),
+                ("signal_fire", "false"),
+                ("waterlogged", "false"),
+            ],
+            15,
+            [255, 140, 40],
+            5,
+            false,
+            "campfire_log_lit",
+        ),
+        "soul_campfire" => push_emitter(
+            "soul_campfire",
+            &[
+                ("facing", "south"),
+                ("lit", "true"),
+                ("signal_fire", "false"),
+                ("waterlogged", "false"),
+            ],
+            10,
+            [90, 200, 255],
+            5,
+            false,
+            "soul_campfire_log_lit",
+        ),
+        "torch" => push_emitter("torch", &[], 14, [255, 200, 90], 0, false, "torch"),
+        "soul_torch" => push_emitter(
+            "soul_torch",
+            &[],
+            10,
+            [120, 210, 255],
+            0,
+            false,
+            "soul_torch",
+        ),
+        "wall_torch" => push_emitter(
+            "wall_torch",
+            &[("facing", "south")],
+            14,
+            [255, 200, 90],
+            0,
+            false,
+            "torch",
+        ),
+        "soul_wall_torch" => push_emitter(
+            "soul_wall_torch",
+            &[("facing", "south")],
+            10,
+            [120, 210, 255],
+            0,
+            false,
+            "soul_torch",
+        ),
+        "lantern" => push_emitter(
+            "lantern",
+            &[("hanging", "false"), ("waterlogged", "false")],
+            15,
+            [255, 190, 90],
+            0,
+            false,
+            "lantern",
+        ),
+        "soul_lantern" => push_emitter(
+            "soul_lantern",
+            &[("hanging", "false"), ("waterlogged", "false")],
+            10,
+            [140, 210, 255],
+            0,
+            false,
+            "soul_lantern",
+        ),
+        "candle" => push_emitter(
+            "candle",
+            &[("candles", "1"), ("lit", "true"), ("waterlogged", "false")],
+            3,
+            [255, 210, 130],
+            0,
+            false,
+            "candle_lit",
+        ),
+        "end_rod" => push_emitter(
+            "end_rod",
+            &[("facing", "up")],
+            14,
+            [240, 230, 220],
+            0,
+            false,
+            "end_rod",
+        ),
+        "redstone_torch" => push_emitter(
+            "redstone_torch",
+            &[("lit", "true")],
+            7,
+            [255, 50, 30],
+            0,
+            false,
+            "redstone_torch",
+        ),
+        "redstone_wall_torch" => push_emitter(
+            "redstone_wall_torch",
+            &[("facing", "south"), ("lit", "true")],
+            7,
+            [255, 50, 30],
+            0,
+            false,
+            "redstone_torch",
+        ),
+        "glow_lichen" => push_emitter(
+            "glow_lichen",
+            &[
+                ("down", "true"),
+                ("east", "true"),
+                ("north", "true"),
+                ("south", "true"),
+                ("up", "true"),
+                ("west", "true"),
+            ],
+            7,
+            [130, 190, 170],
+            0,
+            false,
+            "glow_lichen",
+        ),
+        other => eprintln!("AUTOPLAY EMITTER unknown name={other}"),
+    }
+    blocks
 }
 
 fn build_ray_end_portal_fixture() -> Vec<(i32, i32, i32, VoxelBlock)> {

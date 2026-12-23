@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/icon/mcseedr.ico");
+    println!("cargo:rerun-if-changed=../../native/dxc/x64/dxcompiler.dll");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winresource::WindowsResource::new();
         resource.set_icon("../../assets/icon/mcseedr.ico");
@@ -7,6 +8,20 @@ fn main() {
         resource.set("ProductName", "MCSEEDR");
         if let Err(error) = resource.compile() {
             println!("cargo:warning=icon resource was not embedded: {error}");
+        }
+        let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+        let source = manifest.join("../../native/dxc/x64/dxcompiler.dll");
+        if let Ok(out_dir) = std::env::var("OUT_DIR") {
+            let out = std::path::PathBuf::from(out_dir);
+            let build_dir = out
+                .ancestors()
+                .find(|path| path.file_name().is_some_and(|name| name == "build"));
+            if let Some(profile_dir) = build_dir.and_then(|path| path.parent()) {
+                let target = profile_dir.join("dxcompiler.dll");
+                if let Err(error) = std::fs::copy(&source, &target) {
+                    println!("cargo:warning=dxcompiler.dll was not copied: {error}");
+                }
+            }
         }
     }
 }

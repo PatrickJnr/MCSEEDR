@@ -1,4 +1,5 @@
 use mcseedr_core::AtlasMapping;
+pub(crate) use mcseedr_core::{AnimationClass, animation_class};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TexturedPart {
@@ -1675,6 +1676,7 @@ pub(crate) fn face_uvs(
     rect: [f32; 4],
     face_index: usize,
     mirror: bool,
+    equipment: bool,
 ) -> [[f32; 2]; 4] {
     let [u0, v0, u1, v1] = rect;
     let sheet = match face_index {
@@ -1684,7 +1686,11 @@ pub(crate) fn face_uvs(
     };
     sheet.map(|[u, v]| {
         let u = if mirror { u0 + u1 - u } else { u };
-        mapping.entity_uv(slot, u, v)
+        if equipment {
+            mapping.equipment_uv(slot, u, v)
+        } else {
+            mapping.entity_uv(slot, u, v)
+        }
     })
 }
 
@@ -1705,6 +1711,24 @@ mod tests {
             .fold(0.0_f32, f32::max);
         assert!(max_y <= 1.0);
         assert!(old.iter().all(|part| part.min[1] < part.max[1]));
+    }
+
+    #[test]
+    fn animation_classes_follow_jar_assignments() {
+        for kind in mcseedr_core::ENTITY_KINDS {
+            let class = animation_class(kind);
+            assert!(!class.name().is_empty());
+            assert!(!class.jar_source().is_empty());
+        }
+        assert_eq!(animation_class("cow"), AnimationClass::Walk);
+        assert_eq!(animation_class("zombie"), AnimationClass::Humanoid);
+        assert_eq!(animation_class("frog"), AnimationClass::Swim);
+        assert_eq!(animation_class("bat"), AnimationClass::Fly);
+        assert_eq!(animation_class("wolf"), AnimationClass::Sit);
+        assert_eq!(animation_class("rabbit"), AnimationClass::Hop);
+        assert_eq!(animation_class("spider"), AnimationClass::Crawl);
+        assert_eq!(animation_class("elder_guardian"), AnimationClass::Float);
+        assert_eq!(animation_class("armor_stand"), AnimationClass::Idle);
     }
 
     #[test]

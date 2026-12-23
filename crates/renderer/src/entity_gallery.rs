@@ -47,6 +47,8 @@ pub struct EntityGalleryEntry {
     pub blend_inconsistent_pixels: usize,
     pub cutout_background_pixels: usize,
     pub pose_frames: usize,
+    pub animation_class: &'static str,
+    pub animation_source: &'static str,
     pub flags: Vec<&'static str>,
 }
 
@@ -258,9 +260,12 @@ fn render_cell(
         near: 0.05,
         time,
         animate,
+        chunk_settle: 1.0,
         cull_back: false,
         sort_translucent: true,
         underwater: false,
+        underwater_fog: [5, 5, 51],
+        ambient_particle: [0.0; 4],
         exposure: 1.18,
         lift: 0.06,
     };
@@ -726,6 +731,8 @@ pub fn render_entity_gallery(
             blend_inconsistent_pixels,
             cutout_background_pixels,
             pose_frames,
+            animation_class: entity_model::animation_class(kind).name(),
+            animation_source: entity_model::animation_class(kind).jar_source(),
             flags,
         });
     }
@@ -962,6 +969,7 @@ mod tests {
             animations: Vec::new(),
             layer_tiles: [0; 4],
             entity_tall_mask: (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
+            equipment_mask: 0,
             end_sky: None,
             fx: None,
             clouds: None,

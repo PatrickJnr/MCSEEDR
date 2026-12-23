@@ -15,9 +15,12 @@ pub struct RenderOptions {
     pub near: f64,
     pub time: f32,
     pub animate: bool,
+    pub chunk_settle: f32,
     pub cull_back: bool,
     pub sort_translucent: bool,
     pub underwater: bool,
+    pub underwater_fog: [u8; 3],
+    pub ambient_particle: [f32; 4],
     pub exposure: f32,
     pub lift: f32,
 }
@@ -31,9 +34,12 @@ impl Default for RenderOptions {
             near: 0.05,
             time: 0.0,
             animate: false,
+            chunk_settle: 1.0,
             cull_back: false,
             sort_translucent: true,
             underwater: false,
+            underwater_fog: [5, 5, 51],
+            ambient_particle: [0.0; 4],
             exposure: 1.0,
             lift: 0.0,
         }
@@ -232,63 +238,17 @@ fn layer_color(
     ]
 }
 
+pub fn animated_atlas_pixels_at(
+    image: &AtlasImage,
+    base: &[u8],
+    time: f32,
+    animate: bool,
+) -> Vec<u8> {
+    image.animated_pixels(base, time, animate)
+}
+
 fn animated_atlas_pixels(image: &AtlasImage, base: &[u8], options: &RenderOptions) -> Vec<u8> {
-    let mut pixels = base.to_vec();
-    if !options.animate || image.animations.is_empty() {
-        return pixels;
-    }
-    let time_ms = (options.time.max(0.0) as f64 * 1000.0) as u64;
-    let cell = image.cell_size.max(1);
-    let cols = (image.width / cell).max(1);
-    for animation in &image.animations {
-        if animation.frames.is_empty()
-            || animation.frame_ms.len() != animation.frames.len()
-            || animation.total_ms == 0
-        {
-            continue;
-        }
-        let mut frame_index = 0usize;
-        let mut blend = 0u32;
-        let mut time = (time_ms % animation.total_ms as u64) as u32;
-        for (frame, duration) in animation.frame_ms.iter().enumerate() {
-            if time < *duration {
-                frame_index = frame;
-                if animation.interpolate {
-                    blend = ((time as u64 * 16) / (*duration).max(1) as u64) as u32;
-                }
-                break;
-            }
-            time -= *duration;
-        }
-        let frame = &animation.frames[frame_index];
-        let blended;
-        let data = if blend == 0 {
-            frame.as_slice()
-        } else {
-            let next = &animation.frames[(frame_index + 1) % animation.frames.len()];
-            let len = frame.len().min(next.len());
-            blended = (0..len)
-                .map(|i| ((frame[i] as u32 * (16 - blend) + next[i] as u32 * blend + 8) / 16) as u8)
-                .collect::<Vec<u8>>();
-            blended.as_slice()
-        };
-        if data.len() < 16 * 16 * 4 {
-            continue;
-        }
-        let x = ((animation.tile as u32 % cols) * cell + image.pad) as usize;
-        let y = ((animation.tile as u32 / cols) * cell + image.pad) as usize;
-        if x + 16 > image.width as usize || y + 16 > image.height as usize {
-            continue;
-        }
-        for row in 0..16 {
-            let src = row * 16 * 4;
-            let dst = ((y + row) * image.width as usize + x) * 4;
-            if dst + 16 * 4 <= pixels.len() {
-                pixels[dst..dst + 16 * 4].copy_from_slice(&data[src..src + 16 * 4]);
-            }
-        }
-    }
-    pixels
+    animated_atlas_pixels_at(image, base, options.time, options.animate)
 }
 
 #[derive(Clone, Copy)]
@@ -399,6 +359,104 @@ fn edge(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 }
 
+fn ambient_particle_hash(value: f32) -> f32 {
+    ((value * 12.9898 + 4.1414).sin() * 43_758.547).rem_euclid(1.0)
+}
+
+fn ambient_smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
+    let t = ((value - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_ambient_particles(
+    rgb: &mut [u8],
+    depth: &[f32],
+    width: usize,
+    height: usize,
+    camera: &Camera,
+    options: &RenderOptions,
+    focal: f64,
+    aspect: f64,
+) {
+    let Some(basis) = camera.basis() else {
+        return;
+    };
+    let particle = options.ambient_particle;
+    if particle[0] < 0.5 || width == 0 || height == 0 {
+        return;
+    }
+    let kind = particle[2];
+    let colour = if kind < 0.5 {
+        [209.0f32, 204.0, 194.0]
+    } else if kind < 1.5 {
+        [230.0, 82.0, 102.0]
+    } else if kind < 2.5 {
+        [56.0, 173.0, 148.0]
+    } else {
+        [107.0, 107.0, 107.0]
+    };
+    let span = 12.0f32;
+    let time = if options.animate { options.time } else { 0.0 };
+    let fall = if kind > 0.5 { time * 0.35 } else { time * 0.05 };
+    let opacity = (particle[1] * 20.0).clamp(0.3, 0.9);
+    for index in 0..160 {
+        let fi = index as f32;
+        let r1 = ambient_particle_hash(fi + 1.3);
+        let r2 = ambient_particle_hash(fi * 1.7 + 2.1);
+        let r3 = ambient_particle_hash(fi * 2.3 + 3.7);
+        let mut rel = [(r1 - 0.5) * span, (r2 - 0.5) * span, (r3 - 0.5) * span];
+        rel[1] = ((rel[1] - fall * 0.08 + 0.5).rem_euclid(1.0) * span) - span * 0.5;
+        rel[0] = ((rel[0] + time * 0.12 + 0.5).rem_euclid(1.0) * span) - span * 0.5;
+        let rel = [rel[0] as f64, rel[1] as f64, rel[2] as f64];
+        let cx = rel[0] * basis.right[0] + rel[1] * basis.right[1] + rel[2] * basis.right[2];
+        let cy = rel[0] * basis.up[0] + rel[1] * basis.up[1] + rel[2] * basis.up[2];
+        let cz = rel[0] * basis.forward[0] + rel[1] * basis.forward[1] + rel[2] * basis.forward[2];
+        if cz <= 0.05 {
+            continue;
+        }
+        let ndc_x = cx * focal / (aspect * cz);
+        let ndc_y = cy * focal / cz;
+        if ndc_x.abs() >= 1.0 || ndc_y.abs() >= 1.0 {
+            continue;
+        }
+        let dist = (rel[0] * rel[0] + rel[1] * rel[1] + rel[2] * rel[2]).sqrt() as f32;
+        let radius = (0.028 / dist.max(1.0)).clamp(0.002, 0.036) * 2.0;
+        let px = ((ndc_x * 0.5 + 0.5) * width as f64) as f32;
+        let py = ((0.5 - ndc_y * 0.5) * height as f64) as f32;
+        let radius_px = radius * height as f32 * 0.5;
+        let x0 = ((px - radius_px).floor() as i32).max(0);
+        let x1 = ((px + radius_px).ceil() as i32).min(width as i32 - 1);
+        let y0 = ((py - radius_px).floor() as i32).max(0);
+        let y1 = ((py + radius_px).ceil() as i32).min(height as i32 - 1);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let pixel = y as usize * width + x as usize;
+                if cz as f32 >= depth[pixel] {
+                    continue;
+                }
+                let sample_x = (x as f32 + 0.5) / width as f32 * 2.0 - 1.0;
+                let sample_y = 1.0 - (y as f32 + 0.5) / height as f32 * 2.0;
+                let dvx = (sample_x as f64 - ndc_x) * aspect;
+                let dvy = sample_y as f64 - ndc_y;
+                let t = ((dvx * dvx + dvy * dvy).sqrt() as f32) / radius;
+                let sprite = 1.0 - ambient_smoothstep(0.25, 1.0, t);
+                if sprite <= 0.001 {
+                    continue;
+                }
+                let alpha = sprite * opacity;
+                let offset = pixel * 3;
+                for channel in 0..3 {
+                    let added = colour[channel] * alpha;
+                    rgb[offset + channel] = (rgb[offset + channel] as f32 + added)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
 fn mix(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t)
         .round()
@@ -413,7 +471,7 @@ fn fog_color(color: [u8; 3], depth: f32, options: &RenderOptions, background: [u
         .clamp(0.0, 1.0) as f32;
     let target = if options.underwater {
         t = (t * 1.8).clamp(0.0, 1.0);
-        [20, 56, 107]
+        options.underwater_fog
     } else {
         background
     };
@@ -422,6 +480,13 @@ fn fog_color(color: [u8; 3], depth: f32, options: &RenderOptions, background: [u
         mix(color[1], target[1], t),
         mix(color[2], target[2], t),
     ]
+}
+
+fn bayer4(x: usize, y: usize) -> f32 {
+    const THRESHOLDS: [f32; 16] = [
+        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+    ];
+    (THRESHOLDS[(y & 3) * 4 + (x & 3)] + 0.5) / 16.0
 }
 
 struct Target<'a> {
@@ -458,6 +523,12 @@ impl Target<'_> {
         let u = a.uv[0] * pa + b.uv[0] * pb + c.uv[0] * pc;
         let v = a.uv[1] * pa + b.uv[1] * pb + c.uv[1] * pc;
         let anim = a.anim * pa + b.anim * pb + c.anim * pc;
+        if self.options.chunk_settle < 1.0 {
+            let fade = (self.options.chunk_settle / 0.7).clamp(0.0, 1.0);
+            if bayer4(px as usize, py as usize) > fade {
+                return None;
+            }
+        }
         if anim > 39.5 {
             let atlas = self.atlas.as_ref()?;
             let color = layer_color(
@@ -749,6 +820,16 @@ pub fn render_meshes(
             result.translucent_triangles += 1;
         }
     }
+    draw_ambient_particles(
+        &mut result.rgb,
+        &depth,
+        width,
+        height,
+        camera,
+        options,
+        focal,
+        aspect,
+    );
     result
 }
 
@@ -781,8 +862,22 @@ pub fn render_gpu_meshes(
     let focal = 1.0 / (fov * 0.5).tan();
     let aspect = width as f64 / height as f64;
     let near = options.near.max(1e-4);
-    let to_camera = |world: [f64; 3], local_y: f32, vertex: &crate::mesh::Vertex| -> CameraVertex {
+    let to_camera = |world: [f64; 3],
+                     local_y: f32,
+                     vertex: &crate::mesh::Vertex,
+                     origin: [f64; 3]|
+     -> CameraVertex {
         let mut world = world;
+        if options.chunk_settle < 1.0 {
+            let settle = options.chunk_settle.clamp(0.0, 1.0) as f64;
+            let ease = settle * settle * settle * (settle * (settle * 6.0 - 15.0) + 10.0);
+            let dx = origin[0] + 8.0 - camera.eye[0];
+            let dz = origin[2] + 8.0 - camera.eye[2];
+            let dist = (dx * dx + dz * dz).sqrt();
+            let near = 1.0 - smoothstep(20.0, 120.0, dist);
+            let rise = 0.5 + (3.6 - 0.5) * near;
+            world[1] -= (1.0 - ease) * rise;
+        }
         if options.animate {
             let top = (local_y as f64).fract();
             let anim = vertex.anim;
@@ -866,6 +961,9 @@ pub fn render_gpu_meshes(
                 let swing = (t * 4.8 + phase).sin();
                 world[2] += swing * 0.10 * top;
                 world[1] += swing.max(0.0) * 0.04 * top;
+            } else if anim > 23.5 && anim < 24.5 {
+                world[1] -= 0.06;
+                world[2] += (t * 1.5 + world[0] * 0.8).sin() * 0.015;
             }
         }
         let d = [
@@ -908,6 +1006,7 @@ pub fn render_gpu_meshes(
                         ],
                         vertex.position[1],
                         vertex,
+                        chunk.origin,
                     );
                 }
                 if !ok {
@@ -984,6 +1083,16 @@ pub fn render_gpu_meshes(
             result.translucent_triangles += 1;
         }
     }
+    draw_ambient_particles(
+        &mut result.rgb,
+        &depth,
+        width,
+        height,
+        camera,
+        options,
+        focal,
+        aspect,
+    );
     result
 }
 
@@ -1529,6 +1638,7 @@ mod tests {
             animations: Vec::new(),
             layer_tiles: [0; 4],
             entity_tall_mask: 0,
+            equipment_mask: 0,
             end_sky: None,
             fx: None,
             clouds: None,
@@ -1612,6 +1722,7 @@ mod tests {
             }],
             layer_tiles: [2, 2, 2, 2],
             entity_tall_mask: 0,
+            equipment_mask: 0,
             end_sky: Some(detail.clone()),
             fx: Some(detail),
             clouds: None,
@@ -1776,6 +1887,7 @@ mod tests {
             animations: Vec::new(),
             layer_tiles: [0; 4],
             entity_tall_mask: 0,
+            equipment_mask: 0,
             end_sky: None,
             fx: None,
             clouds: None,
@@ -1858,6 +1970,7 @@ mod tests {
             animations: Vec::new(),
             layer_tiles: [0; 4],
             entity_tall_mask: 0,
+            equipment_mask: 0,
             end_sky: None,
             fx: None,
             clouds: None,
@@ -1880,8 +1993,121 @@ mod tests {
     }
 
     #[test]
+    fn ambient_particles_draw_in_software_raster() {
+        let camera = Camera::look_at([8.0, 8.0, 8.0], [8.0, 8.0, 9.0], 60.0);
+        let base = RenderOptions {
+            background: [0, 0, 0],
+            animate: true,
+            chunk_settle: 1.0,
+            time: 2.5,
+            ..RenderOptions::default()
+        };
+        let without = render_gpu_meshes(&[], &camera, 128, 128, &base, None);
+        let with = render_gpu_meshes(
+            &[],
+            &camera,
+            128,
+            128,
+            &RenderOptions {
+                ambient_particle: [1.0, 0.025, 1.0, 0.0],
+                ..base.clone()
+            },
+            None,
+        );
+        let lit = with
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| pixel[0] > 0)
+            .count();
+        let dark = without.rgb.iter().filter(|&&value| value > 0).count();
+        assert_eq!(dark, 0);
+        assert!(lit > 4, "expected ambient particles, got {lit} pixels");
+    }
+
+    #[test]
+    fn underwater_fog_uses_configured_colour() {
+        let options = RenderOptions {
+            underwater: true,
+            underwater_fog: [4, 31, 51],
+            fog_start: 0.0,
+            fog_end: 100.0,
+            ..RenderOptions::default()
+        };
+        assert_eq!(RenderOptions::default().underwater_fog, [5, 5, 51]);
+        assert_eq!(
+            fog_color([200, 100, 50], 96.0, &options, [0, 0, 0]),
+            [4, 31, 51]
+        );
+    }
+
+    #[test]
     fn rejects_a_wrong_pixel_buffer() {
         let path = std::env::temp_dir().join("mcseedr-wrong-buffer.png");
         assert!(write_png(&path, 4, 4, &[0u8; 10]).is_err());
+    }
+    #[test]
+    fn chunk_settle_rise_and_dither_fade_are_optional() {
+        let source = Cube::new(8, 4, 8);
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&source),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = crate::voxel::mesh_gpu_chunk(
+            &sources,
+            &crate::voxel::GpuMeshOptions {
+                max_y: None,
+                lod_step: 1,
+                mapping: None,
+                lighting: crate::voxel::LightingMode::Simple,
+                entity_variant: 0,
+                model_version: None,
+            },
+        );
+        let camera = Camera::look_at([13.0, 8.0, 13.0], [8.5, 4.5, 8.5], 55.0);
+        let base = RenderOptions {
+            fog_start: 1_000.0,
+            fog_end: 2_000.0,
+            ..RenderOptions::default()
+        };
+        let settled = render_gpu_meshes(std::slice::from_ref(&mesh), &camera, 128, 96, &base, None);
+        let settling = RenderOptions {
+            chunk_settle: 0.4,
+            ..base
+        };
+        let partial = render_gpu_meshes(
+            std::slice::from_ref(&mesh),
+            &camera,
+            128,
+            96,
+            &settling,
+            None,
+        );
+        let changed = settled
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(partial.rgb.as_chunks::<3>().0.iter())
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(changed > 100, "only {changed} changed pixels");
+        let background = base.background;
+        let filled = settled
+            .rgb
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|pixel| **pixel != background)
+            .count();
+        assert!(filled > 100);
     }
 }

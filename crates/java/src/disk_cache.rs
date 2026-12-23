@@ -1,13 +1,16 @@
 use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, StructureLocation};
-use mcseedr_core::{BlockModel, ChunkPos, Dimension, ModelQuad, Seed, SimpleEntity, StructureKind};
+use mcseedr_core::{
+    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, ModelQuad, Seed, SimpleEntity,
+    StructureKind,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 10;
-pub const MESH_CACHE_REVISION: u32 = 2;
+pub const CHUNK_CACHE_REVISION: u32 = 11;
+pub const MESH_CACHE_REVISION: u32 = 3;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
 const MESH_MAGIC: &[u8; 4] = b"MCM1";
@@ -743,6 +746,18 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.i32(entity.y);
         writer.i32(entity.z);
         writer.string(&entity.kind);
+        writer.bool(entity.banner.is_some());
+        if let Some(banner) = &entity.banner {
+            writer.u8(banner.base);
+            writer.bool(banner.wall);
+            writer.u8(banner.facing);
+            writer.u8(banner.rotation);
+            writer.u32(banner.patterns.len() as u32);
+            for pattern in &banner.patterns {
+                writer.u8(pattern.pattern);
+                writer.u8(pattern.color);
+            }
+        }
     }
     writer.u32(chunk.entities.len() as u32);
     for entity in &chunk.entities {
@@ -920,11 +935,34 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let by = reader.i32()?;
         let bz = reader.i32()?;
         let kind = reader.string()?;
+        let banner = if reader.bool()? {
+            let base = reader.u8()?;
+            let wall = reader.bool()?;
+            let facing = reader.u8()?;
+            let rotation = reader.u8()?;
+            let pattern_count = reader.len(MAX_ENTRIES)?;
+            let mut patterns = Vec::with_capacity(pattern_count.min(reader.remaining() / 2));
+            for _ in 0..pattern_count {
+                let pattern = reader.u8()?;
+                let color = reader.u8()?;
+                patterns.push(BannerPattern { pattern, color });
+            }
+            Some(BannerInfo {
+                base,
+                wall,
+                facing,
+                rotation,
+                patterns,
+            })
+        } else {
+            None
+        };
         block_entities.push(BlockEntityEntry {
             x: bx,
             y: by,
             z: bz,
             kind,
+            banner,
         });
     }
     let entities_len = reader.len(MAX_ENTRIES)?;

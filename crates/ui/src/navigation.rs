@@ -805,6 +805,8 @@ impl McseedrApp {
             client_jar: None,
             allow_download: true,
             threads: Some(threads),
+            time: 0.0,
+            animate: false,
         };
         let (tx, rx) = mpsc::channel();
         self.export_rx = Some(rx);

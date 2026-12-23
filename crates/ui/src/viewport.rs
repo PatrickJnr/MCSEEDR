@@ -71,6 +71,10 @@ pub struct GpuStats {
     pub upload_ms_last: f32,
     pub upload_ms_total: f32,
     pub uploaded_total: usize,
+    pub ray_query_supported: bool,
+    pub ray_query_active: bool,
+    pub ray_query_preferred: bool,
+    pub ray_query_feature_enabled: bool,
 }
 
 pub struct ViewportCallback {
@@ -78,6 +82,7 @@ pub struct ViewportCallback {
     pub globals: FrameGlobals,
     pub chunks: Arc<Vec<RenderChunk>>,
     pub raymarch_world: Option<Arc<RaymarchWorld>>,
+    pub ray_query: bool,
     pub stats: Arc<Mutex<GpuStats>>,
     pub atlas_id: u64,
     pub atlas: Option<Arc<AtlasImage>>,
@@ -98,6 +103,7 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
             return Vec::new();
         };
         let started = std::time::Instant::now();
+        renderer.set_ray_query_enabled(self.ray_query);
         let frame = renderer.render(
             device,
             queue,
@@ -202,6 +208,10 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 stats.upload_ms_total += frame.upload_ms;
             }
             stats.uploaded_total = frame.uploaded_total;
+            stats.ray_query_supported = frame.ray_query_supported;
+            stats.ray_query_active = frame.ray_query_active;
+            stats.ray_query_preferred = frame.ray_query_preferred;
+            stats.ray_query_feature_enabled = frame.ray_query_feature_enabled;
         }
         Vec::new()
     }

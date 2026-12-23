@@ -1,5 +1,16 @@
 use super::*;
 
+fn credit_line(ui: &mut egui::Ui, heading: &str, text: &str) {
+    ui.label(
+        egui::RichText::new(heading)
+            .size(11.5)
+            .strong()
+            .color(c_text()),
+    );
+    ui.add(egui::Label::new(egui::RichText::new(text).color(c_muted()).size(12.0)).wrap());
+    ui.add_space(4.0);
+}
+
 impl McseedrApp {
     pub(super) fn pins_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(
@@ -148,20 +159,24 @@ impl McseedrApp {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(item.label).strong());
-                    if item.protected {
-                        ui.label(egui::RichText::new("Protected").color(c_exact()).size(11.0));
-                    } else if item.clearable {
-                        ui.label(
-                            egui::RichText::new("Explicit clear only")
-                                .color(c_warn())
-                                .size(11.0),
-                        );
-                        if ui.small_button("Clear").clicked() {
-                            self.cache_clear_category = Some(item.id);
-                            self.cache_confirm = true;
-                        }
+                    if !item.protected && item.clearable {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if compact_button(ui, "Clear").clicked() {
+                                self.cache_clear_category = Some(item.id);
+                                self.cache_confirm = true;
+                            }
+                        });
                     }
                 });
+                if item.protected {
+                    ui.label(egui::RichText::new("Protected").color(c_exact()).size(11.0));
+                } else if item.clearable {
+                    ui.label(
+                        egui::RichText::new("Explicit clear only")
+                            .color(c_warn())
+                            .size(11.0),
+                    );
+                }
                 ui.label(format!(
                     "{:.1} MiB in {} file(s)",
                     item.bytes as f64 / 1_048_576.0,
@@ -188,18 +203,7 @@ impl McseedrApp {
             };
             ui.label(egui::RichText::new(confirmation).color(c_warn()).size(12.0));
             ui.horizontal(|ui| {
-                if ui
-                    .add(
-                        egui::Button::new(
-                            egui::RichText::new("Confirm clear")
-                                .strong()
-                                .color(c_accent_text()),
-                        )
-                        .fill(c_error())
-                        .min_size(egui::vec2(0.0, 28.0)),
-                    )
-                    .clicked()
-                {
+                if danger_button(ui, "Confirm clear", true).clicked() {
                     let cleared = match self.cache_clear_category {
                         Some(id) => cache_data::clear_category(id),
                         None => cache_data::clear_safe(),
@@ -231,7 +235,7 @@ impl McseedrApp {
             });
         } else {
             ui.horizontal(|ui| {
-                if ui.button("Clear cache").clicked() {
+                if secondary_button(ui, "Clear cache").clicked() {
                     self.cache_clear_category = None;
                     self.cache_confirm = true;
                 }
@@ -364,24 +368,72 @@ impl McseedrApp {
                 .changed();
             if self.visual_effects {
                 changed |= check_box(ui, &mut self.visual_effects_bloom, "Bloom")
-                    .on_hover_text("Adds a quarter-resolution bright-pass bloom pass before tonemapping. Turn off to keep the lighting and grade without bloom.")
+                    .on_hover_text("Adds a quarter-resolution bloom pass before tonemapping. The raster path keeps its bright-pass bloom. With ray traced lighting only emissive blocks and fluids such as lava, glowstone, magma, sea lanterns, shroomlight and jack o'lantern feed the bloom, so flat lit stone gets no glow haze. Turn off to keep the lighting and grade without bloom.")
                     .changed();
-                changed |= check_box(ui, &mut self.shadows, "Sun and moon shadows (enhancement, not in vanilla Java)")
+                changed |= check_box(ui, &mut self.shadows, "Sun and moon shadows")
                     .on_hover_text("Adds cascaded directional shadow maps chosen from the jar sun and moon angles, with 5x5 PCF soft edges, blended cascade transitions, a cool sky light tint and sky light based strength that leaves shaded sand coloured. This is an enhancement that vanilla Java does not have.")
                     .changed();
-                changed |= check_box(ui, &mut self.ambient_occlusion, "Ambient occlusion (enhancement, not in vanilla Java)")
+                changed |= check_box(ui, &mut self.ambient_occlusion, "Ambient occlusion")
                     .on_hover_text("Adds screen-space contact darkening in caves, interiors, corners and under overhangs from scene depth and reconstructed surface normals. It fades out with distance fog and never darkens the sky. This is an enhancement that vanilla Java does not have.")
                     .changed();
-                changed |= check_box(ui, &mut self.reflections, "Water reflections (enhancement, not in vanilla Java)")
+                changed |= check_box(ui, &mut self.reflections, "Water reflections")
                     .on_hover_text("Adds screen-space reflections of banks, trees and sky on still water, softened with distance and faded at the screen edge. This is an enhancement that vanilla Java does not have.")
                     .changed();
             }
             changed |= check_box(ui, &mut self.raymarch, "Ray traced lighting (experimental)")
-                .on_hover_text("Experimental prototype: replaces the raster block scene pass with a GPU voxel ray march and sun shadow rays. Block colours and face textures come from the loaded near chunks; sky, sun, moon, clouds, fog, bloom and tonemap still run. It does not do diffuse global illumination, temporal denoise, entities, plant crosses, layers, chunk rise animation or distant LOD terrain yet, and turns off screen-space ambient occlusion and water reflections while it is on.")
+                .on_hover_text("Experimental: replaces the raster block scene pass with a GPU voxel ray trace, sun and moon shadow rays, one bounce diffuse global illumination and temporal denoise. Hardware ray queries are the default path when available, and the Hardware ray queries checkbox below switches to the DDA grid march or back. Block colours and face textures come from the loaded near chunks; sky, sun, moon, clouds, fog, bloom and tonemap still run. It covers loaded near full cubes, fluids and fx layer blocks such as the End portal, gateway and beacon beam, but not entities, plant crosses, non-cube block models, chunk rise animation or distant LOD terrain, and turns off screen-space ambient occlusion and water reflections while it is on.")
+                .changed();
+            let stats = self
+                .gpu_stats
+                .lock()
+                .map(|stats| stats.clone())
+                .unwrap_or_default();
+            let query_supported = stats.ray_query_supported;
+            let feature_enabled = stats.ray_query_feature_enabled;
+            let adapter_supported = RAY_QUERY_ADAPTER_SUPPORTED.load(Ordering::Relaxed);
+            let restart_needed =
+                self.ray_query && !query_supported && adapter_supported && !feature_enabled;
+            let active_query = self.raymarch && stats.ray_query_active;
+            let path_label = if !self.ray_query {
+                "Hardware ray queries off (DDA grid march)"
+            } else if restart_needed {
+                "Hardware ray queries need a restart (DDA grid march)"
+            } else if !query_supported {
+                "Hardware ray queries unavailable (DDA grid march)"
+            } else if active_query {
+                "Hardware ray queries (ray query active)"
+            } else if self.raymarch {
+                "Hardware ray queries (ray query path)"
+            } else {
+                "Hardware ray queries (ray query when ray lighting is on)"
+            };
+            let current_path = if restart_needed {
+                if self.raymarch {
+                    "DDA grid march because hardware ray queries need an app restart; the graphics device was created without the ray query feature"
+                } else {
+                    "hardware ray queries need an app restart when ray traced lighting is on; the graphics device was created without the ray query feature"
+                }
+            } else if !self.raymarch {
+                "ray traced lighting is off"
+            } else if active_query {
+                "hardware ray queries"
+            } else if !self.ray_query {
+                "DDA grid march because hardware ray queries are turned off"
+            } else if !query_supported {
+                "DDA grid march because the adapter or dxcompiler.dll has no ray query support"
+            } else {
+                "hardware ray queries start with the next ray traced frame"
+            };
+            changed |= check_box(ui, &mut self.ray_query, path_label)
+                .on_hover_text(format!(
+                    "Current ray path: {current_path}. When on and available, ray traced lighting traces the same voxel brick grid with inline hardware ray queries. If the graphics device was created without the ray query feature, MCSEEDR asks for a restart instead of switching silently. When either the adapter feature or dxcompiler.dll is missing it falls back to a DDA grid march. Turn this off to force the DDA grid march."
+                ))
                 .changed();
             hint(
                 ui,
-                "Block and item textures stay nearest-neighbour sampled. Turn this off for the plain fast path; shadows, ambient occlusion and water reflections are skipped when it is off. Ray traced lighting is experimental and off by default.",
+                &format!(
+                    "Ray path now: {current_path}. Block and item textures stay nearest-neighbour sampled. Turn ray traced lighting off for the plain fast path; shadows, ambient occlusion and water reflections are skipped when it is off. Ray traced lighting is experimental and off by default."
+                ),
             );
         });
         section_label(ui, "Camera");
@@ -436,7 +488,7 @@ impl McseedrApp {
                 changed |= with_focus_ring(
                     ui.add(
                         egui::Slider::new(&mut self.iso_goal_scale, 8.0..=160.0)
-                            .text("ortho scale (half-height blocks)"),
+                            .text("ortho scale"),
                     ),
                     RADIUS_SMALL,
                 )
@@ -543,7 +595,14 @@ impl McseedrApp {
                     .inner_margin(egui::Margin::same(16)),
             )
             .show(ctx, |ui| {
-                ui.set_width(460.0_f32.min(ctx.content_rect().width() - 48.0));
+                let width = 500.0_f32.min(ctx.content_rect().width() - 48.0);
+                let max_scroll = (ctx.content_rect().height() - 190.0).max(180.0);
+                ui.set_width(width);
+                egui::ScrollArea::vertical()
+                    .max_height(max_scroll)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.set_width(width);
                 ui.label(
                     egui::RichText::new("MCSEEDR")
                         .size(22.0)
@@ -561,23 +620,41 @@ impl McseedrApp {
                     "github.com/PatrickJnr/MCSEEDR",
                     "https://github.com/PatrickJnr/MCSEEDR",
                 );
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Created by Patrick Jr.").strong());
-                ui.label(
-                    egui::RichText::new(format!("Third-party credits: Cubiomes (biome, structure and slime-chunk model), chunker-worldgen (Java {} data-driven worldgen and structures), Rust, egui and eframe, wgpu, bytemuck, serde_json, ureq, zip, sha1 and png.", terrain_versions_text()))
-                        .color(c_muted())
-                        .size(12.0),
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Created by Patrick Jr.").strong().size(13.0));
+                ui.add_space(4.0);
+                credit_line(
+                    ui,
+                    "Game assets",
+                    "Minecraft textures, models and game data are not bundled. They load at runtime from your own Minecraft install or the official jars downloaded from Mojang, and stay on your computer.",
                 );
-                ui.add_space(6.0);
+                credit_line(
+                    ui,
+                    "Shader compiler",
+                    "DirectXShaderCompiler (dxcompiler.dll), used for hardware ray queries in the Windows build, under the University of Illinois/NCSA Open Source License.",
+                );
+                credit_line(
+                    ui,
+                    "Crates and libraries",
+                    "Cubiomes, chunker-worldgen, Rust, egui and eframe, wgpu, bytemuck, serde_json, ureq, zip, sha1 and png.",
+                );
+                credit_line(
+                    ui,
+                    "Fonts",
+                    "Ubuntu Light, Hack, Noto Emoji, egui-icons and emoji-icon-font, as bundled with egui.",
+                );
                 ui.label(
                     egui::RichText::new(format!("Version list - {}", all_versions_text()))
                         .color(c_muted())
-                        .size(12.0),
+                        .size(11.5),
                 );
                 ui.label(
-                    egui::RichText::new("License: MIT. MCSEEDR does not bundle Minecraft assets or jars. Official jars are downloaded from Mojang at runtime and stay on your computer.")
-                        .color(c_muted())
-                        .size(12.0),
+                    egui::RichText::new(format!(
+                        "License: MIT. Java {} terrain comes from the official server jar on your computer.",
+                        terrain_versions_text()
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
                 );
                 ui.add_space(8.0);
                 ui.separator();
@@ -594,6 +671,10 @@ impl McseedrApp {
                 {
                     self.start_update_check(false, ctx);
                 }
+                hint(
+                    ui,
+                    "Asks GitHub for the latest release. It sends no personal data and does nothing when you are offline.",
+                );
                 ui.horizontal(|ui| {
                     if secondary_button_enabled(ui, "Check for updates", !self.update_checking)
                         .clicked()
@@ -605,15 +686,22 @@ impl McseedrApp {
                     }
                 });
                 if let Some(result) = &self.update_result {
-                    ui.label(
-                        egui::RichText::new(result)
-                            .color(if self.update_available { c_accent() } else { c_muted() })
-                            .size(12.0),
+                    let color = if self.update_available {
+                        c_accent()
+                    } else {
+                        c_muted()
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(result).color(color).size(12.0),
+                        )
+                        .wrap(),
                     );
                 }
                 if self.update_available && !self.update_checking {
                     ui.hyperlink_to("Open update page", &self.update_url);
                 }
+                    });
                 ui.add_space(8.0);
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -1105,7 +1193,7 @@ impl McseedrApp {
                     .strong(),
                 );
             });
-            ui.add(egui::ProgressBar::new(self.export_progress).show_percentage());
+            progress_bar(ui, self.export_progress, 0.0, CONTROL_HEIGHT, true);
             if !self.export_message.is_empty() {
                 ui.label(
                     egui::RichText::new(&self.export_message)
@@ -1226,7 +1314,7 @@ impl McseedrApp {
             CapabilityLevel::Unsupported,
         ] {
             ui.horizontal(|ui| {
-                capability_chip(ui, level.label(), level);
+                capability_chip(ui, "Biomes", level);
             });
             ui.label(
                 egui::RichText::new(level_explanation(level))

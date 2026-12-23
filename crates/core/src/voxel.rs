@@ -121,6 +121,10 @@ pub trait VoxelSource {
         let _ = id;
         None
     }
+    fn banner(&self, local_x: i32, y: i32, local_z: i32) -> Option<crate::banner::BannerInfo> {
+        let _ = (local_x, y, local_z);
+        None
+    }
     fn entities(&self) -> &[SimpleEntity] {
         &[]
     }
@@ -133,6 +137,99 @@ pub struct AtlasAnimation {
     pub frame_ms: Vec<u32>,
     pub interpolate: bool,
     pub total_ms: u32,
+}
+
+impl AtlasAnimation {
+    pub fn sample(&self, time_ms: u64, animate: bool) -> (usize, u32) {
+        if self.frames.is_empty() || self.frame_ms.len() != self.frames.len() || self.total_ms == 0
+        {
+            return (0, 0);
+        }
+        if !animate {
+            return (0, 0);
+        }
+        let mut time = (time_ms % self.total_ms as u64) as u32;
+        for (frame, duration) in self.frame_ms.iter().enumerate() {
+            if time < *duration {
+                let blend = if self.interpolate {
+                    ((time as u64 * 16) / (*duration).max(1) as u64) as u32
+                } else {
+                    0
+                };
+                return (frame, blend);
+            }
+            time -= *duration;
+        }
+        (0, 0)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnimationClass {
+    Idle,
+    Walk,
+    Humanoid,
+    Swim,
+    Fly,
+    Sit,
+    Hop,
+    Crawl,
+    Float,
+}
+
+impl AnimationClass {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Walk => "walk",
+            Self::Humanoid => "humanoid",
+            Self::Swim => "swim",
+            Self::Fly => "fly",
+            Self::Sit => "sit",
+            Self::Hop => "hop",
+            Self::Crawl => "crawl",
+            Self::Float => "float",
+        }
+    }
+
+    pub fn jar_source(self) -> &'static str {
+        match self {
+            Self::Idle => "net.minecraft.client.animation.definitions idle",
+            Self::Walk => "net.minecraft.client.animation.definitions walk",
+            Self::Humanoid => "net.minecraft.client.model.HumanoidModel.setupAnim",
+            Self::Swim => "net.minecraft.client.animation.definitions swim",
+            Self::Fly => "net.minecraft.client.animation.definitions flying",
+            Self::Sit => "net.minecraft.client.renderer.entity.state sitting",
+            Self::Hop => "net.minecraft.client.animation.definitions jump",
+            Self::Crawl => "net.minecraft.client.model.monster.spider.SpiderModel.setupAnim",
+            Self::Float => "net.minecraft.client.model.monster.guardian.GuardianModel.setupAnim",
+        }
+    }
+}
+
+pub fn animation_class(kind: &str) -> AnimationClass {
+    match kind {
+        "cow" | "pig" | "sheep" | "chicken" | "horse" | "polar_bear" | "panda" | "goat"
+        | "camel" | "armadillo" | "ravager" | "hoglin" | "strider" | "llama" | "trader_llama"
+        | "donkey" | "mule" | "mooshroom" | "sniffer" | "skeleton_horse" | "zombie_horse"
+        | "camel_husk" => AnimationClass::Walk,
+        "zombie" | "skeleton" | "villager" | "player" | "witch" | "wandering_trader"
+        | "pillager" | "vindicator" | "evoker" | "wither_skeleton" | "piglin" | "drowned"
+        | "husk" | "stray" | "warden" | "zombie_villager" | "bogged" | "parched" | "creaking"
+        | "copper_golem" => AnimationClass::Humanoid,
+        kind if kind.starts_with("villager_") => AnimationClass::Humanoid,
+        "squid" | "glow_squid" | "guardian" | "axolotl" | "dolphin" | "turtle" | "frog" | "cod"
+        | "salmon" | "tropical_fish" | "pufferfish" | "tadpole" | "nautilus" => {
+            AnimationClass::Swim
+        }
+        "bat" | "bee" | "ghast" | "happy_ghast" | "phantom" | "allay" | "vex" | "wither"
+        | "ender_dragon" | "breeze" => AnimationClass::Fly,
+        "wolf" | "cat" | "ocelot" | "fox" | "parrot" => AnimationClass::Sit,
+        "slime" | "magma_cube" | "rabbit" | "sulfur_cube" => AnimationClass::Hop,
+        "spider" | "silverfish" | "endermite" => AnimationClass::Crawl,
+        "elder_guardian" => AnimationClass::Float,
+        _ => AnimationClass::Idle,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -157,6 +254,7 @@ pub struct AtlasImage {
     pub texture_count: u32,
     pub entity_mask: u128,
     pub entity_tall_mask: u128,
+    pub equipment_mask: u128,
     pub animations: Vec<AtlasAnimation>,
     pub layer_tiles: [u16; 4],
     pub end_sky: Option<DetailTexture>,
@@ -165,9 +263,64 @@ pub struct AtlasImage {
     pub celestial: Option<DetailTexture>,
 }
 
+impl AtlasImage {
+    pub fn animated_pixels(&self, base: &[u8], time: f32, animate: bool) -> Vec<u8> {
+        let mut pixels = base.to_vec();
+        if !animate || self.animations.is_empty() {
+            return pixels;
+        }
+        let time_ms = (time.max(0.0) as f64 * 1000.0) as u64;
+        let cell = self.cell_size.max(1);
+        let cols = (self.width / cell).max(1);
+        for animation in &self.animations {
+            if animation.frames.is_empty()
+                || animation.frame_ms.len() != animation.frames.len()
+                || animation.total_ms == 0
+            {
+                continue;
+            }
+            let (frame_index, blend) = animation.sample(time_ms, animate);
+            let frame = &animation.frames[frame_index];
+            let blended;
+            let data = if blend == 0 {
+                frame.as_slice()
+            } else {
+                let next = &animation.frames[(frame_index + 1) % animation.frames.len()];
+                let len = frame.len().min(next.len());
+                blended = (0..len)
+                    .map(|i| {
+                        ((frame[i] as u32 * (16 - blend) + next[i] as u32 * blend + 8) / 16) as u8
+                    })
+                    .collect::<Vec<u8>>();
+                blended.as_slice()
+            };
+            if data.len() < 16 * 16 * 4 {
+                continue;
+            }
+            let x = ((animation.tile as u32 % cols) * cell + self.pad) as usize;
+            let y = ((animation.tile as u32 / cols) * cell + self.pad) as usize;
+            if x + 16 > self.width as usize || y + 16 > self.height as usize {
+                continue;
+            }
+            for row in 0..16 {
+                let src = row * 16 * 4;
+                let dst = ((y + row) * self.width as usize + x) * 4;
+                if dst + 16 * 4 <= pixels.len() {
+                    pixels[dst..dst + 16 * 4].copy_from_slice(&data[src..src + 16 * 4]);
+                }
+            }
+        }
+        pixels
+    }
+}
+
 pub const ENTITY_ATLAS_SIZE: u32 = 64;
-pub const ENTITY_ATLAS_ROWS: u32 = 4;
+pub const ENTITY_ATLAS_ROWS: u32 = 8;
 pub const ENTITY_ATLAS_BASE_Y: u32 = 2048 - ENTITY_ATLAS_SIZE * ENTITY_ATLAS_ROWS;
+pub const EQUIPMENT_ATLAS_SIZE: u32 = 64;
+pub const EQUIPMENT_ATLAS_ROWS: u32 = 2;
+pub const EQUIPMENT_ATLAS_BASE_Y: u32 =
+    ENTITY_ATLAS_BASE_Y - EQUIPMENT_ATLAS_SIZE * EQUIPMENT_ATLAS_ROWS;
 pub const ENTITY_KINDS: [&str; 98] = [
     "cow",
     "pig",
@@ -286,6 +439,7 @@ pub struct AtlasMapping {
     pub white_uv: [f32; 2],
     pub entity_mask: u128,
     pub entity_tall_mask: u128,
+    pub equipment_mask: u128,
 }
 
 impl AtlasMapping {
@@ -346,9 +500,28 @@ impl AtlasMapping {
             + (v.clamp(0.0, 1.0) * ENTITY_ATLAS_SIZE as f32).round();
         [x / self.width as f32, y / self.height as f32]
     }
+
+    pub fn has_equipment(&self, slot: u32) -> bool {
+        slot < EQUIPMENT_ATLAS_ROWS * 32 && self.equipment_mask & (1u128 << slot) != 0
+    }
+
+    pub fn equipment_uv(&self, slot: u32, u: f32, v: f32) -> [f32; 2] {
+        let col = slot % 32;
+        let row = slot / 32;
+        let x = (col * EQUIPMENT_ATLAS_SIZE) as f32
+            + (u.clamp(0.0, 1.0) * EQUIPMENT_ATLAS_SIZE as f32).round();
+        let y = EQUIPMENT_ATLAS_BASE_Y as f32
+            + (row * EQUIPMENT_ATLAS_SIZE) as f32
+            + (v.clamp(0.0, 1.0) * EQUIPMENT_ATLAS_SIZE as f32).round();
+        [x / self.width as f32, y / self.height as f32]
+    }
 }
 
 impl AtlasImage {
+    pub fn has_equipment(&self, slot: u32) -> bool {
+        self.mapping().has_equipment(slot)
+    }
+
     pub fn tile_uv(&self, tile: u16) -> [[f32; 2]; 4] {
         self.mapping().tile_uv(tile)
     }
@@ -363,6 +536,7 @@ impl AtlasImage {
             white_uv: self.white_uv,
             entity_mask: self.entity_mask,
             entity_tall_mask: self.entity_tall_mask,
+            equipment_mask: self.equipment_mask,
         }
     }
 }

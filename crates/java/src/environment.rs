@@ -42,6 +42,7 @@ pub struct SkyState {
     pub sky_color: [f32; 3],
     pub fog_color: [f32; 3],
     pub cloud_color: [f32; 3],
+    pub cloud_alpha: f32,
     pub sunrise_color: [f32; 4],
     pub sun_angle: f32,
     pub moon_angle: f32,
@@ -241,11 +242,15 @@ impl SkyTimeline {
 pub struct EnvironmentColors {
     biome_sky: HashMap<String, [f32; 3]>,
     biome_fog: HashMap<String, [f32; 3]>,
+    biome_water_fog: HashMap<String, [f32; 3]>,
+    biome_water_fog_end: HashMap<String, f32>,
+    biome_ambient_particles: HashMap<String, (String, f32)>,
     biome_climate: HashMap<String, BiomeData>,
     overworld_sky: [f32; 3],
     overworld_fog: [f32; 3],
     overworld_cloud_height: f32,
     overworld_cloud_color: [f32; 3],
+    overworld_cloud_alpha: f32,
     nether_fog: [f32; 3],
     end_fog: [f32; 3],
     fog_ranges: [Option<(f32, f32)>; 3],
@@ -302,6 +307,30 @@ fn parse_color_value(value: &Value) -> Option<[f32; 3]> {
     None
 }
 
+fn parse_alpha_value(value: &Value) -> Option<f32> {
+    if let Some(text) = value.as_str() {
+        return parse_argb(text).map(|color| color[3]);
+    }
+    if let Some(rgb) = value.as_u64() {
+        let argb = u32::try_from(rgb).ok()?;
+        return Some(((argb >> 24) & 0xff) as f32 / 255.0);
+    }
+    None
+}
+
+fn find_visual_alpha(value: &Value, key: &str) -> Option<f32> {
+    match value {
+        Value::Object(map) => {
+            if let Some(alpha) = map.get(key).and_then(parse_alpha_value) {
+                return Some(alpha);
+            }
+            map.values().find_map(|child| find_visual_alpha(child, key))
+        }
+        Value::Array(items) => items.iter().find_map(|child| find_visual_alpha(child, key)),
+        _ => None,
+    }
+}
+
 fn find_visual_color(value: &Value, key: &str) -> Option<[f32; 3]> {
     match value {
         Value::Object(map) => {
@@ -311,6 +340,63 @@ fn find_visual_color(value: &Value, key: &str) -> Option<[f32; 3]> {
             map.values().find_map(|child| find_visual_color(child, key))
         }
         Value::Array(items) => items.iter().find_map(|child| find_visual_color(child, key)),
+        _ => None,
+    }
+}
+
+fn parse_ambient_particles(value: &Value, key: &str) -> Option<(String, f32)> {
+    let mut current = value;
+    if let Value::Object(map) = value
+        && let Some(entry) = map.get(key)
+    {
+        current = entry;
+    }
+    let objects: Vec<&Value> = match current {
+        Value::Array(items) => items.iter().collect(),
+        Value::Object(map) => match map.get("argument") {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(argument) => vec![argument],
+            None => vec![current],
+        },
+        _ => return None,
+    };
+    for entry in objects {
+        let Some(particle) = entry.get("particle") else {
+            continue;
+        };
+        let Some(kind) = particle
+            .get("type")
+            .and_then(Value::as_str)
+            .or_else(|| particle.as_str())
+        else {
+            continue;
+        };
+        let probability = entry
+            .get("probability")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        if probability.is_finite() && probability > 0.0 {
+            return Some((kind.to_string(), probability));
+        }
+    }
+    None
+}
+
+fn find_ambient_particles(value: &Value, key: &str) -> Option<(String, f32)> {
+    match value {
+        Value::Object(map) => {
+            if let Some(found) = map
+                .get(key)
+                .and_then(|entry| parse_ambient_particles(entry, key))
+            {
+                return Some(found);
+            }
+            map.values()
+                .find_map(|child| find_ambient_particles(child, key))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_ambient_particles(child, key)),
         _ => None,
     }
 }
@@ -334,16 +420,54 @@ fn find_visual_number(value: &Value, key: &str) -> Option<f32> {
     }
 }
 
+fn apply_visual_modifier(value: &Value, base: f32) -> Option<f32> {
+    if let Some(number) = value.as_f64() {
+        let number = number as f32;
+        return number.is_finite().then_some(number);
+    }
+    let map = value.as_object()?;
+    let argument = map.get("argument")?.as_f64()? as f32;
+    if !argument.is_finite() {
+        return None;
+    }
+    match map.get("modifier").and_then(Value::as_str) {
+        Some("multiply") => Some(base * argument),
+        Some("add") => Some(base + argument),
+        Some("override") | Some("set") => Some(argument),
+        _ => Some(base * argument),
+    }
+}
+
+fn find_visual_attribute_number(value: &Value, key: &str, base: f32) -> Option<f32> {
+    match value {
+        Value::Object(map) => {
+            if let Some(entry) = map.get(key) {
+                return apply_visual_modifier(entry, base);
+            }
+            map.values()
+                .find_map(|child| find_visual_attribute_number(child, key, base))
+        }
+        Value::Array(items) => items
+            .iter()
+            .find_map(|child| find_visual_attribute_number(child, key, base)),
+        _ => None,
+    }
+}
+
 impl Default for EnvironmentColors {
     fn default() -> Self {
         Self {
             biome_sky: HashMap::new(),
             biome_fog: HashMap::new(),
+            biome_water_fog: HashMap::new(),
+            biome_water_fog_end: HashMap::new(),
+            biome_ambient_particles: HashMap::new(),
             biome_climate: HashMap::new(),
             overworld_sky: [0.4706, 0.6549, 1.0],
             overworld_fog: [0.7529, 0.8471, 1.0],
             overworld_cloud_height: 192.33,
-            overworld_cloud_color: [0.8, 0.8, 1.0],
+            overworld_cloud_color: [1.0, 1.0, 1.0],
+            overworld_cloud_alpha: 0.8,
             nether_fog: [0.2, 0.0314, 0.0314],
             end_fog: [0.0941, 0.0745, 0.0941],
             fog_ranges: [None; 3],
@@ -384,6 +508,27 @@ impl EnvironmentColors {
                     .or_else(|| find_visual_color(&value, "fog_color"))
                 {
                     out.biome_fog.insert(id.to_string(), fog);
+                }
+                if let Some(fog) = find_visual_color(&value, "minecraft:visual/water_fog_color")
+                    .or_else(|| find_visual_color(&value, "water_fog_color"))
+                {
+                    out.biome_water_fog.insert(id.to_string(), fog);
+                }
+                if let Some(particles) =
+                    find_ambient_particles(&value, "minecraft:visual/ambient_particles")
+                        .or_else(|| find_ambient_particles(&value, "ambient_particles"))
+                {
+                    out.biome_ambient_particles
+                        .insert(id.to_string(), particles);
+                }
+                if let Some(end) = find_visual_attribute_number(
+                    &value,
+                    "minecraft:visual/water_fog_end_distance",
+                    96.0,
+                )
+                .or_else(|| find_visual_number(&value, "water_fog_end_distance"))
+                {
+                    out.biome_water_fog_end.insert(id.to_string(), end);
                 }
                 if let Ok(data) = BiomeData::parse(value) {
                     out.biome_climate.insert(id.to_string(), data);
@@ -426,6 +571,11 @@ impl EnvironmentColors {
                     }
                     if let Some(cloud) = color("cloud_color", "minecraft:visual/cloud_color") {
                         out.overworld_cloud_color = cloud;
+                    }
+                    if let Some(alpha) = find_visual_alpha(&value, "minecraft:visual/cloud_color")
+                        .or_else(|| find_visual_alpha(&value, "cloud_color"))
+                    {
+                        out.overworld_cloud_alpha = alpha;
                     }
                 }
                 Dimension::Nether => {
@@ -537,10 +687,12 @@ impl EnvironmentColors {
         let base_sky = self.sky_color(dimension, biome);
         let base_fog = self.fog_color(dimension, biome);
         let base_cloud = self.cloud_color();
+        let base_cloud_alpha = self.cloud_alpha();
         let mut state = SkyState {
             sky_color: base_sky,
             fog_color: base_fog,
             cloud_color: base_cloud,
+            cloud_alpha: base_cloud_alpha,
             sunrise_color: [0.0; 4],
             sun_angle: (270.0 + time * 360.0) % 360.0,
             moon_angle: (270.0 + time * 360.0 + 180.0) % 360.0,
@@ -576,6 +728,7 @@ impl EnvironmentColors {
                 base_cloud[1] * color[1],
                 base_cloud[2] * color[2],
             ];
+            state.cloud_alpha = (base_cloud_alpha * color[3]).clamp(0.0, 1.0);
         }
         if let Some(color) = timeline.color("sunrise_sunset_color", ticks) {
             state.sunrise_color = color;
@@ -640,6 +793,34 @@ impl EnvironmentColors {
         self.fog_ranges[dimension_index(dimension)]
     }
 
+    pub fn water_fog_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
+        let key = Self::biome_key(biome);
+        match dimension {
+            Dimension::Overworld => self.biome_water_fog.get(key).copied().unwrap_or([
+                5.0 / 255.0,
+                5.0 / 255.0,
+                51.0 / 255.0,
+            ]),
+            _ => [5.0 / 255.0, 5.0 / 255.0, 51.0 / 255.0],
+        }
+    }
+
+    pub fn water_fog_range(&self, dimension: Dimension, biome: &str) -> (f32, f32) {
+        let key = Self::biome_key(biome);
+        let end = match dimension {
+            Dimension::Overworld => self.biome_water_fog_end.get(key).copied().unwrap_or(96.0),
+            _ => 96.0,
+        };
+        (-8.0, end)
+    }
+
+    pub fn ambient_particle(&self, biome: &str) -> Option<(&str, f32)> {
+        let key = Self::biome_key(biome);
+        self.biome_ambient_particles
+            .get(key)
+            .map(|(kind, probability)| (kind.as_str(), *probability))
+    }
+
     pub fn biome_precipitates(&self, biome: &str) -> bool {
         self.biome_climate
             .get(Self::biome_key(biome))
@@ -652,6 +833,10 @@ impl EnvironmentColors {
 
     pub fn cloud_color(&self) -> [f32; 3] {
         self.overworld_cloud_color
+    }
+
+    pub fn cloud_alpha(&self) -> f32 {
+        self.overworld_cloud_alpha
     }
 
     pub fn biome_snows(&self, biome: &str, x: i32, y: i32, z: i32) -> bool {
@@ -683,6 +868,15 @@ mod tests {
         assert!(close(number, [120, 167, 255]));
         let argb = parse_color_value(&json!("#ccffffff")).unwrap();
         assert!(close(argb, [255, 255, 255]));
+    }
+
+    #[test]
+    fn cloud_layer_uses_jar_defaults() {
+        let colors = EnvironmentColors::default();
+        assert!((colors.cloud_height() - 192.33).abs() < 0.01);
+        assert!((colors.cloud_alpha() - 0.8).abs() < 0.01);
+        let state = colors.sky_state(Dimension::Overworld, "minecraft:plains", 0.62);
+        assert!((state.cloud_alpha - 0.8).abs() < 0.01);
     }
 
     #[test]
@@ -769,6 +963,41 @@ mod tests {
             assert!(colors.biome_snows("minecraft:snowy_plains", 0, 63, 0));
             assert!(!colors.biome_snows("minecraft:swamp", 0, 63, 0));
             assert!(colors.sky_color(Dimension::Nether, "minecraft:nether_wastes")[0] > 0.19);
+            assert!(close(
+                colors.water_fog_color(Dimension::Overworld, "minecraft:warm_ocean"),
+                [4, 31, 51]
+            ));
+            assert!(close(
+                colors.water_fog_color(Dimension::Overworld, "minecraft:plains"),
+                [5, 5, 51]
+            ));
+            let (warm_start, warm_end) =
+                colors.water_fog_range(Dimension::Overworld, "minecraft:warm_ocean");
+            assert!((warm_start + 8.0).abs() < 0.01 && (warm_end - 96.0).abs() < 0.01);
+            let (swamp_start, swamp_end) =
+                colors.water_fog_range(Dimension::Overworld, "minecraft:swamp");
+            assert!((swamp_start + 8.0).abs() < 0.01 && (swamp_end - 81.6).abs() < 0.05);
+            let (kind, probability) = colors
+                .ambient_particle("minecraft:basalt_deltas")
+                .expect("basalt deltas ambient particles");
+            assert_eq!(kind, "minecraft:white_ash");
+            assert!((probability - 0.118093334).abs() < 1e-6);
+            let (kind, probability) = colors
+                .ambient_particle("minecraft:crimson_forest")
+                .expect("crimson forest ambient particles");
+            assert_eq!(kind, "minecraft:crimson_spore");
+            assert!((probability - 0.025).abs() < 1e-6);
+            let (kind, probability) = colors
+                .ambient_particle("minecraft:soul_sand_valley")
+                .expect("soul sand valley ambient particles");
+            assert_eq!(kind, "minecraft:ash");
+            assert!((probability - 0.00625).abs() < 1e-6);
+            let (kind, probability) = colors
+                .ambient_particle("minecraft:warped_forest")
+                .expect("warped forest ambient particles");
+            assert_eq!(kind, "minecraft:warped_spore");
+            assert!((probability - 0.01428).abs() < 1e-6);
+            assert!(colors.ambient_particle("minecraft:plains").is_none());
         }
         let jar_1201 = cache.join("1.20.1").join("server-1.20.1.jar");
         if jar_1201.is_file() {

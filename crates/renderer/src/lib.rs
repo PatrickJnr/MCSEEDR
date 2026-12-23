@@ -9,11 +9,13 @@ pub mod mesh;
 pub mod player;
 pub mod raster;
 pub mod raymarch;
+pub mod rayquery;
+pub mod sky;
 pub mod voxel;
 
 pub use camera::{
-    Camera, OrbitCamera, look_at_view, mat4_mul, ortho_matrix, orthographic_view_projection,
-    perspective_matrix, project_ndc, view_projection_matrix,
+    Camera, OrbitCamera, camera_axes, look_at_view, mat4_mul, ortho_matrix,
+    orthographic_view_projection, perspective_matrix, project_ndc, view_projection_matrix,
 };
 pub use entity_gallery::{
     EntityGallery, EntityGalleryEntry, EntityVariantEntry, EntityVariantTexture,
@@ -22,18 +24,26 @@ pub use entity_gallery::{
 pub use extracted_versions::{
     canonical_version as model_version_key, model_counts as extracted_model_counts,
 };
-pub use gpu::{FrameGlobals, FrameStats, RenderChunk, TranslucencyState, VoxelRenderer};
+pub use gpu::{
+    FrameGlobals, FrameStats, RenderChunk, TranslucencyState, VoxelRenderer, ray_query_requested,
+    ray_query_requested_with,
+};
 pub use mesh::{ChunkMesh, CroppedSource, Mesh, Vertex, mesh_chunk, mesh_chunk_cropped};
 pub use player::{PlayerCape, PlayerPose, PlayerSkin, render_player};
 pub use raster::{
-    RenderOptions, RenderResult, RgbaRenderResult, render_gpu_meshes, render_gpu_meshes_rgba,
-    render_meshes, write_png, write_png_rgba,
+    RenderOptions, RenderResult, RgbaRenderResult, animated_atlas_pixels_at, render_gpu_meshes,
+    render_gpu_meshes_rgba, render_meshes, write_png, write_png_rgba,
 };
 pub use raymarch::{
-    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
-    RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RaymarchMaterial,
-    RaymarchWorld, RaymarchWorldBuilder,
+    RAY_QUAD_CUTOUT, RAY_QUAD_ENTITY, RAY_QUAD_SMOKE, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
+    RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
+    RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT, RAYMARCH_FLAG_WATER,
+    RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial, RaymarchWorld,
+    RaymarchWorldBuilder, banner_ray_quads, emitter_boxes, emitter_quads, emitter_uvs,
+    model_ray_quads, pack_ray_boxes, plant_ray_quads, unpack_ray_boxes,
 };
+pub use rayquery::{RayQueryMesh, RayQueryMeshes, build_ray_query_meshes, unpack_face};
+pub use sky::end_flash_state;
 pub use voxel::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk, mesh_gpu_lod,
     mesh_gpu_lod_with,

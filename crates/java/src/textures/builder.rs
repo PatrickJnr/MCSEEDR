@@ -205,6 +205,7 @@ impl Builder {
             return None;
         }
         let (entity_mask, entity_tall_mask) = self.load_entity_textures();
+        let equipment_mask = self.load_equipment_textures();
         let player_default_wide = [
             "player/wide/steve.png",
             "steve.png",
@@ -301,6 +302,7 @@ impl Builder {
             texture_count: self.texture_count,
             entity_mask,
             entity_tall_mask,
+            equipment_mask,
             animations: std::mem::take(&mut self.animations),
             layer_tiles,
             end_sky,
@@ -741,9 +743,8 @@ impl Builder {
                     let time = object
                         .get("time")
                         .and_then(Value::as_u64)
-                        .unwrap_or(1)
-                        .max(1)
-                        .saturating_mul(50) as u32;
+                        .map(|value| value.max(1).saturating_mul(50) as u32)
+                        .unwrap_or(frametime);
                     sequence.push((index, time));
                 }
             }
@@ -1004,7 +1005,58 @@ impl Builder {
             }
             mask |= 1u128 << slot;
         }
+        for (index, name) in mcseedr_core::BANNER_PATTERNS.iter().enumerate() {
+            let path = format!("banner/{name}.png");
+            let Some(bytes) = self.read_entity_png(&path) else {
+                continue;
+            };
+            let Some((pixels, _, _)) = decode_png_fit(&bytes, size) else {
+                continue;
+            };
+            let slot = mcseedr_core::BANNER_PATTERN_SLOT_BASE as usize + index;
+            let origin_x = (slot % 32) * size;
+            let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
+            for y in 0..size {
+                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
+                let src = y * size * 4;
+                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
+            }
+        }
+        if let Some(bytes) = self.read_entity_png("banner/banner_base.png")
+            && let Some((pixels, _, _)) = decode_png_fit(&bytes, size)
+        {
+            let slot = mcseedr_core::BANNER_POLE_SLOT as usize;
+            let origin_x = (slot % 32) * size;
+            let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
+            for y in 0..size {
+                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
+                let src = y * size * 4;
+                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
+            }
+        }
         (mask, tall_mask)
+    }
+
+    fn load_equipment_textures(&mut self) -> u128 {
+        let size = EQUIPMENT_ATLAS_SIZE as usize;
+        let mut mask = 0u128;
+        for (slot, path) in EQUIPMENT_PATHS.iter().enumerate() {
+            let Some(bytes) = self.read_entity_png(path) else {
+                continue;
+            };
+            let Some((pixels, _, _)) = decode_png_fit(&bytes, size) else {
+                continue;
+            };
+            let origin_x = (slot % 32) * size;
+            let origin_y = EQUIPMENT_ATLAS_BASE_Y as usize + (slot / 32) * size;
+            for y in 0..size {
+                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
+                let src = y * size * 4;
+                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
+            }
+            mask |= 1u128 << slot;
+        }
+        mask
     }
 
     fn fill_tile(&mut self, tile: u32, pixels: &[u8]) {

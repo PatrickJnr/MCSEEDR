@@ -183,6 +183,13 @@ impl VoxelSource for CroppedSource<'_> {
         }
         self.inner.voxel(local_x, y, local_z)
     }
+
+    fn banner(&self, local_x: i32, y: i32, local_z: i32) -> Option<mcseedr_core::BannerInfo> {
+        if y > self.max_y {
+            return None;
+        }
+        self.inner.banner(local_x, y, local_z)
+    }
 }
 
 pub fn mesh_chunk_cropped(source: &dyn VoxelSource, max_y: Option<i32>) -> ChunkMesh {

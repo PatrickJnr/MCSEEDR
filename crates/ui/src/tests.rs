@@ -251,6 +251,50 @@ fn csv_escape_quotes_special_values() {
 }
 
 #[test]
+fn ui_corner_radii_stay_at_most_four() {
+    let large = egui::CornerRadius::same(RADIUS).nw;
+    let small = egui::CornerRadius::same(RADIUS_SMALL).nw;
+    assert!(large <= 4);
+    assert!(small <= 4);
+    assert!(small < large);
+    let sources = [
+        ("helpers.rs", include_str!("helpers.rs")),
+        ("main.rs", include_str!("main.rs")),
+        ("engine.rs", include_str!("engine.rs")),
+        ("panels_world.rs", include_str!("panels_world.rs")),
+        ("panels_display.rs", include_str!("panels_display.rs")),
+        ("player.rs", include_str!("player.rs")),
+        ("view.rs", include_str!("view.rs")),
+    ];
+    let mut progress_bars = 0;
+    for (name, source) in sources {
+        for line in source.lines() {
+            let mut rest = line;
+            while let Some(at) = rest.find("CornerRadius::same(") {
+                rest = &rest[at + "CornerRadius::same(".len()..];
+                let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
+                if let Ok(value) = digits.parse::<u8>() {
+                    assert!(
+                        value <= 4,
+                        "{name} uses a corner radius of {value} px: {line}"
+                    );
+                }
+            }
+            progress_bars += line.matches("ProgressBar::new").count();
+        }
+        if name != "helpers.rs" {
+            assert!(
+                !source.contains("ProgressBar::new"),
+                "{name} must draw progress bars through the progress_bar helper"
+            );
+        }
+    }
+    assert_eq!(progress_bars, 1);
+    let helpers = include_str!("helpers.rs");
+    assert!(helpers.contains(".corner_radius(egui::CornerRadius::same(RADIUS_SMALL))"));
+}
+
+#[test]
 fn ui_themes_are_distinct_and_readable() {
     fn channel(value: u8) -> f32 {
         let c = value as f32 / 255.0;
@@ -339,6 +383,7 @@ fn ui_settings_round_trip_and_sanitize() {
         ambient_occlusion: false,
         reflections: false,
         raymarch: true,
+        ray_query: true,
         player_slim: true,
         player_turntable: true,
         player_idle: false,
@@ -382,6 +427,7 @@ fn ui_settings_defaults_max_graphics() {
     assert_eq!(defaults.fov, 62.0);
     assert!(!defaults.iso_enabled);
     assert!(!defaults.raymarch);
+    assert!(defaults.ray_query);
     let mut high = UiSettings {
         view_distance: 2,
         ..UiSettings::default()

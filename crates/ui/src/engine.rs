@@ -299,7 +299,7 @@ impl McseedrApp {
         self.update_checking = true;
         self.update_silent = silent;
         if !silent {
-            self.update_result = Some("Checking GitHub...".to_string());
+            self.update_result = Some("Checking GitHub for updates...".to_string());
         }
         self.update_available = false;
         let (tx, rx) = mpsc::channel();
@@ -487,6 +487,7 @@ impl McseedrApp {
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
             raymarch: self.raymarch,
+            ray_query: self.ray_query,
             player_slim: self.player_slim,
             player_turntable: self.player_turntable,
             player_idle: self.player_idle,
@@ -765,32 +766,18 @@ impl McseedrApp {
                     self.update_checking = false;
                     match result {
                         Ok(info) => {
+                            let text =
+                                update_result_text(env!("CARGO_PKG_VERSION"), &Ok(info.clone()));
                             self.update_available = info.newer;
                             self.update_url = info.url;
-                            self.update_result = Some(if info.newer {
-                                format!(
-                                    "Update available: {} (you have {})",
-                                    info.latest_version.as_deref().unwrap_or("new release"),
-                                    env!("CARGO_PKG_VERSION")
-                                )
-                            } else if let Some(latest) = &info.latest_version {
-                                format!(
-                                    "Up to date: latest tag or release is {} (you have {})",
-                                    latest,
-                                    env!("CARGO_PKG_VERSION")
-                                )
-                            } else if let Some(commit) = &info.commit {
-                                format!(
-                                    "No GitHub release or tag yet. Latest main commit: {commit}"
-                                )
-                            } else {
-                                format!("Up to date: you have {}", env!("CARGO_PKG_VERSION"))
-                            });
+                            self.update_result = Some(text);
                         }
                         Err(message) => {
                             if !self.update_silent {
-                                self.update_result =
-                                    Some(format!("Could not check for updates: {message}"));
+                                self.update_result = Some(update_result_text(
+                                    env!("CARGO_PKG_VERSION"),
+                                    &Err(message),
+                                ));
                             }
                         }
                     }
@@ -1644,6 +1631,8 @@ pub(super) fn batch_export_saved(
             client_jar: None,
             allow_download: false,
             threads: Some(2),
+            time: 0.0,
+            animate: false,
         };
         let status = match export(&config, |_| {}) {
             Ok(summary) if summary.failed.is_empty() && !summary.exported.is_empty() => {
