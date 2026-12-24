@@ -321,6 +321,18 @@ pub struct UiSettings {
     pub shadows: bool,
     pub ambient_occlusion: bool,
     pub reflections: bool,
+    pub water_preset: String,
+    pub water_resolved: String,
+    pub water_reflection_steps: f32,
+    pub water_reflection_rays: f32,
+    pub water_refraction_taps: f32,
+    pub water_wave_layers: f32,
+    pub water_wave_intensity: f32,
+    pub water_surface_detail: f32,
+    pub water_foam: f32,
+    pub water_underwater: f32,
+    pub water_distance: f32,
+    pub water_roughness: f32,
     pub raymarch: bool,
     pub ray_query: bool,
     pub player_slim: bool,
@@ -358,6 +370,18 @@ impl Default for UiSettings {
             shadows: true,
             ambient_occlusion: true,
             reflections: true,
+            water_preset: "auto".to_string(),
+            water_resolved: "cinematic".to_string(),
+            water_reflection_steps: 64.0,
+            water_reflection_rays: 3.0,
+            water_refraction_taps: 4.0,
+            water_wave_layers: 8.0,
+            water_wave_intensity: 1.0,
+            water_surface_detail: 1.0,
+            water_foam: 1.0,
+            water_underwater: 1.0,
+            water_distance: 1.0,
+            water_roughness: 0.05,
             raymarch: false,
             ray_query: true,
             player_slim: false,
@@ -396,6 +420,16 @@ impl UiSettings {
 
     pub fn sanitize(&mut self) {
         self.view_distance = self.view_distance.clamp(2, 8);
+        self.water_reflection_steps = self.water_reflection_steps.clamp(6.0, 96.0);
+        self.water_reflection_rays = self.water_reflection_rays.clamp(1.0, 4.0);
+        self.water_refraction_taps = self.water_refraction_taps.clamp(1.0, 4.0);
+        self.water_wave_layers = self.water_wave_layers.clamp(4.0, 8.0);
+        self.water_wave_intensity = self.water_wave_intensity.clamp(0.0, 1.5);
+        self.water_surface_detail = self.water_surface_detail.clamp(0.0, 1.5);
+        self.water_foam = self.water_foam.clamp(0.0, 1.5);
+        self.water_underwater = self.water_underwater.clamp(0.0, 1.0);
+        self.water_distance = self.water_distance.clamp(0.25, 1.0);
+        self.water_roughness = self.water_roughness.clamp(0.02, 0.35);
         if !self.time_of_day.is_finite() {
             self.time_of_day = 0.25;
         }

@@ -88,7 +88,7 @@ const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 158] = [
+const AUTOPLAY_STAGES: [(&str, f32); 177] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -129,7 +129,7 @@ const AUTOPLAY_STAGES: [(&str, f32); 158] = [
     ("biome-desert", 20.0),
     ("biome-badlands", 20.0),
     ("biome-jungle", 20.0),
-    ("biome-taiga", 20.0),
+    ("biome-taiga", 90.0),
     ("biome-ice-spikes", 20.0),
     ("biome-swamp", 20.0),
     ("biome-mushroom-fields", 20.0),
@@ -141,7 +141,7 @@ const AUTOPLAY_STAGES: [(&str, f32); 158] = [
     ("ghast-motion-sequence", 12.0),
     ("default-high-vista", 65.0),
     ("default-village-far", 26.0),
-    ("view-desert-farm", 35.0),
+    ("view-desert-farm", 90.0),
     ("view-desert-cactus", 35.0),
     ("cache-panel-clear", 150.0),
     ("view-desert-mushrooms", 35.0),
@@ -247,6 +247,25 @@ const AUTOPLAY_STAGES: [(&str, f32); 158] = [
     ("round124-gallery-variants-gear", 30.0),
     ("round124-gallery-toggles", 30.0),
     ("round125-gallery-bench", 10.0),
+    ("water-lake", 34.0),
+    ("water-lake-underwater", 34.0),
+    ("water-river", 34.0),
+    ("water-swamp", 34.0),
+    ("water-ocean", 34.0),
+    ("water-end", 34.0),
+    ("water-dusk", 34.0),
+    ("water-night", 34.0),
+    ("water-rain", 34.0),
+    ("water-seam", 34.0),
+    ("water-wave-a", 34.0),
+    ("water-wave-b", 34.0),
+    ("water-ocean-underwater", 34.0),
+    ("round126-lod-bench", 26.0),
+    ("round126-lod-high-vista", 120.0),
+    ("round126-lod-border-zoom", 120.0),
+    ("water-river-underwater", 34.0),
+    ("water-swamp-underwater", 34.0),
+    ("round126-lod-far-edge", 120.0),
 ];
 
 const PANELS: [(PanelKind, &str); 15] = [
@@ -498,6 +517,7 @@ struct Autoplay {
     profile_started: u64,
     profile_finished: u64,
     profile_uploaded: usize,
+    lod_bench_loaded: f32,
 }
 
 struct SearchDone {
@@ -662,6 +682,20 @@ struct McseedrApp {
     shadows: bool,
     ambient_occlusion: bool,
     reflections: bool,
+    water_preset: String,
+    water_resolved: mcseedr_renderer::WaterQuality,
+    water_reflection_steps: f32,
+    water_reflection_rays: f32,
+    water_refraction_taps: f32,
+    water_wave_layers: f32,
+    water_wave_intensity: f32,
+    water_surface_detail: f32,
+    water_foam: f32,
+    water_underwater: f32,
+    water_distance: f32,
+    water_roughness: f32,
+    water_auto_samples: VecDeque<f32>,
+    water_auto_skip: u32,
     raymarch: bool,
     ray_query: bool,
     camera_mode: CameraMode,
@@ -687,6 +721,7 @@ struct McseedrApp {
     walk_on_ground: bool,
     view_distance: i32,
     lod_enabled: bool,
+    lod_range: i32,
     fog_enabled: bool,
     animations: bool,
     chunk_animation: bool,
@@ -961,6 +996,20 @@ impl McseedrApp {
         let iso_goal_yaw = env_f64("MCSEEDR_ISO_YAW", ISO_DEFAULT_YAW, 0.0, 360.0);
         let iso_goal_pitch = env_f64("MCSEEDR_ISO_PITCH", ISO_DEFAULT_PITCH, -89.0, 89.0);
         let iso_goal_scale = env_f64("MCSEEDR_ISO_SCALE", ISO_DEFAULT_SCALE, 4.0, 400.0);
+        let water_preset = std::env::var("MCSEEDR_WATER_PRESET")
+            .ok()
+            .map(|value| value.trim().to_ascii_lowercase())
+            .filter(|value| {
+                value == "auto"
+                    || value == "custom"
+                    || mcseedr_renderer::WaterQuality::from_label(value).is_some()
+            })
+            .unwrap_or_else(|| prefs.water_preset.clone());
+        let water_resolved = mcseedr_renderer::WaterQuality::from_label(&water_preset)
+            .unwrap_or_else(|| {
+                mcseedr_renderer::WaterQuality::from_label(&prefs.water_resolved)
+                    .unwrap_or(mcseedr_renderer::WaterQuality::Cinematic)
+            });
         let autoplay = std::env::var_os("MCSEEDR_AUTOPLAY").map(|_| Autoplay {
             start: Instant::now(),
             stage: 0,
@@ -1005,6 +1054,7 @@ impl McseedrApp {
             profile_started: 0,
             profile_finished: 0,
             profile_uploaded: 0,
+            lod_bench_loaded: 0.0,
         });
         let mut app = Self {
             autoplay,
@@ -1126,6 +1176,20 @@ impl McseedrApp {
             shadows,
             ambient_occlusion,
             reflections,
+            water_preset,
+            water_resolved,
+            water_reflection_steps: prefs.water_reflection_steps,
+            water_reflection_rays: prefs.water_reflection_rays,
+            water_refraction_taps: prefs.water_refraction_taps,
+            water_wave_layers: prefs.water_wave_layers,
+            water_wave_intensity: prefs.water_wave_intensity,
+            water_surface_detail: prefs.water_surface_detail,
+            water_foam: prefs.water_foam,
+            water_underwater: prefs.water_underwater,
+            water_distance: prefs.water_distance,
+            water_roughness: prefs.water_roughness,
+            water_auto_samples: VecDeque::new(),
+            water_auto_skip: 0,
             raymarch,
             ray_query,
             camera_mode: CameraMode::Orbit,
@@ -1151,6 +1215,7 @@ impl McseedrApp {
             walk_on_ground: false,
             view_distance: prefs.view_distance,
             lod_enabled: prefs.lod_enabled,
+            lod_range: prefs.lod_range,
             fog_enabled: prefs.fog_enabled,
             animations: prefs.animations,
             chunk_animation: if autoplay_mode {
@@ -1477,6 +1542,21 @@ fn main() -> eframe::Result {
             "round124-gallery-gear" => Some(154),
             "round124-gallery-variants-gear" => Some(155),
             "round124-gallery-toggles" => Some(156),
+            "water-lake" => Some(158),
+            "water-lake-underwater" => Some(159),
+            "water-river" => Some(160),
+            "water-swamp" => Some(161),
+            "water-ocean" => Some(162),
+            "water-end" => Some(163),
+            "water-dusk" => Some(164),
+            "water-night" => Some(165),
+            "water-rain" => Some(166),
+            "water-seam" => Some(167),
+            "water-wave-a" => Some(168),
+            "water-wave-b" => Some(169),
+            "water-ocean-underwater" => Some(170),
+            "water-river-underwater" => Some(174),
+            "water-swamp-underwater" => Some(175),
             other => other.parse::<usize>().ok(),
         };
         let Some(stage) = stage else {

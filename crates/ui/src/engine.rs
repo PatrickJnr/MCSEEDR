@@ -439,6 +439,21 @@ impl McseedrApp {
                 self.jar_path().display()
             ));
         }
+        if std::env::var_os("MCSEEDR_START_WATER").is_some() && self.world_active {
+            self.camera_mode = CameraMode::Orbit;
+            self.orbit_target = [2068.0, 63.5, -2037.0];
+            self.orbit_goal_target = [2068.0, 63.5, -2037.0];
+            self.orbit_yaw = 35.0;
+            self.orbit_goal_yaw = 35.0;
+            self.orbit_pitch = 18.0;
+            self.orbit_goal_pitch = 18.0;
+            self.orbit_distance = 22.0;
+            self.orbit_goal_distance = 22.0;
+            self.time_of_day = 0.25;
+            self.time_cycle = false;
+            self.weather = false;
+            self.pending_auto_y = false;
+        }
         self.refresh_map_key(ctx);
     }
 
@@ -494,6 +509,7 @@ impl McseedrApp {
             theme: self.theme,
             view_distance: self.view_distance,
             lod_enabled: self.lod_enabled,
+            lod_range: self.lod_range,
             fog_enabled: self.fog_enabled,
             animations: self.animations,
             chunk_animation: self.chunk_animation,
@@ -511,6 +527,18 @@ impl McseedrApp {
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
             reflections: self.reflections,
+            water_preset: self.water_preset.clone(),
+            water_resolved: self.water_resolved.label().to_string(),
+            water_reflection_steps: self.water_reflection_steps,
+            water_reflection_rays: self.water_reflection_rays,
+            water_refraction_taps: self.water_refraction_taps,
+            water_wave_layers: self.water_wave_layers,
+            water_wave_intensity: self.water_wave_intensity,
+            water_surface_detail: self.water_surface_detail,
+            water_foam: self.water_foam,
+            water_underwater: self.water_underwater,
+            water_distance: self.water_distance,
+            water_roughness: self.water_roughness,
             raymarch: self.raymarch,
             ray_query: self.ray_query,
             player_slim: self.player_slim,
@@ -631,6 +659,8 @@ impl McseedrApp {
                     self.textures.clone(),
                 );
                 self.world_active = true;
+                self.water_auto_skip = 0;
+                self.water_auto_samples.clear();
                 self.reset_camera_home();
                 self.pending_auto_y = true;
                 if let Some(position) = saved_position {
@@ -713,6 +743,8 @@ impl McseedrApp {
                         self.textures.clone(),
                     );
                     self.world_active = true;
+                    self.water_auto_skip = 0;
+                    self.water_auto_samples.clear();
                 } else {
                     self.streamer.stop();
                     self.world_active = false;
@@ -1546,6 +1578,59 @@ impl McseedrApp {
             .clamp(0.0005, 0.25);
         self.last_frame = Some(now);
         self.frame_ms = dt * 1000.0;
+        let auto_probe = std::env::var_os("MCSEEDR_AUTO_PROBE").is_some();
+        if self.water_preset == "auto"
+            && self.world_active
+            && (self.autoplay.is_none() || auto_probe)
+        {
+            if auto_probe && !self.bench_reloaded {
+                self.bench_reloaded = true;
+                eprintln!(
+                    "WATER AUTO start preset={} resolved={}",
+                    self.water_preset,
+                    self.water_resolved.label()
+                );
+            }
+            let settled = self.stream_status.near_total > 0
+                && self.stream_status.near_loaded >= self.stream_status.near_total
+                && self.stream_status.lod_loaded >= self.stream_status.lod_total
+                && !self.stream_status.busy;
+            if self.water_auto_skip < mcseedr_renderer::AUTO_WARMUP_FRAMES {
+                self.water_auto_skip += 1;
+                if auto_probe && self.water_auto_skip == mcseedr_renderer::AUTO_WARMUP_FRAMES {
+                    eprintln!(
+                        "WATER AUTO warmup_done frames={} resolved={}",
+                        self.water_auto_skip,
+                        self.water_resolved.label()
+                    );
+                }
+            } else if settled {
+                self.water_auto_samples.push_back(self.frame_ms);
+            } else {
+                self.water_auto_samples.clear();
+            }
+            if self.water_auto_samples.len() >= 180 {
+                let mut samples: Vec<f32> = self.water_auto_samples.drain(..).collect();
+                samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let p95 = samples[((samples.len() as f32 * 0.95) as usize).min(samples.len() - 1)];
+                let chosen = mcseedr_renderer::auto_preset_for_p95(p95, self.water_resolved);
+                if auto_probe {
+                    eprintln!(
+                        "WATER AUTO p95_ms={:.2} before={} chosen={}",
+                        p95,
+                        self.water_resolved.label(),
+                        chosen.label()
+                    );
+                }
+                if chosen != self.water_resolved || auto_probe {
+                    self.water_resolved = chosen;
+                    self.save_ui_settings();
+                    if auto_probe {
+                        eprintln!("WATER AUTO saved resolved={}", self.water_resolved.label());
+                    }
+                }
+            }
+        }
         if self.time_cycle && self.animations && self.autoplay.is_none() {
             let previous = self.time_of_day;
             self.time_of_day = (self.time_of_day + dt / 1200.0).rem_euclid(1.0);
@@ -1554,9 +1639,24 @@ impl McseedrApp {
             }
         }
         if let Some(autoplay) = &mut self.autoplay {
-            let warming = autoplay.stage == 86 && autoplay.start.elapsed().as_secs_f32() < 7.0;
-            if !warming {
-                autoplay.frames.push(dt);
+            if autoplay.stage == 171 {
+                let loaded = self.stream_status.near_total > 0
+                    && self.stream_status.near_loaded >= self.stream_status.near_total
+                    && self.stream_status.lod_loaded >= self.stream_status.lod_total;
+                if loaded {
+                    autoplay.lod_bench_loaded += dt;
+                    if autoplay.lod_bench_loaded > 2.0 {
+                        autoplay.frames.push(dt);
+                    }
+                } else {
+                    autoplay.lod_bench_loaded = 0.0;
+                    autoplay.frames.clear();
+                }
+            } else {
+                let warming = autoplay.stage == 86 && autoplay.start.elapsed().as_secs_f32() < 7.0;
+                if !warming {
+                    autoplay.frames.push(dt);
+                }
             }
         }
         if self.world_active && self.continuous {
@@ -1579,6 +1679,7 @@ impl McseedrApp {
                 center,
                 self.view_distance,
                 self.lod_enabled,
+                self.lod_range,
                 cut,
                 self.lighting_mode,
             );

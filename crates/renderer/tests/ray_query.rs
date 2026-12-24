@@ -252,6 +252,9 @@ fn frame_globals(
         animate: false,
         chunk_animation: false,
         underwater: false,
+        water_tint: [0.247, 0.463, 0.894],
+        water_fog_color: [0.02, 0.02, 0.2],
+        water_clock: 0.0,
         camera_forward: [
             basis.forward[0] as f32,
             basis.forward[1] as f32,
@@ -305,6 +308,7 @@ fn frame_globals(
         shadows: true,
         ssao: false,
         reflections: false,
+        water: mcseedr_renderer::WaterParams::default(),
         raymarch: true,
     }
 }

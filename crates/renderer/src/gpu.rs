@@ -1,7 +1,7 @@
 use crate::camera::Camera;
 use crate::mesh::Vertex;
 use crate::raymarch::RaymarchWorld;
-use crate::voxel::{GpuChunkMesh, sort_translucent_indices};
+use crate::voxel::{GpuChunkMesh, GpuMesh, sort_translucent_indices};
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{AtlasAnimation, AtlasImage};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -68,6 +68,11 @@ struct Globals {
     shadow_params: [f32; 4],
     light_data: [f32; 4],
     particle_data: [f32; 4],
+    water_a: [f32; 4],
+    water_b: [f32; 4],
+    water_c: [f32; 4],
+    water_tint: [f32; 4],
+    water_fog: [f32; 4],
 }
 
 #[repr(C)]
@@ -240,6 +245,14 @@ struct PostUniform {
     view_proj: [[f32; 4]; 4],
     camera: [f32; 4],
     sky: [f32; 4],
+    water_a: [f32; 4],
+    water_b: [f32; 4],
+    water_c: [f32; 4],
+    water_fog: [f32; 4],
+    sky_low: [f32; 4],
+    sun: [f32; 4],
+    moon: [f32; 4],
+    water_tint: [f32; 4],
 }
 
 #[repr(C)]
@@ -299,6 +312,11 @@ struct Globals {
     shadow_params: vec4<f32>,
     light_data: vec4<f32>,
     particle_data: vec4<f32>,
+    water_a: vec4<f32>,
+    water_b: vec4<f32>,
+    water_c: vec4<f32>,
+    water_tint: vec4<f32>,
+    water_fog: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -334,6 +352,8 @@ struct VoxelOut {
     @location(6) settle: f32,
     @location(7) fade: f32,
     @location(8) near: f32,
+    @location(9) attrs: vec4<f32>,
+    @location(10) flow: vec4<f32>,
 };
 
 fn rotate_x_pivot(p: vec3<f32>, pivot: vec3<f32>, a: f32) -> vec3<f32> {
@@ -571,6 +591,8 @@ fn voxel_vertex(
     out.settle = settle;
     out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
     out.near = near;
+    out.attrs = vec4<f32>(0.0);
+    out.flow = vec4<f32>(0.0);
     return out;
 }
 
@@ -723,6 +745,8 @@ fn vs_voxel(
     out.settle = settle;
     out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
     out.near = near;
+    out.attrs = vec4<f32>(0.0);
+    out.flow = vec4<f32>(0.0);
     return out;
 }
 
@@ -1104,21 +1128,84 @@ fn fs_voxel_translucent(in: VoxelOut) -> @location(0) vec4<f32> {
     return vec4<f32>(min(lit, vec3<f32>(1.0)), alpha);
 }
 
+@vertex
+fn vs_water(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) anim: f32,
+    @location(4) light: f32,
+    @location(5) glow: f32,
+    @location(6) anim_pivot: vec3<f32>,
+    @location(7) anim_parent: vec3<f32>,
+) -> VoxelOut {
+    var world = chunk.offset.xyz + position;
+    let attrs = vec4<f32>(anim_pivot.xyz, anim_parent.x);
+    world = water_displace(world, attrs, globals.water_a, globals.water_b, globals.env.y);
+    let settle = clamp(chunk.anim.x, 0.0, 1.0);
+    let leave = clamp(chunk.anim.y, 0.0, 1.0);
+    let center = vec3<f32>(chunk.offset.x + 8.0, globals.camera_rel.y, chunk.offset.z + 8.0);
+    let dist = length(center - globals.camera_rel.xyz);
+    let near = 1.0 - smoothstep(20.0, 120.0, dist);
+    if (settle < 0.999) {
+        let ease = settle * settle * settle * (settle * (settle * 6.0 - 15.0) + 10.0);
+        world.y -= (1.0 - ease) * mix(0.5, 3.6, near);
+    }
+    var out: VoxelOut;
+    out.clip = globals.view_proj * vec4<f32>(world, 1.0);
+    out.color = color;
+    out.rel = world;
+    out.uv = uv;
+    out.anim = anim;
+    let sky_level = clamp(light * globals.light_data.x, 0.0, 1.0);
+    let block_level = clamp(glow, 0.0, 1.0);
+    out.light = sky_level / (4.0 - 3.0 * sky_level);
+    out.glow = block_level / (4.0 - 3.0 * block_level);
+    out.settle = settle;
+    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
+    out.near = near;
+    out.attrs = attrs;
+    out.flow = vec4<f32>(anim_parent.x, 0.0, 0.0, 0.0);
+    return out;
+}
+
+struct WaterOut {
+    @location(0) base: vec4<f32>,
+    @location(1) geom: vec4<f32>,
+};
+
 @fragment
-fn fs_water_mask(in: VoxelOut) -> @location(0) vec4<f32> {
+fn fs_water_surface(in: VoxelOut) -> WaterOut {
     if (in.fade < 0.999 && bayer4(in.clip.xy) >= in.fade) {
         discard;
     }
-    if (globals.effects.x < 0.5 || in.anim <= 1.5 || in.anim >= 2.5) {
+    if (in.anim <= 1.5 || in.anim >= 2.5) {
         discard;
     }
+    let tex = textureSampleLevel(atlas_texture, atlas_sampler, in.uv, 0.0);
+    let alpha = tex.a * in.color.a;
+    if (alpha < 0.01) {
+        discard;
+    }
+    var base = tex.rgb * in.color.rgb;
+    let sky_tint = clamp(globals.light_data.yzw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
+    let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(in.light)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
+    let raw_glow = clamp(in.glow, 0.0, 1.0);
+    let glow_curve = raw_glow / (4.0 - 3.0 * raw_glow);
+    let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow_curve, vec3<f32>(0.0), vec3<f32>(1.0));
+    base = base * pow(clamp(sky_base + block_light, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(light_gamma));
     let view = normalize(globals.camera_rel.xyz - in.rel);
-    let n = face_normal(dpdx(in.rel), dpdy(in.rel), view);
-    if (n.y <= 0.35) {
-        discard;
-    }
+    let geom = face_normal(dpdx(in.rel), dpdy(in.rel), view);
+    let n = water_normal(in.rel.xz, geom, in.attrs, globals.water_a, globals.water_b, globals.env.y);
+    let depth_scale = water_depth_scale(in.attrs.x, in.attrs.y);
+    let world_wave = water_wave_surface(in.rel.xz, depth_scale, globals.water_a, globals.water_b, globals.env.y);
+    let foam = water_foam(in.rel.xz, in.attrs.x, in.attrs.y, world_wave.w, globals.water_b.z, globals.water_a.x, globals.env.y);
     let ndc_z = clamp(in.clip.z / max(in.clip.w, 1e-5), 0.0, 1.0);
-    return vec4<f32>(n.x, n.z, ndc_z, 1.0);
+    var out: WaterOut;
+    out.base = vec4<f32>(base, 0.05 + foam * 0.9);
+    out.geom = vec4<f32>(n, ndc_z);
+    return out;
 }
 
 struct SkyOut {
@@ -1564,6 +1651,14 @@ struct PostU {
     view_proj: mat4x4<f32>,
     camera: vec4<f32>,
     sky: vec4<f32>,
+    water_a: vec4<f32>,
+    water_b: vec4<f32>,
+    water_c: vec4<f32>,
+    water_fog: vec4<f32>,
+    sky_low: vec4<f32>,
+    sun: vec4<f32>,
+    moon: vec4<f32>,
+    water_tint: vec4<f32>,
 };
 
 @group(0) @binding(0) var scene_texture: texture_2d<f32>;
@@ -1573,6 +1668,7 @@ struct PostU {
 @group(0) @binding(4) var<uniform> post: PostU;
 @group(0) @binding(5) var depth_texture: texture_depth_multisampled_2d;
 @group(0) @binding(6) var water_texture: texture_2d<f32>;
+@group(0) @binding(7) var water_geom_texture: texture_2d<f32>;
 
 struct BlitOut {
     @builtin(position) clip: vec4<f32>,
@@ -1690,92 +1786,248 @@ fn world_from_uv(uv: vec2<f32>, depth: f32) -> vec3<f32> {
     return h.xyz / h.w;
 }
 
-fn reflection_color(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+fn water_depth_at(uv: vec2<f32>) -> f32 {
+    let dims = vec2<f32>(textureDimensions(depth_texture));
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let px = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+    return textureLoad(depth_texture, px, 0);
+}
+
+fn water_scene_at(uv: vec2<f32>, blur: f32) -> vec3<f32> {
+    let dims = vec2<f32>(textureDimensions(scene_texture));
+    let c = clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0));
+    if (blur <= 0.0001) {
+        return textureSampleLevel(scene_texture, scene_sampler, c, 0.0).rgb;
+    }
+    let r = vec2<f32>(blur) / dims;
+    var sum = textureSampleLevel(scene_texture, scene_sampler, c, 0.0).rgb * 0.4;
+    sum += textureSampleLevel(scene_texture, scene_sampler, clamp(c + vec2<f32>(r.x, r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.15;
+    sum += textureSampleLevel(scene_texture, scene_sampler, clamp(c + vec2<f32>(-r.x, r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.15;
+    sum += textureSampleLevel(scene_texture, scene_sampler, clamp(c + vec2<f32>(r.x, -r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.15;
+    sum += textureSampleLevel(scene_texture, scene_sampler, clamp(c + vec2<f32>(-r.x, -r.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.15;
+    return sum;
+}
+
+fn water_ssr(origin: vec3<f32>, dir: vec3<f32>, roughness: f32, jitter: vec2<f32>) -> vec4<f32> {
     let dims = vec2<f32>(textureDimensions(scene_texture));
     let max_px = vec2<i32>(dims) - vec2<i32>(1);
-    let spx = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
-    let w = textureLoad(water_texture, spx, 0);
-    if (w.a < 0.5) {
-        return base;
-    }
-    let inv_a = 1.0 / max(w.a, 0.001);
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    let hp = post.inv_view_proj * vec4<f32>(ndc, clamp(w.b * inv_a, 0.0, 0.9999), 1.0);
-    let point = hp.xyz / hp.w;
-    let cam = post.camera.xyz;
-    let to_point = point - cam;
-    let dist = length(to_point);
-    if (dist < 0.001) {
-        return base;
-    }
-    let v = to_point / dist;
-    let nx = w.r * inv_a;
-    let nz = w.g * inv_a;
-    let ny = sqrt(max(0.05, 1.0 - nx * nx - nz * nz));
-    let n = normalize(vec3<f32>(nx, ny, nz));
-    let ndv = clamp(dot(-v, n), 0.0, 1.0);
-    let fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 5.0);
-    let soft = clamp((dist - 6.0) / 54.0, 0.0, 1.0);
-    let strength = clamp(0.12 + fresnel * 0.8, 0.0, 0.74) * mix(1.0, 0.82, soft);
-    let r = reflect(v, n);
-    if (r.y < 0.01) {
-        return base;
-    }
-    var t = 0.3;
-    var hit = false;
-    var hit_uv = uv;
-    var edge = 1.0;
-    for (var i = 0; i < 28; i = i + 1) {
-        let pos = point + r * t;
+    let steps = i32(clamp(post.water_c.y, 6.0, 96.0));
+    let roughness_blur = roughness * roughness * 42.0 + 1.0;
+    var acc = vec3<f32>(0.0);
+    var weight = 0.0;
+    var t = 0.26;
+    for (var i = 0; i < steps; i = i + 1) {
+        let pos = origin + dir * t + vec3<f32>(jitter.x, 0.0, jitter.y) * t * 0.01;
         let clip = post.view_proj * vec4<f32>(pos, 1.0);
         if (clip.w <= 0.0001) {
-            edge = 0.0;
             break;
         }
-        let pndc = clip.xyz / clip.w;
-        let puv = vec2<f32>(pndc.x * 0.5 + 0.5, 0.5 - pndc.y * 0.5);
-        if (puv.x < 0.0 || puv.x > 1.0 || puv.y < 0.0 || puv.y > 1.0) {
-            edge = 0.0;
+        let ndc = clip.xyz / clip.w;
+        let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
             break;
         }
-        let pp = clamp(vec2<i32>(puv * dims), vec2<i32>(0), max_px);
-        let sd = textureLoad(depth_texture, pp, 0);
-        if (sd < 0.99999 && pndc.z > sd) {
-            let scene_pos = world_from_uv(puv, sd);
-            let tol = 0.35 + t * 0.045;
-            if (length(scene_pos - pos) < tol) {
-                hit = true;
-                hit_uv = puv;
-                break;
+        let px = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+        let sd = textureLoad(depth_texture, px, 0);
+        if (sd < 0.99999 && ndc.z > sd && ndc.z - sd < 0.02 + t * 0.0006) {
+            let scene_pos = world_from_uv(uv, sd);
+            let gap = length(scene_pos - pos);
+            let tol = 0.30 + t * 0.055;
+            if (gap < tol) {
+                let edge = smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+                let c = water_scene_at(uv, roughness_blur * (0.45 + t * 0.012));
+                acc += c * edge;
+                weight += edge;
+                if (weight >= 0.99) {
+                    break;
+                }
             }
         }
-        t = t + 0.35 + t * 0.075;
-        if (t > 56.0) {
+        t = t + 0.22 + t * 0.105;
+        if (t > 72.0 * post.water_a.w) {
             break;
         }
     }
-    var reflected = base;
-    if (hit) {
-        edge = smoothstep(0.0, 0.10, min(min(hit_uv.x, 1.0 - hit_uv.x), min(hit_uv.y, 1.0 - hit_uv.y)));
-        let rad = (0.6 + soft * 3.4 + dist * 0.02) / dims;
-        let c0 = textureSampleLevel(scene_texture, scene_sampler, hit_uv, 0.0).rgb;
-        let c1 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv + vec2<f32>(rad.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-        let c2 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv - vec2<f32>(rad.x, 0.0), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-        let c3 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv + vec2<f32>(0.0, rad.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-        let c4 = textureSampleLevel(scene_texture, scene_sampler, clamp(hit_uv - vec2<f32>(0.0, rad.y), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
-        reflected = c0 * 0.36 + (c1 + c2 + c3 + c4) * 0.16;
-    } else {
-        reflected = mix(base, post.sky.rgb, clamp(0.35 + r.y * 0.45, 0.0, 0.8));
-        edge = 0.65;
+    return vec4<f32>(acc, weight);
+}
+
+fn water_reflection(uv: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, view: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let rays = i32(clamp(post.water_c.z, 1.0, 3.0));
+    let tangent = normalize(cross(n, vec3<f32>(0.31, 0.0, 0.95)));
+    let bitangent = cross(n, tangent);
+    let seed = fract(sin(dot(uv * vec2<f32>(1283.1, 735.7), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    let sun_light = normalize(post.sun.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let moon_light = normalize(post.moon.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+    var reflected = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0; i < 3; i = i + 1) {
+        if (i >= rays) {
+            break;
+        }
+        let a = seed * 6.2831853 + f32(i) * 2.39996;
+        let spread = roughness * (0.35 + f32(i) * 0.25);
+        let dn = normalize(n + tangent * cos(a) * spread + bitangent * sin(a) * spread);
+        let r = reflect(view, dn);
+        if (r.y <= 0.02) {
+            let fallback = mix(post.sky_low.rgb, water_scatter(post.water_tint.rgb, post.water_fog.rgb), 0.5) * 0.3;
+            reflected += fallback;
+            total += 1.0;
+            continue;
+        }
+        var sample = vec3<f32>(0.0);
+        var weight = 0.0;
+        if (post.flags.w > 0.5) {
+            let hit = water_ssr(origin + n * 0.035, r, roughness, vec2<f32>(cos(a), sin(a)));
+            sample = hit.rgb;
+            weight = hit.a;
+        }
+        let sky = water_sky(r, post.sky.rgb, post.sky_low.rgb, post.sun.xyz, post.sun.w, post.moon.xyz, post.moon.w);
+        let col = mix(sky, sample / max(weight, 0.001), clamp(weight, 0.0, 1.0) * 0.92);
+        reflected += col;
+        total += 1.0;
     }
-    return mix(base, reflected, strength * edge);
+    let spec_sun = water_glint(n, view, sun_light, 0.05 + roughness * 0.25, 7.0 * post.sun.w);
+    let spec_moon = water_glint(n, view, moon_light, 0.05 + roughness * 0.25, 3.2 * post.moon.w);
+    return reflected / max(total, 1.0) + vec3<f32>(1.0, 0.92, 0.78) * spec_sun + vec3<f32>(0.8, 0.88, 1.0) * spec_moon;
+}
+
+fn water_composite(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let dims = vec2<f32>(textureDimensions(scene_texture));
+    let max_px = vec2<i32>(dims) - vec2<i32>(1);
+    let px = clamp(vec2<i32>(uv * dims), vec2<i32>(0), max_px);
+    let w = textureLoad(water_texture, px, 0);
+    if (w.a < 0.01) {
+        return base;
+    }
+    let jar = max(w.rgb, vec3<f32>(0.0));
+    let g = textureLoad(water_geom_texture, px, 0);
+    let foam_attr = clamp((w.a - 0.05) / 0.9, 0.0, 1.0);
+    let water_z = clamp(g.w, 0.0, 0.9999);
+    let water_pos = world_from_uv(uv, water_z);
+    let cam = post.camera.xyz;
+    let to_water = water_pos - cam;
+    let wdist = max(length(to_water), 0.001);
+    let view = to_water / wdist;
+    let t = post.water_a.x;
+    let weather = post.water_tint.a;
+    let tint = post.water_tint.rgb;
+    let fog = post.water_fog.rgb;
+    let from_below = post.water_fog.a > 0.5;
+    let geom_n = normalize(g.xyz);
+    let micro = water_micro_slope(water_pos.xz, post.water_a, post.water_b, weather);
+    let n_up = normalize(vec3<f32>(geom_n.x - micro.x * 0.85, max(geom_n.y, 0.2), geom_n.z - micro.y * 0.85));
+    let roughness = clamp(post.water_c.x + foam_attr * 0.12, 0.02, 0.4);
+    let light_scale = 0.28 + 0.82 * clamp(post.sun.w + 0.12, 0.0, 1.15);
+    let body = water_scatter(tint, fog) * (0.62 + light_scale * 0.5) * (0.75 + post.water_b.w * 0.25) + jar * 0.1;
+    if (from_below) {
+        let cos_i = clamp(dot(view, n_up), 0.0, 1.0);
+        let sin_t2 = (1.0 - cos_i * cos_i) / (1.333 * 1.333);
+        if (sin_t2 >= 1.0) {
+            let r_dir = reflect(view, n_up);
+            var sample = body * 0.7;
+            if (post.flags.w > 0.5) {
+                let hit = water_ssr(water_pos + n_up * 0.03, r_dir, roughness, vec2<f32>(0.0));
+                if (hit.a > 0.01) {
+                    sample = mix(sample, hit.rgb / max(hit.a, 0.001), clamp(hit.a, 0.0, 1.0) * 0.65);
+                }
+            }
+            return clamp(sample, vec3<f32>(0.0), vec3<f32>(4.0));
+        }
+        let cos_t = sqrt(max(1.0 - sin_t2, 0.0));
+        let eta = 1.333;
+        let refr_dir = normalize(eta * view + (cos_t - eta * cos_i) * n_up);
+        let sun_light = normalize(post.sun.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+        let moon_light = normalize(post.moon.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+        let sky = water_sky(refr_dir, post.sky.rgb, post.sky_low.rgb, sun_light, post.sun.w, moon_light, post.moon.w);
+        let fres = clamp(water_fresnel(cos_i, 0.02), 0.0, 1.0);
+        let sky_t = sky * (0.42 + 0.36 * tint) + tint * light_scale * 0.24;
+        let body_t = body * 1.1 + tint * light_scale * 0.16;
+        let ceiling = mix(sky_t, body_t, fres);
+        return clamp(ceiling, vec3<f32>(0.0), vec3<f32>(4.0));
+    }
+    let n = n_up;
+    let ndv = clamp(dot(n, -view), 0.0, 1.0);
+    let scene_z = water_depth_at(uv);
+    let scene_pos = world_from_uv(uv, min(scene_z, 0.9999));
+    let scene_dist = length(scene_pos - cam);
+    let behind = max(scene_dist - wdist, 0.0);
+    var refr = base;
+    var occl = 0.0;
+    if (behind > 0.002) {
+        let distort = clamp(0.075 / (wdist * 0.12 + 1.0), 0.004, 0.06) * (1.0 - exp(-behind * 1.8)) * exp(-behind * 0.045);
+        let base_off = vec2<f32>(n.x, n.z) * distort;
+        let taps = i32(clamp(post.water_c.w, 1.0, 4.0));
+        var acc = vec3<f32>(0.0);
+        var count = 0.0;
+        for (var i = 0; i < 4; i = i + 1) {
+            if (i >= taps) {
+                break;
+            }
+            let ang = f32(i) * 1.5707963;
+            let off = base_off * (1.0 + f32(i) * 0.32) + vec2<f32>(cos(ang), sin(ang)) * distort * 0.22;
+            let ruv = clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0));
+            let rz = water_depth_at(ruv);
+            if (rz < water_z - 0.0002) {
+                continue;
+            }
+            acc += textureSampleLevel(scene_texture, scene_sampler, ruv, 0.0).rgb;
+            count += 1.0;
+        }
+        occl = clamp(1.0 - count / f32(taps), 0.0, 1.0);
+        if (count > 0.0) {
+            refr = acc / count;
+            let trans = water_absorb(behind, tint);
+            refr = refr * trans + body * (vec3<f32>(1.0) - trans);
+        } else {
+            let trans = water_absorb(behind, tint);
+            refr = base * trans + body * (vec3<f32>(1.0) - trans);
+        }
+    } else {
+        let trans = water_absorb(0.4, tint);
+        refr = base * trans + body * (vec3<f32>(1.0) - trans);
+    }
+    let fresnel = clamp(water_fresnel(ndv, 0.02), 0.0, 1.0);
+    let reflected = water_reflection(uv, water_pos, n, view, roughness);
+    var result = mix(refr, reflected, fresnel);
+    let bed_depth = behind * max(abs(view.y), 0.12);
+    let foam_shore = water_foam(water_pos.xz, bed_depth, 1.0, foam_attr, post.water_b.z, t, weather);
+    let foam_edge = occl * post.water_b.z * (0.35 + 0.45 * water_noise(water_pos.xz * 2.3 + vec2<f32>(t * 0.3, -t * 0.2)));
+    let foam = clamp(max(foam_shore, foam_edge), 0.0, 1.0);
+    let foam_colour = vec3<f32>(0.88, 0.93, 0.96) * (0.5 + 0.5 * clamp(light_scale, 0.0, 1.0));
+    result = mix(result, foam_colour, foam * 0.88);
+    return clamp(result, vec3<f32>(0.0), vec3<f32>(4.0));
+}
+
+fn underwater_view(uv: vec2<f32>, base: vec3<f32>) -> vec3<f32> {
+    let t = post.water_a.x;
+    let wobble = vec2<f32>(sin(uv.y * 34.0 + t * 1.7), cos(uv.x * 41.0 - t * 1.3)) * 0.0018;
+    let distorted = textureSampleLevel(scene_texture, scene_sampler, clamp(uv + wobble, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb;
+    let d = water_depth_at(uv);
+    let wp = world_from_uv(uv, min(d, 0.9999));
+    let sun = max(post.sun.w, 0.08);
+    let caustic = water_caustic(wp.xz + wp.y * vec2<f32>(0.31, 0.17), t, post.water_b.w) * sun;
+    let lit = distorted * (1.0 + caustic * 0.6);
+    let dist = length(wp - post.camera.xyz);
+    let span = max(post.extra.y - post.extra.x, 1.0);
+    let t_fog = clamp((dist - post.extra.x) / span, 0.0, 1.0);
+    let fog_amt = clamp(pow(t_fog, 0.65) * 1.05 + 0.2, 0.0, 0.94);
+    let fog_colour = post.water_fog.rgb * 1.25 + post.water_tint.rgb * 0.08 + vec3<f32>(0.0, 0.006, 0.012);
+    let sun_dir = normalize(post.sun.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let ray = normalize(wp - post.camera.xyz);
+    let shaft_noise = water_fbm(wp.xz * 0.33 + wp.y * vec2<f32>(0.21, -0.17) + vec2<f32>(t * 0.07, -t * 0.05), 2);
+    let shaft = pow(max(dot(ray, sun_dir), 0.0), 4.0) * (0.35 + 0.65 * shaft_noise) * sun * 0.45;
+    let result = lit * (1.0 - fog_amt) + fog_colour * fog_amt + fog_colour * shaft + lit * caustic * 0.2 * (1.0 - fog_amt);
+    return clamp(result, vec3<f32>(0.0), vec3<f32>(4.0));
 }
 
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
     var base = textureSampleLevel(scene_texture, scene_sampler, in.uv, 0.0).rgb;
-    if (post.flags.w > 0.5) {
-        base = reflection_color(in.uv, base);
+    if (post.water_fog.a > 0.5) {
+        base = underwater_view(in.uv, base);
+    }
+    if (post.water_c.w > 0.0) {
+        base = water_composite(in.uv, base);
     }
     var color = base;
     let bloom_strength = post.flags.y;
@@ -1837,6 +2089,11 @@ struct Globals {
     shadow_params: vec4<f32>,
     light_data: vec4<f32>,
     particle_data: vec4<f32>,
+    water_a: vec4<f32>,
+    water_b: vec4<f32>,
+    water_c: vec4<f32>,
+    water_tint: vec4<f32>,
+    water_fog: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -3351,9 +3608,16 @@ fn apply_fog(lit: vec3<f32>, rel: vec3<f32>) -> vec3<f32> {
     let span = max(globals.params.y - globals.params.x, 0.001);
     let t = clamp((dist - globals.params.x) / span, 0.0, 1.0);
     let underwater = globals.fog_color.a > 0.5;
-    let fog = select(t * t, clamp(t * 1.8, 0.0, 1.0), underwater);
+    let fog = select(t * t, clamp(pow(t, 0.65) * 1.05 + 0.15, 0.0, 0.94), underwater);
     let fog_rgb = globals.fog_color.rgb;
-    var out = mix(lit, fog_rgb, fog);
+    let uw_fog = globals.water_fog.rgb * 1.25 + globals.water_tint.rgb * 0.08 + vec3<f32>(0.0, 0.006, 0.012);
+    var caustic_lit = lit;
+    if (underwater) {
+        let clock = globals.water_a.x;
+        let c = water_caustic(rel.xz + rel.y * vec2<f32>(0.31, 0.17), clock, globals.water_b.w) * clamp(globals.sun_data.w, 0.08, 1.0);
+        caustic_lit = lit * (1.0 + c * 0.6);
+    }
+    var out = mix(caustic_lit, select(fog_rgb, uw_fog, underwater), fog);
     if (globals.effects.x > 0.5 && !underwater) {
         let dir = normalize(delta + vec3<f32>(1e-5, 0.0, 0.0));
         let sun_dir = normalize(globals.sun_data.xyz + vec3<f32>(1e-5, 0.0, 0.0));
@@ -3597,8 +3861,84 @@ fn cs_raytrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (hit_water.hit && hit_water.t < nearest_t) {
         let rel = origin + dir * hit_water.t;
         let mat = materials[hit_water.mat];
-        let lit = apply_fog(shade_hit(mat, hit_water, rel, -dir, true), rel);
-        color = mix(color, lit, 0.69);
+        let tex = material_color(mat, face_from_normal(vec3<f32>(0.0, 1.0, 0.0)), fract(rel), true);
+        let lit_base = tex * 0.82;
+        let tint = globals.water_tint.rgb;
+        let fog = globals.water_fog.rgb;
+        let clock = globals.water_a.x;
+        let weather = select(0.0, 1.0, globals.env.y > 0.5);
+        let n_up = water_normal(rel.xz, vec3<f32>(0.0, 1.0, 0.0), vec4<f32>(4.0, 0.0, 1.0, 0.0), globals.water_a, globals.water_b, weather);
+        let view = dir;
+        let ndv = clamp(dot(n_up, -view), 0.0, 1.0);
+        let roughness = clamp(globals.water_c.x + 0.02, 0.02, 0.4);
+        let sun_strength = clamp(globals.sun_data.w, 0.0, 1.0);
+        let night = clamp(1.0 - sun_strength, 0.0, 1.0);
+        let sun_light = normalize(globals.sun_data.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+        let moon_light = normalize(globals.sun_data2.xyz + vec3<f32>(1.0e-5, 0.0, 0.0));
+        let light_scale = 0.28 + 0.82 * clamp(sun_strength + 0.12, 0.0, 1.15);
+        let body = water_scatter(tint, fog) * (0.62 + light_scale * 0.5) * (0.75 + globals.water_b.w * 0.25) + tex * 0.1;
+        let from_below = globals.fog_color.a > 0.5;
+        var result = vec3<f32>(0.0);
+        if (from_below) {
+            let cos_i = clamp(dot(view, n_up), 0.0, 1.0);
+            let sin_t2 = (1.0 - cos_i * cos_i) / (1.333 * 1.333);
+            if (sin_t2 >= 1.0) {
+                let r_dir = reflect(view, n_up);
+                let r_hit = trace_ray(rel - ray.grid_origin.xyz + n_up * 0.03, r_dir, 96.0, false, false);
+                if (r_hit.hit) {
+                    let brel = rel + n_up * 0.03 + r_dir * r_hit.t;
+                    result = apply_fog(shade_hit(materials[r_hit.mat], r_hit, brel, -r_dir, false), brel) * 0.65 + body * 0.35;
+                } else {
+                    result = body;
+                }
+            } else {
+                let cos_t = sqrt(max(1.0 - sin_t2, 0.0));
+                let eta = 1.333;
+                let r_dir = normalize(eta * view + (cos_t - eta * cos_i) * n_up);
+                let sky = water_sky(r_dir, globals.sky_top.rgb, globals.fog_color.rgb, sun_light, sun_strength, moon_light, night);
+                let fres = clamp(water_fresnel(cos_i, 0.02), 0.0, 1.0);
+                let sky_t = sky * (0.42 + 0.36 * tint) + tint * light_scale * 0.24;
+                let body_t = body * 1.1 + tint * light_scale * 0.16;
+                result = mix(sky_t, body_t, fres);
+            }
+        } else {
+            let r_dir = reflect(view, n_up);
+            var reflected = water_sky(r_dir, globals.sky_top.rgb, globals.fog_color.rgb, sun_light, sun_strength, moon_light, night);
+            let refl_origin = rel + n_up * 0.035 - ray.grid_origin.xyz;
+            let jitter = vec2<f32>(hash21(vec2<f32>(f32(gid.x), f32(gid.y)) + vec2<f32>(frame * 7.0, frame * 13.0)), hash21(vec2<f32>(f32(gid.y), f32(gid.x)) + vec2<f32>(frame * 3.0, frame * 5.0))) - vec2<f32>(0.5);
+            let r_jit = normalize(r_dir + vec3<f32>(jitter.x, 0.0, jitter.y) * roughness * 0.35);
+            let refl_hit = trace_ray(refl_origin, r_jit, 220.0, false, false);
+            if (refl_hit.hit) {
+                let brel = rel + n_up * 0.035 + r_jit * refl_hit.t;
+                let bmat = materials[refl_hit.mat];
+                reflected = apply_fog(shade_hit(bmat, refl_hit, brel, -r_jit, false), brel);
+            }
+            reflected += vec3<f32>(1.0, 0.92, 0.78) * water_glint(n_up, view, sun_light, 0.05 + roughness * 0.25, 7.0 * sun_strength);
+            reflected += vec3<f32>(0.8, 0.88, 1.0) * water_glint(n_up, view, moon_light, 0.05 + roughness * 0.25, 3.2 * night);
+            let eta = 1.0 / 1.333;
+            let cos_i = clamp(dot(n_up, -view), 0.0, 1.0);
+            let sin_t2 = (1.0 - cos_i * cos_i) * eta * eta;
+            let cos_t = sqrt(max(1.0 - sin_t2, 0.0));
+            let t_dir = normalize(eta * view + (eta * cos_i - cos_t) * n_up);
+            let refr_origin = rel + n_up * 0.02 - ray.grid_origin.xyz;
+            let refr_hit = trace_ray(refr_origin, t_dir, 2048.0, false, true);
+            var behind = max(hit_solid.t - hit_water.t, 0.0);
+            var refr_color = body;
+            if (refr_hit.hit) {
+                let brel = rel + n_up * 0.02 + t_dir * refr_hit.t;
+                let bed = apply_fog(shade_hit(materials[refr_hit.mat], refr_hit, brel, -t_dir, false), brel);
+                behind = refr_hit.t;
+                let trans = water_absorb(behind, tint);
+                refr_color = bed * trans + body * (vec3<f32>(1.0) - trans);
+            }
+            let wave = water_wave_surface(rel.xz, water_depth_scale(4.0, 0.0), globals.water_a, globals.water_b, weather);
+            let foam = water_foam(rel.xz, behind, 1.0, wave.w, globals.water_b.z, clock, weather);
+            let fres = clamp(water_fresnel(ndv, 0.02), 0.0, 1.0);
+            result = mix(refr_color, reflected, fres);
+            let foam_colour = vec3<f32>(0.88, 0.93, 0.96) * (0.5 + 0.5 * clamp(light_scale, 0.0, 1.0));
+            result = mix(result, foam_colour, clamp(foam, 0.0, 1.0) * 0.88);
+        }
+        color = mix(lit_base, result, 0.94);
         gi_sample = gi_sample * select(0.0, 0.31, hit_solid.hit);
         depth = clamp(hit_water.t / 512.0, 0.0, 0.999);
         has_hit = true;
@@ -3723,17 +4063,32 @@ fn cs_denoise2(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 "#;
 
+fn scene_shader_source() -> String {
+    format!("{}\n{}", crate::water::WATER_COMMON, SCENE_SHADER)
+}
+
+fn post_shader_source() -> String {
+    format!("{}\n{}", crate::water::WATER_COMMON, POST_SHADER)
+}
+
 fn raymarch_dda_source() -> String {
     format!(
-        "{}\n{}\n{}",
-        RAYMARCH_COMMON, RAYMARCH_DDA_TRACE, RAYMARCH_TAIL
+        "{}\n{}\n{}\n{}",
+        crate::water::WATER_COMMON,
+        RAYMARCH_COMMON,
+        RAYMARCH_DDA_TRACE,
+        RAYMARCH_TAIL
     )
 }
 
 fn raymarch_query_source() -> String {
     format!(
-        "enable wgpu_ray_query;\n{}\n{}\n{}\n{}",
-        RAYMARCH_QUERY_DECLS, RAYMARCH_COMMON, RAYMARCH_QUERY_TRACE, RAYMARCH_TAIL
+        "enable wgpu_ray_query;\n{}\n{}\n{}\n{}\n{}",
+        crate::water::WATER_COMMON,
+        RAYMARCH_QUERY_DECLS,
+        RAYMARCH_COMMON,
+        RAYMARCH_QUERY_TRACE,
+        RAYMARCH_TAIL
     )
 }
 
@@ -3866,6 +4221,10 @@ pub struct FrameGlobals {
     pub shadows: bool,
     pub ssao: bool,
     pub reflections: bool,
+    pub water: crate::water::WaterParams,
+    pub water_tint: [f32; 3],
+    pub water_fog_color: [f32; 3],
+    pub water_clock: f32,
     pub raymarch: bool,
 }
 
@@ -3926,6 +4285,9 @@ struct GpuChunk {
     translucent_ib: Option<wgpu::Buffer>,
     translucent_indices: u32,
     translucent_order: Vec<u32>,
+    water_ib: Option<wgpu::Buffer>,
+    water_indices: u32,
+    water_order: Vec<u32>,
     triangles: u64,
     uploaded_at: Instant,
 }
@@ -3946,13 +4308,17 @@ struct PartialUpload {
     translucent_extra_vb: Option<wgpu::Buffer>,
     translucent_ib: Option<wgpu::Buffer>,
     translucent_order: Vec<u32>,
+    water_ib: Option<wgpu::Buffer>,
+    water_order: Vec<u32>,
     opaque_indices: u32,
     translucent_indices: u32,
+    water_indices: u32,
     triangles: u64,
     opaque_v: usize,
     opaque_i: usize,
     translucent_v: usize,
     translucent_i: usize,
+    water_i: usize,
 }
 
 struct ViewportTargets {
@@ -3960,10 +4326,11 @@ struct ViewportTargets {
     scene_size: [u32; 2],
     ray_size: [u32; 2],
     msaa_view: wgpu::TextureView,
-    resolved_texture: wgpu::Texture,
     resolved_view: wgpu::TextureView,
     water_msaa_view: wgpu::TextureView,
     water_resolved_view: wgpu::TextureView,
+    water_geom_msaa_view: wgpu::TextureView,
+    water_geom_resolved_view: wgpu::TextureView,
     #[allow(dead_code)]
     raymarch_texture: wgpu::Texture,
     raymarch_view: wgpu::TextureView,
@@ -4111,6 +4478,24 @@ fn upload_index_buffer(
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         }),
     )
+}
+
+fn split_translucent_order(mesh: &GpuMesh, order: Vec<u32>) -> (Vec<u32>, Vec<u32>) {
+    let mut other = Vec::with_capacity(order.len());
+    let mut water = Vec::new();
+    for tri in order.as_chunks::<3>().0 {
+        let anim = tri
+            .first()
+            .and_then(|index| mesh.vertices.get(*index as usize))
+            .map(|vertex| vertex.anim)
+            .unwrap_or(0.0);
+        if anim > 1.5 && anim < 2.5 {
+            water.extend_from_slice(tri);
+        } else {
+            other.extend_from_slice(tri);
+        }
+    }
+    (other, water)
 }
 
 fn camera_order_changed(previous: &Camera, current: &Camera) -> bool {
@@ -4526,7 +4911,7 @@ impl VoxelRenderer {
         target_format: wgpu::TextureFormat,
     ) -> Self {
         let scene_source = if std::env::var_os("MCSEEDR_OLD_SHADOW").is_some() {
-            SCENE_SHADER
+            scene_shader_source()
                 .replace(
                     "let radius = mix(0.8, 1.55, clamp(view_dist / 180.0, 0.0, 1.0));",
                     "let radius = 0.8;",
@@ -4536,7 +4921,7 @@ impl VoxelRenderer {
                     "let shade_floor = mix(0.56, 0.68, sky_light_level);",
                 )
         } else {
-            SCENE_SHADER.to_string()
+            scene_shader_source()
         };
         let scene_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-scene-shader"),
@@ -4552,7 +4937,7 @@ impl VoxelRenderer {
         });
         let post_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-post-shader"),
-            source: wgpu::ShaderSource::Wgsl(POST_SHADER.into()),
+            source: wgpu::ShaderSource::Wgsl(post_shader_source().into()),
         });
         let shadow_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mcseedr-shadow-shader"),
@@ -5069,7 +5454,7 @@ impl VoxelRenderer {
             layout: Some(&scene_layout),
             vertex: wgpu::VertexState {
                 module: &scene_module,
-                entry_point: Some("vs_voxel"),
+                entry_point: Some("vs_water"),
                 buffers: &vertex_buffers,
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
@@ -5077,7 +5462,7 @@ impl VoxelRenderer {
                 topology: wgpu::PrimitiveTopology::TriangleList,
                 strip_index_format: None,
                 front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
+                cull_mode: None,
                 unclipped_depth: false,
                 polygon_mode: wgpu::PolygonMode::Fill,
                 conservative: false,
@@ -5090,12 +5475,19 @@ impl VoxelRenderer {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &scene_module,
-                entry_point: Some("fs_water_mask"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: WATER_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                entry_point: Some("fs_water_surface"),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: WATER_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: WATER_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
             multiview_mask: None,
@@ -5170,6 +5562,16 @@ impl VoxelRenderer {
                         },
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 7,
+                        visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Texture {
+                            multisampled: false,
+                            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -5192,15 +5594,15 @@ impl VoxelRenderer {
                 layout: Some(&scene_layout),
                 vertex: wgpu::VertexState {
                     module: &scene_module,
-                    entry_point: Some("vs_voxel_entity"),
-                    buffers: &vertex_buffers_entity,
+                    entry_point: Some("vs_water"),
+                    buffers: &vertex_buffers,
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     strip_index_format: None,
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
+                    cull_mode: None,
                     unclipped_depth: false,
                     polygon_mode: wgpu::PolygonMode::Fill,
                     conservative: false,
@@ -5213,12 +5615,19 @@ impl VoxelRenderer {
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &scene_module,
-                    entry_point: Some("fs_water_mask"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: WATER_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    entry_point: Some("fs_water_surface"),
+                    targets: &[
+                        Some(wgpu::ColorTargetState {
+                            format: WATER_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                        Some(wgpu::ColorTargetState {
+                            format: WATER_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        }),
+                    ],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
                 multiview_mask: None,
@@ -5994,6 +6403,20 @@ impl VoxelRenderer {
             MSAA_SAMPLES,
             wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
+        let water_geom = make_texture(
+            "voxel-water-geom",
+            scene_size,
+            WATER_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let water_geom_msaa = make_texture(
+            "voxel-water-geom-msaa",
+            scene_size,
+            WATER_FORMAT,
+            MSAA_SAMPLES,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
         let bloom_size = [scene_size[0].div_ceil(4), scene_size[1].div_ceil(4)];
         let bloom = make_texture(
             "voxel-bloom",
@@ -6007,6 +6430,10 @@ impl VoxelRenderer {
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let water_msaa_view = water_msaa.create_view(&wgpu::TextureViewDescriptor::default());
         let water_resolved_view = water.create_view(&wgpu::TextureViewDescriptor::default());
+        let water_geom_msaa_view =
+            water_geom_msaa.create_view(&wgpu::TextureViewDescriptor::default());
+        let water_geom_resolved_view =
+            water_geom.create_view(&wgpu::TextureViewDescriptor::default());
         let raymarch_texture = make_texture(
             "voxel-raymarch",
             ray_size,
@@ -6127,6 +6554,10 @@ impl VoxelRenderer {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(&water_resolved_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&water_geom_resolved_view),
+                },
             ],
         });
         let raymarch_bloom_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -6175,6 +6606,10 @@ impl VoxelRenderer {
                     binding: 6,
                     resource: wgpu::BindingResource::TextureView(&water_resolved_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&water_geom_resolved_view),
+                },
             ],
         });
         self.raymarch_history_valid = false;
@@ -6187,10 +6622,11 @@ impl VoxelRenderer {
             scene_size,
             ray_size,
             msaa_view,
-            resolved_texture: resolved,
             resolved_view,
             water_msaa_view,
             water_resolved_view,
+            water_geom_msaa_view,
+            water_geom_resolved_view,
             raymarch_texture,
             raymarch_view,
             raymarch_accum_textures: [raymarch_accum_a, raymarch_accum_b],
@@ -6331,8 +6767,10 @@ impl VoxelRenderer {
                     uploaded += 1;
                     continue;
                 }
-                let translucent_order =
+                let sorted_order =
                     sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
+                let (translucent_order, water_order) =
+                    split_translucent_order(&chunk.mesh.translucent, sorted_order);
                 let opaque_vb = make_copy_buffer(
                     device,
                     "chunk-opaque",
@@ -6347,19 +6785,27 @@ impl VoxelRenderer {
                 );
                 let translucent_vb = make_copy_buffer(
                     device,
-                    "chunk-water",
+                    "chunk-translucent",
                     (chunk.mesh.translucent.vertices.len() * VERTEX_BASE_BYTES) as u64,
                     wgpu::BufferUsages::VERTEX,
                 );
                 let translucent_ib = make_copy_buffer(
                     device,
-                    "chunk-water",
+                    "chunk-translucent",
                     (translucent_order.len() * 4) as u64,
+                    wgpu::BufferUsages::INDEX,
+                );
+                let water_ib = make_copy_buffer(
+                    device,
+                    "chunk-water",
+                    (water_order.len() * 4) as u64,
                     wgpu::BufferUsages::INDEX,
                 );
                 let opaque_indices = chunk.mesh.opaque.indices.len() as u32;
                 let translucent_indices = translucent_order.len() as u32;
-                let triangles = (opaque_indices as u64 + translucent_indices as u64) / 3;
+                let water_indices = water_order.len() as u32;
+                let triangles =
+                    (opaque_indices as u64 + translucent_indices as u64 + water_indices as u64) / 3;
                 let has_entities = chunk.mesh.has_entities;
                 let opaque_extra_vb = (has_entities && !chunk.mesh.opaque.vertices.is_empty())
                     .then(|| {
@@ -6390,13 +6836,17 @@ impl VoxelRenderer {
                     translucent_extra_vb,
                     translucent_ib,
                     translucent_order,
+                    water_ib,
+                    water_order,
                     opaque_indices,
                     translucent_indices,
+                    water_indices,
                     triangles,
                     opaque_v: 0,
                     opaque_i: 0,
                     translucent_v: 0,
                     translucent_i: 0,
+                    water_i: 0,
                 });
             }
             let mut wrote = false;
@@ -6453,6 +6903,17 @@ impl VoxelRenderer {
                     uploaded_bytes += bytes.len() as u64;
                     partial.translucent_i = end;
                     wrote = true;
+                } else if partial.water_i < partial.water_order.len() {
+                    let end = (partial.water_i + 131_072).min(partial.water_order.len());
+                    let bytes = bytemuck::cast_slice(&partial.water_order[partial.water_i..end]);
+                    queue.write_buffer(
+                        partial.water_ib.as_ref().expect("water ib"),
+                        (partial.water_i * 4) as u64,
+                        bytes,
+                    );
+                    uploaded_bytes += bytes.len() as u64;
+                    partial.water_i = end;
+                    wrote = true;
                 }
             }
             if !wrote {
@@ -6483,6 +6944,9 @@ impl VoxelRenderer {
                         translucent_ib: partial.translucent_ib,
                         translucent_indices: partial.translucent_indices,
                         translucent_order: partial.translucent_order,
+                        water_ib: partial.water_ib,
+                        water_indices: partial.water_indices,
+                        water_order: partial.water_order,
                         triangles: partial.triangles,
                         uploaded_at,
                     },
@@ -6512,6 +6976,10 @@ impl VoxelRenderer {
             changed_translucent_orders(chunks, &self.gpu_chunks, camera, view_proj, anchor);
         let mut resorted = 0u64;
         for (id, order) in updates {
+            let Some(chunk) = chunks.iter().find(|chunk| chunk.id == id) else {
+                continue;
+            };
+            let (order, water_order) = split_translucent_order(&chunk.mesh.translucent, order);
             let Some(gpu_chunk) = self.gpu_chunks.get_mut(&id) else {
                 continue;
             };
@@ -6524,8 +6992,9 @@ impl VoxelRenderer {
                 if let Some(buffer) = gpu_chunk.translucent_ib.as_ref() {
                     queue.write_buffer(buffer, 0, bytes);
                 }
-            } else {
-                let Some(index_buffer) = upload_index_buffer(device, "chunk-water-resort", &order)
+            } else if !order.is_empty() {
+                let Some(index_buffer) =
+                    upload_index_buffer(device, "chunk-translucent-resort", &order)
                 else {
                     continue;
                 };
@@ -6533,6 +7002,25 @@ impl VoxelRenderer {
             }
             gpu_chunk.translucent_indices = order.len() as u32;
             gpu_chunk.translucent_order = order;
+            let water_bytes: &[u8] = bytemuck::cast_slice(&water_order);
+            let water_fits = gpu_chunk
+                .water_ib
+                .as_ref()
+                .is_some_and(|buffer| buffer.size() >= water_bytes.len() as u64);
+            if water_fits {
+                if let Some(buffer) = gpu_chunk.water_ib.as_ref() {
+                    queue.write_buffer(buffer, 0, water_bytes);
+                }
+            } else if !water_order.is_empty() {
+                let Some(index_buffer) =
+                    upload_index_buffer(device, "chunk-water-resort", &water_order)
+                else {
+                    continue;
+                };
+                gpu_chunk.water_ib = Some(index_buffer);
+            }
+            gpu_chunk.water_indices = water_order.len() as u32;
+            gpu_chunk.water_order = water_order;
             resorted += 1;
         }
         resorted
@@ -6938,7 +7426,8 @@ impl VoxelRenderer {
             });
             let has_opaque = gpu_chunk.opaque_indices > 0;
             let has_translucent = gpu_chunk.translucent_indices > 0;
-            if has_opaque || has_translucent {
+            let has_water = gpu_chunk.water_indices > 0;
+            if has_opaque || has_translucent || has_water {
                 triangles_drawn += gpu_chunk.triangles;
                 draw_list.push((chunk.id, slot, has_opaque, has_translucent));
             }
@@ -6981,7 +7470,8 @@ impl VoxelRenderer {
                 });
                 let has_opaque = gpu_chunk.opaque_indices > 0;
                 let has_translucent = gpu_chunk.translucent_indices > 0;
-                if has_opaque || has_translucent {
+                let has_water = gpu_chunk.water_indices > 0;
+                if has_opaque || has_translucent || has_water {
                     triangles_drawn += gpu_chunk.triangles;
                     draw_list.push((*id, slot, has_opaque, has_translucent));
                     leaving_drawn += 1;
@@ -7042,6 +7532,10 @@ impl VoxelRenderer {
         } else {
             0
         };
+        let (water_a, water_b, water_c) =
+            globals
+                .water
+                .vectors(globals.water_clock, globals.animate, globals.weather);
         let uniform = Globals {
             view_proj: globals.view_proj,
             camera_rel: [
@@ -7199,6 +7693,21 @@ impl VoxelRenderer {
                 globals.ambient_particle[2],
                 if globals.animate { globals.time } else { 0.0 },
             ],
+            water_a,
+            water_b,
+            water_c,
+            water_tint: [
+                globals.water_tint[0],
+                globals.water_tint[1],
+                globals.water_tint[2],
+                1.0,
+            ],
+            water_fog: [
+                globals.water_fog_color[0],
+                globals.water_fog_color[1],
+                globals.water_fog_color[2],
+                if globals.underwater { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&uniform));
         let cloud_key = CloudMeshKey {
@@ -7280,6 +7789,52 @@ impl VoxelRenderer {
                     globals.sky_top[1],
                     globals.sky_top[2],
                     1.0,
+                ],
+                water_a,
+                water_b,
+                water_c: [
+                    water_c[0],
+                    water_c[1],
+                    water_c[2],
+                    if raymarch_enabled { 0.0 } else { water_c[3] },
+                ],
+                water_fog: [
+                    globals.water_fog_color[0],
+                    globals.water_fog_color[1],
+                    globals.water_fog_color[2],
+                    if globals.underwater { 1.0 } else { 0.0 },
+                ],
+                sky_low: [
+                    globals.sky_bottom[0],
+                    globals.sky_bottom[1],
+                    globals.sky_bottom[2],
+                    1.0,
+                ],
+                sun: {
+                    let angle = globals.sun_angle.to_radians();
+                    let dir = [-angle.sin(), angle.cos(), 0.0];
+                    [
+                        dir[0],
+                        dir[1],
+                        dir[2],
+                        globals.sky_light_factor.clamp(0.0, 1.0),
+                    ]
+                },
+                moon: {
+                    let angle = globals.moon_angle.to_radians();
+                    let dir = [-angle.sin(), angle.cos(), 0.0];
+                    [
+                        dir[0],
+                        dir[1],
+                        dir[2],
+                        (1.0 - globals.sky_light_factor).clamp(0.0, 1.0),
+                    ]
+                },
+                water_tint: [
+                    globals.water_tint[0],
+                    globals.water_tint[1],
+                    globals.water_tint[2],
+                    if globals.weather { 1.0 } else { 0.0 },
                 ],
             };
             queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
@@ -7901,6 +8456,27 @@ impl VoxelRenderer {
             ];
             let mut water_order: Vec<(f32, u64, u32)> = draw_list
                 .iter()
+                .filter_map(|(id, slot, _, _)| {
+                    let gpu_chunk = self.chunk_for_draw(*id)?;
+                    if gpu_chunk.water_indices == 0 {
+                        return None;
+                    }
+                    let center = [
+                        (gpu_chunk.origin[0] - anchor[0]) as f32
+                            + (gpu_chunk.bounds_min[0] + gpu_chunk.bounds_max[0]) * 0.5,
+                        (gpu_chunk.origin[1] - anchor[1]) as f32
+                            + (gpu_chunk.bounds_min[1] + gpu_chunk.bounds_max[1]) * 0.5,
+                        (gpu_chunk.origin[2] - anchor[2]) as f32
+                            + (gpu_chunk.bounds_min[2] + gpu_chunk.bounds_max[2]) * 0.5,
+                    ];
+                    let dx = center[0] - eye_rel[0];
+                    let dy = center[1] - eye_rel[1];
+                    let dz = center[2] - eye_rel[2];
+                    Some((dx * dx + dy * dy + dz * dz, *id, *slot))
+                })
+                .collect();
+            let mut translucent_draw: Vec<(f32, u64, u32)> = draw_list
+                .iter()
                 .filter(|(_, _, _, has_translucent)| *has_translucent)
                 .filter_map(|(id, slot, _, _)| {
                     let gpu_chunk = self.chunk_for_draw(*id)?;
@@ -7918,8 +8494,10 @@ impl VoxelRenderer {
                     Some((dx * dx + dy * dy + dz * dz, *id, *slot))
                 })
                 .collect();
+            translucent_draw
+                .sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
             water_order.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-            for (_, id, slot) in &water_order {
+            for (_, id, slot) in &translucent_draw {
                 let Some(gpu_chunk) = self.chunk_for_draw(*id) else {
                     continue;
                 };
@@ -7958,18 +8536,29 @@ impl VoxelRenderer {
                 pass.draw(0..mesh.vertices, 0..1);
             }
             drop(pass);
-            if reflections_enabled {
+            if !water_order.is_empty() {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("voxel-water-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.water_msaa_view,
-                        depth_slice: None,
-                        resolve_target: Some(&targets.water_resolved_view),
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Discard,
-                        },
-                    })],
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.water_msaa_view,
+                            depth_slice: None,
+                            resolve_target: Some(&targets.water_resolved_view),
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &targets.water_geom_msaa_view,
+                            depth_slice: None,
+                            resolve_target: Some(&targets.water_geom_resolved_view),
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Discard,
+                            },
+                        }),
+                    ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &targets.depth_view,
                         depth_ops: Some(wgpu::Operations {
@@ -7982,7 +8571,6 @@ impl VoxelRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                let mut water_entity = false;
                 pass.set_pipeline(&self.water_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(2, &self.atlas_bind_group, &[]);
@@ -7990,33 +8578,23 @@ impl VoxelRenderer {
                     let Some(gpu_chunk) = self.chunk_for_draw(*id) else {
                         continue;
                     };
-                    let (Some(vb), Some(ib)) =
-                        (&gpu_chunk.translucent_vb, &gpu_chunk.translucent_ib)
+                    let (Some(vb), Some(ib)) = (&gpu_chunk.translucent_vb, &gpu_chunk.water_ib)
                     else {
                         continue;
                     };
-                    if gpu_chunk.has_entities != water_entity {
-                        water_entity = gpu_chunk.has_entities;
-                        pass.set_pipeline(if water_entity {
-                            &self.water_entity_pipeline
-                        } else {
-                            &self.water_pipeline
-                        });
-                    }
+                    pass.set_pipeline(if gpu_chunk.has_entities {
+                        &self.water_entity_pipeline
+                    } else {
+                        &self.water_pipeline
+                    });
                     pass.set_bind_group(
                         1,
                         &self.chunk_bind_group,
                         &[slot * CHUNK_SLOT_BYTES as u32],
                     );
                     pass.set_vertex_buffer(0, vb.slice(..));
-                    if water_entity {
-                        let Some(extra) = &gpu_chunk.translucent_extra_vb else {
-                            continue;
-                        };
-                        pass.set_vertex_buffer(1, extra.slice(..));
-                    }
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..gpu_chunk.translucent_indices, 0, 0..1);
+                    pass.draw_indexed(0..gpu_chunk.water_indices, 0, 0..1);
                 }
             }
         }
@@ -8096,9 +8674,43 @@ impl VoxelRenderer {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
+        let final_texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("voxel-readback-post"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let final_view = final_texture.create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("voxel-readback-post-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &final_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            self.paint(&mut pass);
+        }
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &viewport.resolved_texture,
+                texture: &final_texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -8499,6 +9111,9 @@ mod tests {
                 translucent_ib: None,
                 translucent_indices: 6,
                 translucent_order: initial,
+                water_ib: None,
+                water_indices: 0,
+                water_order: Vec::new(),
                 triangles: 2,
                 uploaded_at: Instant::now(),
             },
@@ -8542,9 +9157,9 @@ mod tests {
     #[test]
     fn shaders_validate_with_naga() {
         for (name, source) in [
-            ("scene", SCENE_SHADER.to_string()),
+            ("scene", scene_shader_source()),
             ("bloom", BLOOM_SHADER.to_string()),
-            ("post", POST_SHADER.to_string()),
+            ("post", post_shader_source()),
             ("shadow", SHADOW_SHADER.to_string()),
             ("raymarch", raymarch_dda_source()),
             ("raymarch_query", raymarch_query_source()),

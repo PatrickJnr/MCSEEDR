@@ -1,6 +1,28 @@
 use super::*;
 
 impl McseedrApp {
+    pub(super) fn water_params(&self) -> mcseedr_renderer::WaterParams {
+        if let Some(quality) = mcseedr_renderer::WaterQuality::from_label(&self.water_preset) {
+            quality.params()
+        } else if self.water_preset == "auto" {
+            self.water_resolved.params()
+        } else {
+            mcseedr_renderer::water_params_from_fields(
+                self.water_resolved,
+                self.water_reflection_steps,
+                self.water_reflection_rays,
+                self.water_refraction_taps,
+                self.water_wave_layers,
+                self.water_wave_intensity,
+                self.water_surface_detail,
+                self.water_foam,
+                self.water_underwater,
+                self.water_distance,
+                self.water_roughness,
+            )
+        }
+    }
+
     pub(super) fn scroll_camera(
         &mut self,
         scroll: f32,
@@ -292,12 +314,22 @@ impl McseedrApp {
         };
         let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
         let far_extent = (self.view_distance * 2 + 4) as f32 * 16.0 * 1.2;
+        let lod_range_blocks = self
+            .lod_range
+            .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX)
+            as f32;
+        let lod_extends = self.lod_enabled && lod_range_blocks > far_extent;
         let iso_distance = self.iso_distance() as f32;
         let near = if self.iso_enabled { 1.0f32 } else { 0.08f32 };
-        let far = if self.iso_enabled {
-            iso_distance + far_extent * 2.0 + 512.0
+        let lod_far = if self.lod_enabled {
+            lod_range_blocks * 1.6 + 512.0
         } else {
-            (far_extent * 6.0 + 256.0).max(512.0)
+            0.0
+        };
+        let far = if self.iso_enabled {
+            (iso_distance + far_extent * 2.0 + 512.0).max(iso_distance + lod_far)
+        } else {
+            (far_extent * 6.0 + 256.0).max(512.0).max(lod_far)
         };
         let anchor = [eye[0].floor(), eye[1].floor(), eye[2].floor()];
         let eye_rel = [
@@ -344,11 +376,36 @@ impl McseedrApp {
             eye[2].floor() as i32,
         );
         let sky = sky_state.sky_color;
+        let water_fog_color = self.environment.water_fog_color(self.dimension, &biome);
         let fog_color = if underwater {
-            self.environment.water_fog_color(self.dimension, &biome)
+            water_fog_color
         } else {
             sky_state.fog_color
         };
+        let water_probe = if underwater {
+            [
+                eye[0].floor() as i32,
+                eye[1].floor() as i32,
+                eye[2].floor() as i32,
+            ]
+        } else {
+            [
+                target[0].floor() as i32,
+                target[1].floor() as i32,
+                target[2].floor() as i32,
+            ]
+        };
+        let water_tint = self
+            .streamer
+            .biome_entry_at(water_probe[0], water_probe[1], water_probe[2])
+            .map(|entry| {
+                [
+                    entry.water_tint[0] as f32 / 255.0,
+                    entry.water_tint[1] as f32 / 255.0,
+                    entry.water_tint[2] as f32 / 255.0,
+                ]
+            })
+            .unwrap_or([63.0 / 255.0, 118.0 / 255.0, 228.0 / 255.0]);
         let palette = match self.dimension {
             Dimension::Overworld => (sky, fog_color, fog_color),
             Dimension::Nether => (fog_color, fog_color, fog_color),
@@ -414,6 +471,10 @@ impl McseedrApp {
         let (fog_start, fog_end) = if self.fog_enabled {
             if underwater {
                 self.environment.water_fog_range(self.dimension, &biome)
+            } else if lod_extends {
+                let start = self.view_distance as f32 * 16.0 * 0.72;
+                let end = (lod_range_blocks + camera_distance - 48.0).max(start + 64.0);
+                (start, end.max(start + 64.0))
             } else if let Some((start, end)) = self.environment.fog_range(self.dimension) {
                 let offset = if self.iso_enabled { iso_distance } else { 0.0 };
                 (start + offset, end + offset)
@@ -441,7 +502,11 @@ impl McseedrApp {
         let (end_flash_intensity, end_flash_x, end_flash_y) =
             end_flash_state(flash_ticks, flash_partial);
         let sky_fog_end = if self.fog_enabled {
-            (self.view_distance as f32 * 16.0).min(512.0)
+            if self.lod_enabled {
+                (lod_range_blocks * 0.35).clamp(128.0, 1024.0)
+            } else {
+                (self.view_distance as f32 * 16.0).min(512.0)
+            }
         } else {
             512.0
         };
@@ -510,6 +575,13 @@ impl McseedrApp {
             shadows: self.shadows,
             ssao: self.ambient_occlusion,
             reflections: self.reflections,
+            water: self.water_params(),
+            water_tint,
+            water_fog_color,
+            water_clock: std::env::var("MCSEEDR_WATER_CLOCK")
+                .ok()
+                .and_then(|value| value.parse::<f32>().ok())
+                .unwrap_or(frame_time),
             raymarch: self.raymarch,
         };
         let raymarch_world = if self.raymarch {

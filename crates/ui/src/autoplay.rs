@@ -291,7 +291,7 @@ impl McseedrApp {
             .take(start_stage)
             .map(|entry| entry.1)
             .sum();
-        let elapsed = autoplay.start.elapsed().as_secs_f32() + offset;
+        let elapsed = autoplay.start.elapsed().as_secs_f32() + offset + 1.0;
         let mut stage = 0usize;
         let mut boundary = 0.0f32;
         for (index, entry) in AUTOPLAY_STAGES.iter().enumerate() {
@@ -1381,6 +1381,283 @@ impl McseedrApp {
                     self.weather = false;
                     self.animations =
                         stage != 69 && std::env::var_os("MCSEEDR_AUTOPLAY_FREEZE").is_none();
+                    self.pending_auto_y = false;
+                    self.panel_open = false;
+                }
+                158..=170 => {
+                    let (dimension, target, yaw, pitch, distance, time, weather) = match stage {
+                        159 => (
+                            Dimension::Overworld,
+                            [2068.0, 61.0, -2037.0],
+                            35.0,
+                            4.0,
+                            10.0,
+                            0.25,
+                            false,
+                        ),
+                        160 => (
+                            Dimension::Overworld,
+                            [40.5, 63.45, 40.5],
+                            35.0,
+                            8.0,
+                            10.0,
+                            0.25,
+                            false,
+                        ),
+                        161 => (
+                            Dimension::Overworld,
+                            [-3336.5, 63.0, -5896.5],
+                            35.0,
+                            10.0,
+                            8.0,
+                            0.25,
+                            false,
+                        ),
+                        162 => (
+                            Dimension::Overworld,
+                            [-56.5, 63.2, 13128.5],
+                            35.0,
+                            7.0,
+                            11.0,
+                            0.25,
+                            false,
+                        ),
+                        170 => (
+                            Dimension::Overworld,
+                            [-56.5, 62.0, 13128.5],
+                            35.0,
+                            8.0,
+                            10.0,
+                            0.25,
+                            false,
+                        ),
+                        163 => (
+                            Dimension::End,
+                            [-1016.5, 64.0, -1528.5],
+                            35.0,
+                            18.0,
+                            32.0,
+                            0.25,
+                            false,
+                        ),
+                        164 => (
+                            Dimension::Overworld,
+                            [2068.0, 63.45, -2037.0],
+                            35.0,
+                            8.0,
+                            10.0,
+                            0.52,
+                            false,
+                        ),
+                        165 => (
+                            Dimension::Overworld,
+                            [2068.0, 63.45, -2037.0],
+                            35.0,
+                            8.0,
+                            10.0,
+                            0.78,
+                            false,
+                        ),
+                        166 => (
+                            Dimension::Overworld,
+                            [2068.0, 63.45, -2037.0],
+                            35.0,
+                            8.0,
+                            10.0,
+                            0.25,
+                            true,
+                        ),
+                        167 => (
+                            Dimension::Overworld,
+                            [2048.0, 63.1, -2048.0],
+                            45.0,
+                            7.0,
+                            8.0,
+                            0.25,
+                            false,
+                        ),
+                        168 | 169 => (
+                            Dimension::Overworld,
+                            [2069.5, 63.05, -2038.0],
+                            30.0,
+                            4.0,
+                            6.0,
+                            0.25,
+                            false,
+                        ),
+                        _ => (
+                            Dimension::Overworld,
+                            [2068.0, 63.45, -2037.0],
+                            32.0,
+                            8.0,
+                            9.0,
+                            0.25,
+                            false,
+                        ),
+                    };
+                    self.panel_open = false;
+                    self.view_distance = 8;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.time_cycle = false;
+                    self.time_of_day = time;
+                    self.weather = weather;
+                    self.animations = true;
+                    self.pending_auto_y = false;
+                    if stage == 159 {
+                        if !self.world_active || self.dimension != dimension {
+                            self.pending_saved_position = Some(target);
+                        }
+                        self.setup_biome_view(
+                            ctx,
+                            dimension,
+                            [2068.0, 62.0, -2037.0],
+                            35.0,
+                            4.0,
+                            10.0,
+                        );
+                        self.camera_mode = CameraMode::Fly;
+                        self.fly_no_clip = true;
+                        self.fly_pos = [2068.0, 62.45, -2035.0];
+                        self.fly_yaw = 35.0;
+                        self.fly_pitch = 8.0;
+                    } else if stage == 170 {
+                        if !self.world_active || self.dimension != dimension {
+                            self.pending_saved_position = Some(target);
+                        }
+                        self.setup_biome_view(
+                            ctx,
+                            dimension,
+                            [-56.5, 62.0, 13128.5],
+                            35.0,
+                            8.0,
+                            10.0,
+                        );
+                        self.camera_mode = CameraMode::Fly;
+                        self.fly_no_clip = true;
+                        self.fly_pos = [-52.0, 62.45, 13133.0];
+                        self.fly_yaw = 35.0;
+                        self.fly_pitch = 8.0;
+                    } else {
+                        if !self.world_active || self.dimension != dimension {
+                            self.pending_saved_position = Some(target);
+                        }
+                        self.setup_biome_view(ctx, dimension, target, yaw, pitch, distance);
+                    }
+                }
+                174 | 175 => {
+                    let (target, fly, yaw, pitch) = if stage == 174 {
+                        ([40.5, 62.0, 40.5], [40.5, 62.45, 40.5], 35.0, 4.0)
+                    } else {
+                        (
+                            [-3336.5, 62.0, -5896.5],
+                            [-3336.5, 62.45, -5896.5],
+                            35.0,
+                            6.0,
+                        )
+                    };
+                    self.panel_open = false;
+                    self.view_distance = 8;
+                    self.view_mode = ViewMode::Surface;
+                    self.applied_cut = None;
+                    self.time_cycle = false;
+                    self.time_of_day = 0.25;
+                    self.weather = false;
+                    self.animations = true;
+                    if !self.world_active || self.dimension != Dimension::Overworld {
+                        self.pending_saved_position = Some(target);
+                    }
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, 10.0);
+                    self.camera_mode = CameraMode::Fly;
+                    self.fly_no_clip = true;
+                    self.fly_pos = fly;
+                    self.fly_yaw = yaw;
+                    self.fly_pitch = pitch;
+                    self.pending_auto_y = false;
+                }
+                171 => {
+                    self.view_distance = 8;
+                    self.lod_enabled = std::env::var_os("MCSEEDR_LOD_OFF").is_none();
+                    self.lod_range = std::env::var("MCSEEDR_LOD_RANGE")
+                        .ok()
+                        .and_then(|value| {
+                            let value = value.trim().to_ascii_lowercase();
+                            if value == "max" {
+                                Some(crate::stream::LOD_RANGE_MAX)
+                            } else {
+                                value.parse::<i32>().ok()
+                            }
+                        })
+                        .unwrap_or(crate::stream::LOD_RANGE_DEFAULT)
+                        .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [22.0, 71.0, 183.0],
+                        90.0,
+                        10.0,
+                        16.0,
+                    );
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.pending_auto_y = false;
+                    self.panel_open = false;
+                }
+                172 => {
+                    self.view_distance = 8;
+                    self.lod_enabled = true;
+                    self.lod_range = crate::stream::LOD_RANGE_DEFAULT;
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [22.0, 71.0, 183.0],
+                        90.0,
+                        12.0,
+                        160.0,
+                    );
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.pending_auto_y = false;
+                    self.panel_open = false;
+                }
+                173 => {
+                    self.view_distance = 8;
+                    self.lod_enabled = true;
+                    self.lod_range = crate::stream::LOD_RANGE_DEFAULT;
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [2056.0, 68.0, -2040.0],
+                        35.0,
+                        12.0,
+                        300.0,
+                    );
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.panel_open = false;
+                }
+                176 => {
+                    self.view_distance = 8;
+                    self.lod_enabled = true;
+                    self.lod_range = crate::stream::LOD_RANGE_DEFAULT;
+                    self.setup_biome_view(
+                        ctx,
+                        Dimension::Overworld,
+                        [22.0, 100.0, 183.0],
+                        90.0,
+                        20.0,
+                        700.0,
+                    );
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
                     self.pending_auto_y = false;
                     self.panel_open = false;
                 }
@@ -2732,8 +3009,79 @@ impl McseedrApp {
                 autoplay.goto_timer = timer;
             }
         }
-        if (20..=45).contains(&stage) || matches!(stage, 50..=86) || matches!(stage, 148..=153) {
+        if (20..=45).contains(&stage)
+            || matches!(stage, 50..=86)
+            || matches!(stage, 148..=153)
+            || matches!(stage, 158..=170 | 174 | 175)
+            || matches!(stage, 172..=176)
+        {
             let name = AUTOPLAY_STAGES[stage].0;
+            if matches!(stage, 158..=170 | 174 | 175) && !matches!(stage, 159 | 170 | 174 | 175) {
+                let (target, yaw, pitch, distance) = match stage {
+                    160 => ([40.5, 63.45, 40.5], 35.0, 8.0, 10.0),
+                    161 => ([-3336.5, 63.0, -5896.5], 35.0, 10.0, 8.0),
+                    162 => ([-56.5, 63.2, 13128.5], 35.0, 7.0, 11.0),
+                    163 => ([-1016.5, 64.0, -1528.5], 35.0, 18.0, 32.0),
+                    164 => ([2068.0, 63.45, -2037.0], 35.0, 8.0, 10.0),
+                    165 => ([2068.0, 63.45, -2037.0], 35.0, 8.0, 10.0),
+                    166 => ([2068.0, 63.45, -2037.0], 35.0, 8.0, 10.0),
+                    167 => ([-64.0, 63.3, 13120.0], 40.0, 22.0, 10.0),
+                    168 | 169 => ([2069.5, 63.05, -2038.0], 30.0, 4.0, 6.0),
+                    _ => ([2068.0, 63.45, -2037.0], 32.0, 8.0, 9.0),
+                };
+                self.camera_mode = CameraMode::Orbit;
+                self.orbit_target = target;
+                self.orbit_goal_target = target;
+                self.orbit_yaw = yaw;
+                self.orbit_goal_yaw = yaw;
+                self.orbit_pitch = pitch;
+                self.orbit_goal_pitch = pitch;
+                self.orbit_distance = distance;
+                self.orbit_goal_distance = distance;
+                self.pending_auto_y = false;
+            }
+            if matches!(stage, 164..=166) {
+                self.time_of_day = match stage {
+                    164 => 0.52,
+                    165 => 0.78,
+                    _ => 0.25,
+                };
+                self.weather = stage == 166;
+                self.time_cycle = false;
+                self.animations = true;
+            }
+            if stage == 159 {
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [2068.0, 62.45, -2035.0];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -3.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 170 {
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [-52.0, 62.45, 13133.0];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -3.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 174 {
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [40.5, 62.45, 40.5];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -3.0;
+                self.pending_auto_y = false;
+            }
+            if stage == 175 {
+                self.camera_mode = CameraMode::Fly;
+                self.fly_no_clip = true;
+                self.fly_pos = [-3336.5, 62.45, -5896.5];
+                self.fly_yaw = 35.0;
+                self.fly_pitch = -2.0;
+                self.pending_auto_y = false;
+            }
             if stage == 50 {
                 self.view_distance = 8;
                 self.camera_mode = CameraMode::Fly;
@@ -3045,6 +3393,31 @@ impl McseedrApp {
                 self.orbit_goal_distance = distance;
                 self.pending_auto_y = false;
             }
+            if matches!(stage, 172 | 173 | 176) {
+                let (target, yaw, pitch, distance) = match stage {
+                    173 => ([2056.0, 68.0, -2040.0], 35.0, 12.0, 300.0),
+                    176 => ([22.0, 100.0, 183.0], 90.0, 20.0, 700.0),
+                    _ => ([22.0, 71.0, 183.0], 90.0, 12.0, 160.0),
+                };
+                if self.orbit_goal_target[0] != target[0]
+                    || self.orbit_goal_target[2] != target[2]
+                    || self.orbit_goal_yaw != yaw
+                    || self.orbit_goal_pitch != pitch
+                    || self.orbit_goal_distance != distance
+                {
+                    self.view_distance = 8;
+                    self.lod_enabled = true;
+                    self.orbit_target = target;
+                    self.orbit_goal_target = target;
+                    self.orbit_yaw = yaw;
+                    self.orbit_goal_yaw = yaw;
+                    self.orbit_pitch = pitch;
+                    self.orbit_goal_pitch = pitch;
+                    self.orbit_distance = distance;
+                    self.orbit_goal_distance = distance;
+                    self.pending_auto_y = stage != 176;
+                }
+            }
             if (61..=63).contains(&stage) {
                 let (time, yaw, pitch, distance) = match stage {
                     61 => (0.25, 35.0, 14.0, 24.0),
@@ -3179,6 +3552,10 @@ impl McseedrApp {
                 false
             } else if matches!(stage, 148..=150) {
                 (settled && !self.stream_status.busy) || timer >= 30.0
+            } else if matches!(stage, 172 | 173 | 176) {
+                (settled && !self.stream_status.busy) || timer >= 90.0
+            } else if matches!(stage, 158..=170 | 174 | 175) {
+                (settled && !self.stream_status.busy) || timer >= 28.0
             } else if matches!(stage, 151..=153) {
                 if stage == 153 && !self.world_active {
                     (!self.map.loading && self.map.texture.is_some()) || timer >= 20.0
@@ -3200,7 +3577,7 @@ impl McseedrApp {
                         } else if stage == 54 {
                             140.0
                         } else if matches!(stage, 37..=45) {
-                            18.0
+                            if self.lod_enabled { 90.0 } else { 18.0 }
                         } else if matches!(
                             stage,
                             72 | 73

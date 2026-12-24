@@ -348,6 +348,83 @@ impl McseedrApp {
                 ),
             );
         });
+        section_label(ui, "Water");
+        card(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if choice_button(ui, self.water_preset == "auto", "Auto", 0.0)
+                    .on_hover_text("Measures frame time on this machine and picks the highest preset that holds a 60 FPS budget. A slow window steps down and saves the choice.")
+                    .clicked()
+                {
+                    self.water_preset = "auto".to_string();
+                    self.water_auto_samples.clear();
+                    changed = true;
+                }
+                for quality in mcseedr_renderer::WaterQuality::ALL {
+                    let label = quality.display_label();
+                    if choice_button(ui, self.water_preset == quality.label(), label, 0.0).clicked() {
+                        let params = quality.params();
+                        self.water_preset = quality.label().to_string();
+                        self.water_resolved = quality;
+                        self.water_reflection_steps = params.reflection_steps;
+                        self.water_reflection_rays = params.reflection_rays;
+                        self.water_refraction_taps = params.refraction_taps;
+                        self.water_wave_layers = params.wave_layers;
+                        self.water_wave_intensity = params.wave_intensity;
+                        self.water_surface_detail = params.surface_detail;
+                        self.water_foam = params.foam;
+                        self.water_underwater = params.subsurface;
+                        self.water_distance = params.distance;
+                        self.water_roughness = params.roughness;
+                        changed = true;
+                    }
+                }
+            });
+            hint(
+                ui,
+                &format!(
+                    "Preset now: {}. Auto picks {}. Waves, shore and crest foam, sky and screen reflections, depth refraction, absorption and underwater effects all layer over the jar water texture and biome tint.",
+                    if self.water_preset == "auto" {
+                        format!("Auto ({})", self.water_resolved.display_label())
+                    } else if let Some(quality) =
+                        mcseedr_renderer::WaterQuality::from_label(&self.water_preset)
+                    {
+                        quality.display_label().to_string()
+                    } else {
+                        "Custom".to_string()
+                    },
+                    self.water_resolved.display_label()
+                ),
+            );
+            let mut custom = false;
+            custom |= ui
+                .add(
+                    egui::Slider::new(&mut self.water_reflection_steps, 6.0..=96.0)
+                        .text("reflection steps"),
+                )
+                .changed();
+            custom |= ui
+                .add(egui::Slider::new(&mut self.water_wave_layers, 4.0..=8.0).text("wave layers"))
+                .changed();
+            custom |= ui
+                .add(
+                    egui::Slider::new(&mut self.water_wave_intensity, 0.0..=1.5)
+                        .text("wave height"),
+                )
+                .changed();
+            custom |= ui
+                .add(egui::Slider::new(&mut self.water_distance, 0.25..=1.0).text("water distance"))
+                .changed();
+            if custom {
+                self.water_preset = "custom".to_string();
+                changed = true;
+            }
+            if self.water_preset == "auto" && compact_button(ui, "Rerun auto choice").clicked() {
+                self.water_auto_samples.clear();
+                self.water_resolved = mcseedr_renderer::WaterQuality::Cinematic;
+                changed = true;
+            }
+        });
         section_label(ui, "Camera");
         card(ui, |ui| {
             changed |= with_focus_ring(

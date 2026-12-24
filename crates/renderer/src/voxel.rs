@@ -348,6 +348,118 @@ fn push_quad(
     );
 }
 
+fn water_depth_at(sampler: &Sampler<'_>, x: i32, y: i32, z: i32) -> f32 {
+    let mut depth = 0.0f32;
+    for step in 0..16 {
+        let Some(block) = sampler.block(x, y - step, z) else {
+            break;
+        };
+        if block.fluid == VoxelFluid::Water || block.waterlogged {
+            depth += 1.0;
+        } else {
+            break;
+        }
+    }
+    depth.max(0.35)
+}
+
+fn water_shore_at(sampler: &Sampler<'_>, x: i32, y: i32, z: i32) -> f32 {
+    let mut nearest = 4.0f32;
+    for dz in -3..=3i32 {
+        for dx in -3..=3i32 {
+            if dx == 0 && dz == 0 {
+                continue;
+            }
+            let dist = ((dx * dx + dz * dz) as f32).sqrt();
+            if dist >= nearest {
+                continue;
+            }
+            let Some(block) = sampler.block(x + dx, y, z + dz) else {
+                continue;
+            };
+            if block.opaque || (block.fluid == VoxelFluid::None && !block.air && !block.waterlogged)
+            {
+                nearest = dist;
+            }
+        }
+    }
+    (1.0 - (nearest - 1.0) / 3.0).clamp(0.0, 1.0)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_water_grid(
+    mesh: &mut GpuChunkMesh,
+    corners: [[f32; 3]; 4],
+    color: [u8; 4],
+    uvs: [[f32; 2]; 4],
+    light: f32,
+    glow: f32,
+    depth: f32,
+    shore: f32,
+    n: usize,
+) {
+    let base = mesh.translucent.vertices.len() as u32;
+    for iz in 0..=n {
+        let v = iz as f32 / n as f32;
+        for ix in 0..=n {
+            let u = ix as f32 / n as f32;
+            let top_a = [
+                corners[0][0] + (corners[1][0] - corners[0][0]) * u,
+                corners[0][1] + (corners[1][1] - corners[0][1]) * u,
+                corners[0][2] + (corners[1][2] - corners[0][2]) * u,
+            ];
+            let top_b = [
+                corners[3][0] + (corners[2][0] - corners[3][0]) * u,
+                corners[3][1] + (corners[2][1] - corners[3][1]) * u,
+                corners[3][2] + (corners[2][2] - corners[3][2]) * u,
+            ];
+            let position = [
+                top_a[0] + (top_b[0] - top_a[0]) * v,
+                top_a[1] + (top_b[1] - top_a[1]) * v,
+                top_a[2] + (top_b[2] - top_a[2]) * v,
+            ];
+            let uv_a = [
+                uvs[0][0] + (uvs[1][0] - uvs[0][0]) * u,
+                uvs[0][1] + (uvs[1][1] - uvs[0][1]) * u,
+            ];
+            let uv_b = [
+                uvs[3][0] + (uvs[2][0] - uvs[3][0]) * u,
+                uvs[3][1] + (uvs[2][1] - uvs[3][1]) * u,
+            ];
+            let uv = [
+                uv_a[0] + (uv_b[0] - uv_a[0]) * v,
+                uv_a[1] + (uv_b[1] - uv_a[1]) * v,
+            ];
+            mesh.bounds_min[1] = mesh.bounds_min[1].min(position[1] - 0.42);
+            mesh.bounds_max[1] = mesh.bounds_max[1].max(position[1] + 0.42);
+            mesh.translucent.vertices.push(Vertex {
+                position,
+                color,
+                uv,
+                anim: 2.0,
+                light,
+                glow,
+                anim_pivot: [depth, shore, 1.0],
+                anim_parent: [1.0, 0.0, 0.0],
+                anim_entity: [0.0; 4],
+                anim_params: [0.0; 4],
+            });
+        }
+    }
+    let stride = (n + 1) as u32;
+    for iz in 0..n {
+        for ix in 0..n {
+            let a = base + iz as u32 * stride + ix as u32;
+            let b = a + 1;
+            let d = a + stride;
+            let c = d + 1;
+            mesh.translucent
+                .indices
+                .extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+}
+
 struct EntityPart {
     min: [f32; 3],
     max: [f32; 3],
@@ -1860,16 +1972,7 @@ fn push_waterlogged(
         [x as f32 + 1.0, y as f32 + top, z as f32],
         [x as f32, y as f32 + top, z as f32],
     ];
-    push_quad(
-        &mut mesh.translucent,
-        corners,
-        [color; 4],
-        uvs,
-        false,
-        2.0,
-        light,
-        glow,
-    );
+    push_water_grid(mesh, corners, color, uvs, light, glow, 0.25, 1.0, 4);
 }
 
 type LayerFace = ([[f32; 3]; 4], [[f32; 2]; 4]);
@@ -2376,16 +2479,25 @@ pub fn mesh_gpu_chunk(
                             3.0
                         };
                         if alpha < 255 {
-                            push_quad_lit(
-                                &mut mesh.translucent,
-                                corners,
-                                [color; 4],
-                                uvs,
-                                false,
-                                anim,
-                                lights,
-                                glows,
-                            );
+                            if block.fluid == VoxelFluid::Water && face_index == 2 {
+                                let depth = water_depth_at(&sampler, x, y, z);
+                                let shore = water_shore_at(&sampler, x, y, z);
+                                push_water_grid(
+                                    &mut mesh, corners, color, uvs, lights[0], glows[0], depth,
+                                    shore, 4,
+                                );
+                            } else {
+                                push_quad_lit(
+                                    &mut mesh.translucent,
+                                    corners,
+                                    [color; 4],
+                                    uvs,
+                                    false,
+                                    anim,
+                                    lights,
+                                    glows,
+                                );
+                            }
                         } else {
                             push_quad_lit(
                                 &mut mesh.opaque,
@@ -2885,24 +2997,39 @@ pub fn mesh_gpu_lod_with(
                     block.color
                 };
                 let color = shaded(base, 1.0, alpha);
-                let corners = [
-                    [x0, height, z1],
-                    [x1, height, z1],
-                    [x1, height, z0],
-                    [x0, height, z0],
-                ];
                 mesh.bounds_min[1] = mesh.bounds_min[1].min(height);
                 mesh.bounds_max[1] = mesh.bounds_max[1].max(height);
-                push_quad(
-                    &mut mesh.translucent,
-                    corners,
-                    [color; 4],
-                    top_uvs,
-                    false,
-                    2.0,
-                    1.0,
-                    glow,
-                );
+                {
+                    let grid_corners = [
+                        [x0, height, z1],
+                        [x1, height, z1],
+                        [x1, height, z0],
+                        [x0, height, z0],
+                    ];
+                    let shore = neighbor_height(ix as i32 - 1, iz as i32)
+                        .map(|value| value < height - 0.05)
+                        .unwrap_or(false) as u8 as f32
+                        + neighbor_height(ix as i32 + 1, iz as i32)
+                            .map(|value| value < height - 0.05)
+                            .unwrap_or(false) as u8 as f32
+                        + neighbor_height(ix as i32, iz as i32 - 1)
+                            .map(|value| value < height - 0.05)
+                            .unwrap_or(false) as u8 as f32
+                        + neighbor_height(ix as i32, iz as i32 + 1)
+                            .map(|value| value < height - 0.05)
+                            .unwrap_or(false) as u8 as f32;
+                    push_water_grid(
+                        &mut mesh,
+                        grid_corners,
+                        color,
+                        top_uvs,
+                        1.0,
+                        glow,
+                        1.5,
+                        (shore * 0.3).clamp(0.0, 1.0),
+                        2,
+                    );
+                }
             }
             let edges: [(i32, i32, f32, usize); 4] = [
                 (1, 0, 0.86, 0),
@@ -3065,6 +3192,144 @@ mod tests {
         }
     }
 
+    fn water_vertices(mesh: &GpuChunkMesh) -> Vec<&Vertex> {
+        mesh.translucent
+            .vertices
+            .iter()
+            .filter(|vertex| (vertex.anim - 2.0).abs() < 0.01 && vertex.anim_pivot[2] == 1.0)
+            .collect()
+    }
+
+    #[test]
+    fn water_top_uses_jar_height_and_subdivided_grid() {
+        let center = Single {
+            origin: (0, 0),
+            blocks: vec![(8, 1, 8, water())],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&center),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
+        let tops = water_vertices(&mesh);
+        assert_eq!(tops.len(), 25);
+        for vertex in tops {
+            assert!((vertex.position[1] - (1.0 + 8.0 / 9.0)).abs() < 0.001);
+            assert!(vertex.anim_pivot[0] > 0.0);
+            assert!(vertex.anim_pivot[2] == 1.0);
+        }
+    }
+
+    #[test]
+    fn dry_stone_has_no_water_surface() {
+        let center = Single {
+            origin: (0, 0),
+            blocks: vec![(8, 1, 8, stone())],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&center),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
+        assert!(water_vertices(&mesh).is_empty());
+    }
+
+    #[test]
+    fn waterlogged_block_gets_top_only_water_surface() {
+        let mut logged = plant();
+        logged.waterlogged = true;
+        logged.fluid = VoxelFluid::None;
+        logged.fluid_tile = 1;
+        logged.plant_tile = 0;
+        let center = Single {
+            origin: (0, 0),
+            blocks: vec![(8, 1, 8, logged)],
+        };
+        let sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&center),
+            None,
+            None,
+            None,
+            None,
+        ];
+        let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
+        let tops = water_vertices(&mesh);
+        assert_eq!(tops.len(), 25);
+        for vertex in tops {
+            assert!((vertex.position[1] - (1.0 + 8.0 / 9.0)).abs() < 0.001);
+            assert!((vertex.anim_pivot[0] - 0.25).abs() < 0.001);
+            assert!((vertex.anim_pivot[1] - 1.0).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn water_heights_match_across_chunk_seam() {
+        let west = Single {
+            origin: (0, 0),
+            blocks: vec![(15, 1, 8, water())],
+        };
+        let east = Single {
+            origin: (16, 0),
+            blocks: vec![(0, 1, 8, water())],
+        };
+        let west_sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&west),
+            Some(&east),
+            None,
+            None,
+            None,
+        ];
+        let east_sources: [Option<&dyn VoxelSource>; 9] = [
+            None,
+            None,
+            None,
+            None,
+            Some(&east),
+            None,
+            Some(&west),
+            None,
+            None,
+        ];
+        let west_mesh = mesh_gpu_chunk(&west_sources, &GpuMeshOptions::default());
+        let east_mesh = mesh_gpu_chunk(&east_sources, &GpuMeshOptions::default());
+        let seam_y = |mesh: &GpuChunkMesh| -> Vec<f32> {
+            water_vertices(mesh)
+                .into_iter()
+                .filter(|vertex| (vertex.position[0] + mesh.origin[0] as f32 - 16.0).abs() < 0.001)
+                .map(|vertex| vertex.position[1])
+                .collect()
+        };
+        let west_heights = seam_y(&west_mesh);
+        let east_heights = seam_y(&east_mesh);
+        assert!(!west_heights.is_empty());
+        assert_eq!(west_heights.len(), east_heights.len());
+        for (a, b) in west_heights.iter().zip(east_heights.iter()) {
+            assert!((a - b).abs() < 0.001);
+        }
+    }
+
     #[test]
     fn single_cube_is_indexed_and_culled_per_face() {
         let center = Single {
@@ -3188,7 +3453,7 @@ mod tests {
         ];
         let mesh = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
         assert!(!mesh.opaque.is_empty());
-        assert_eq!(mesh.translucent.triangle_count(), 10);
+        assert_eq!(mesh.translucent.triangle_count(), 40);
         assert!(mesh.translucent.vertices.iter().all(|v| v.color[3] == 176));
     }
 
@@ -3318,8 +3583,8 @@ mod tests {
                 vertex.position[0].abs() < 1e-4 && (vertex.position[1] - top).abs() < 1e-4
             })
             .collect();
-        assert_eq!(full_border.len(), 32);
-        assert_eq!(lod_border.len(), 32);
+        assert_eq!(full_border.len(), 80);
+        assert_eq!(lod_border.len(), 48);
     }
 
     #[test]
@@ -3342,8 +3607,8 @@ mod tests {
         let top = 2.0 + 8.0 / 9.0;
         let full = mesh_gpu_chunk(&sources, &GpuMeshOptions::default());
         let lod = mesh_gpu_lod_with(&sources, None, None);
-        assert_eq!(full.translucent.triangle_count(), 10);
-        assert_eq!(lod.translucent.triangle_count(), 8);
+        assert_eq!(full.translucent.triangle_count(), 40);
+        assert_eq!(lod.translucent.triangle_count(), 14);
         for mesh in [&full, &lod] {
             assert!(
                 mesh.translucent

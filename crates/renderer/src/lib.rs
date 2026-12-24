@@ -13,6 +13,7 @@ pub mod raymarch;
 pub mod rayquery;
 pub mod sky;
 pub mod voxel;
+pub mod water;
 
 pub use camera::{
     Camera, OrbitCamera, camera_axes, look_at_view, mat4_mul, ortho_matrix,
@@ -53,4 +54,8 @@ pub use sky::end_flash_state;
 pub use voxel::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk, mesh_gpu_lod,
     mesh_gpu_lod_with,
+};
+pub use water::{
+    AUTO_WARMUP_FRAMES, WATER_COMMON, WaterParams, WaterQuality, auto_preset_for_p95,
+    water_params_from_fields,
 };

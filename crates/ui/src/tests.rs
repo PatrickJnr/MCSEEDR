@@ -394,6 +394,7 @@ fn ui_settings_round_trip_and_sanitize() {
         player_distance: 5.5,
         player_target: [1.0, 2.0, 3.0],
         player_yaw_angle: 45.0,
+        ..UiSettings::default()
     };
     settings.save(&path).expect("save settings");
     let loaded = UiSettings::load(&path);

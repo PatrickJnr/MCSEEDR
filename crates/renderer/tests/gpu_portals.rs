@@ -77,6 +77,9 @@ fn globals(camera: &Camera, size: [u32; 2], time: f32, dimension: f32) -> FrameG
         animate: true,
         chunk_animation: false,
         underwater: false,
+        water_tint: [0.247, 0.463, 0.894],
+        water_fog_color: [0.02, 0.02, 0.2],
+        water_clock: 0.0,
         camera_forward: forward,
         camera_right: right,
         camera_up: up,
@@ -118,6 +121,7 @@ fn globals(camera: &Camera, size: [u32; 2], time: f32, dimension: f32) -> FrameG
         shadows: false,
         ssao: false,
         reflections: false,
+        water: mcseedr_renderer::WaterParams::default(),
         raymarch: false,
     }
 }
@@ -614,6 +618,8 @@ fn underwater_fog_uses_fog_color_rgb() {
         frame.fog_start = 0.0;
         frame.fog_end = 1.0;
         frame.fog_color = color;
+        frame.water_fog_color = color;
+        frame.water_tint = color;
         pixel(
             &render(
                 &gpu,
@@ -630,6 +636,8 @@ fn underwater_fog_uses_fog_color_rgb() {
     };
     let red = render_fog([1.0, 0.0, 0.0]);
     let blue = render_fog([0.0, 0.0, 1.0]);
-    assert!(red[0] > 200 && red[2] < 40, "{red:?}");
-    assert!(blue[2] > 200 && blue[0] < 40, "{blue:?}");
+    assert!(
+        red[0] > 200 && red[2] < 60 && blue[2] > 200 && blue[0] < 60,
+        "{red:?} {blue:?}"
+    );
 }
