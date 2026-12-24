@@ -11,7 +11,7 @@
     <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100.1-DEA584?style=for-the-badge&amp;logo=rust&amp;logoColor=white" alt="Rust 1.100.1" height="28"></a>
     <a href="docs/VERSION_SUPPORT.md"><img src="https://img.shields.io/badge/Java-43%20versions-EA2D2E?style=for-the-badge" alt="Java Edition: 43 version entries" height="28"></a>
     <a href="docs/VERSION_SUPPORT.md"><img src="https://img.shields.io/badge/Bedrock-6%20entries-8957E5?style=for-the-badge" alt="Bedrock Edition: 6 version entries" height="28"></a>
-    <a href="docs/ENTITY_GALLERY.md"><img src="https://img.shields.io/badge/Entities-98%20kinds-3FB950?style=for-the-badge" alt="Entity gallery: 98 kinds checked for Java 26.3" height="28"></a>
+    <a href="docs/ENTITY_GALLERY.md"><img src="https://img.shields.io/badge/Entities-110%20kinds-3FB950?style=for-the-badge" alt="Entity kinds: 110 kinds defined for Java 26.3" height="28"></a>
   </p>
 </div>
 
@@ -30,7 +30,7 @@ MCSEEDR is a desktop Minecraft seed explorer. It generates real Java worlds from
 - **Structures finder**: search around the view or the origin, sort results, jump to them, save waypoints and export CSV or JSON.
 - **Seed compare**: search two Java seeds side by side for the same structure.
 - **3D viewer**: orbit, fly, walk and isometric cameras, with day/night, weather and full block lighting.
-- **Entities**: 98 entity kinds and 41 variants, using client jar textures where available.
+- **Entities**: 110 entity kinds and 242 variants, using client jar textures where available.
 - **Player skin viewer**: open the **Player** panel to load a 64x64 or 64x32 skin or cape PNG, or look up a Minecraft username through Mojang, then orbit, zoom, pan, pose and export transparent PNGs at 1024x1024 or window size.
 - **Saved seeds and PNG export**: reopen saved seeds, save the view with **F2**, export top-down maps, or batch export every saved Java seed.
 - **Fast reloads**: generated chunks are cached on disk, so a warm region loads much faster.
@@ -82,13 +82,13 @@ Left-drag orbits, the wheel zooms, **F** and **G** switch Orbit, Fly and Walk, *
 
 - Real block terrain exists only for the 21 Java versions from 1.18.2 to 26.4. Other Java entries give biome maps, finder positions and slime chunks, not blocks. Bedrock gives Overworld biome maps and fixed slime chunk patterns only.
 - Terrain, structures, features and block rendering are labelled **Compatible**, not proven 1:1 for every block. Biomes on the terrain path are **Exact**. Cubiomes structure positions are finder estimates, not block-confirmed. Methods and residuals are in [docs/ACCURACY.md](docs/ACCURACY.md).
-- 17 entity models come from client jar code; the rest are hand-built approximations, and some captured entities use shaped stand-ins. Textures load from your own jars; none are bundled.
+- Entity models come from extracted client jar tables (143 models and 1,459 boxes for 26.3), with hand-built fallbacks, shaped stand-ins and procedural animation limits listed in [README_TECH.md](README_TECH.md). Textures load from your own jars; none are bundled.
 - Packaged builds target Windows 10 or 11 x64 with a `wgpu` GPU driver. Linux source builds need X11. macOS is not verified.
 
-Full details, measurements and round history are in [README_TECH.md](README_TECH.md) and [audit.md](audit.md).
+Full details, measurements and round history are in [README_TECH.md](README_TECH.md) and [docs/AUDIT.md](docs/AUDIT.md).
 
 ## Links
 
-[README_TECH.md](README_TECH.md) · [docs/BRANDING.md](docs/BRANDING.md) · [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · [audit.md](audit.md) · [LICENSE](LICENSE)
+[README_TECH.md](README_TECH.md) · [docs/BRANDING.md](docs/BRANDING.md) · [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · [docs/AUDIT.md](docs/AUDIT.md) · [LICENSE](LICENSE)
 
 Created by Patrick Jr. Minecraft is a trademark of Mojang Synergies AB / Microsoft. MCSEEDR is not affiliated with Mojang or Microsoft.

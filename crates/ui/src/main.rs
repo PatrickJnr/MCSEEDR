@@ -1,5 +1,7 @@
 mod autoplay;
 mod engine;
+mod famous;
+mod gallery;
 mod helpers;
 mod navigation;
 mod panels_display;
@@ -24,8 +26,6 @@ use eframe::egui;
 use eframe::egui_wgpu;
 use mcseedr_core::cache as cache_data;
 use mcseedr_core::version::ALL_ASPECTS;
-#[allow(unused_imports)]
-use mcseedr_core::{};
 use mcseedr_core::{
     Aspect, AtlasImage, CapabilityLevel, ChunkPos, Dimension, Edition, Seed, SimpleEntity,
     StructureKind, VersionEntry, VoxelBlock, VoxelFluid, VoxelSource, default_cache_dir, find,
@@ -67,10 +67,12 @@ use viewport::{GpuStats, ReadbackImage, ReadbackState, ViewportCallback};
 enum PanelKind {
     World,
     Player,
+    Gallery,
     Biomes,
     Structures,
     Find,
     Compare,
+    SeedHunt,
     Pins,
     Nearby,
     Display,
@@ -86,7 +88,7 @@ const ISO_DEFAULT_YAW: f64 = 45.0;
 const ISO_DEFAULT_PITCH: f64 = 35.264;
 const ISO_DEFAULT_SCALE: f64 = 48.0;
 
-const AUTOPLAY_STAGES: [(&str, f32); 140] = [
+const AUTOPLAY_STAGES: [(&str, f32); 158] = [
     ("initial-overworld-26.3", 3.0),
     ("biomes-panel-java-26.3", 3.0),
     ("structures-panel-java-26.3-search", 3.0),
@@ -227,15 +229,35 @@ const AUTOPLAY_STAGES: [(&str, f32); 140] = [
     ("round110-minecart", 20.0),
     ("round116-item-falling", 60.0),
     ("round116-item-anim", 60.0),
+    ("round117-partial-mobs", 60.0),
+    ("round119-gallery-overview", 30.0),
+    ("round119-gallery-variants", 30.0),
+    ("round119-gallery-details", 30.0),
+    ("round121-walk-swing", 20.0),
+    ("round121-idle-head", 20.0),
+    ("round121-gallery-animated", 30.0),
+    ("round121-ray-mobs-motion", 20.0),
+    ("round122-clouds-day", 120.0),
+    ("round122-clouds-night", 120.0),
+    ("round122-clouds-side", 120.0),
+    ("round123-seed-hunt", 120.0),
+    ("round123-seed-hunt-jump", 120.0),
+    ("round123-famous-alpha-hill", 120.0),
+    ("round124-gallery-gear", 30.0),
+    ("round124-gallery-variants-gear", 30.0),
+    ("round124-gallery-toggles", 30.0),
+    ("round125-gallery-bench", 10.0),
 ];
 
-const PANELS: [(PanelKind, &str); 13] = [
+const PANELS: [(PanelKind, &str); 15] = [
     (PanelKind::World, "World"),
     (PanelKind::Player, "Player"),
+    (PanelKind::Gallery, "Gallery"),
     (PanelKind::Biomes, "Biomes"),
     (PanelKind::Structures, "Structures"),
     (PanelKind::Find, "Find"),
     (PanelKind::Compare, "Compare"),
+    (PanelKind::SeedHunt, "Hunt"),
     (PanelKind::Pins, "Spots"),
     (PanelKind::Nearby, "Nearby"),
     (PanelKind::Display, "Display"),
@@ -456,6 +478,8 @@ struct Autoplay {
     camera_resorts_after: u64,
     goto_step: u8,
     goto_timer: f32,
+    hunt_step: u8,
+    hunt_timer: f32,
     visual_step: u8,
     visual_timer: f32,
     chunk_step: u8,
@@ -486,6 +510,28 @@ struct SearchDone {
 struct CompareDone {
     result_a: Result<(Dimension, Vec<StructureRow>), String>,
     result_b: Result<(Dimension, Vec<StructureRow>), String>,
+    elapsed_ms: f32,
+}
+
+#[derive(Clone)]
+struct HuntResult {
+    id: u64,
+    seed: String,
+    version_id: &'static str,
+    version_label: &'static str,
+    kind: StructureKind,
+    radius: f64,
+    rows: Vec<StructureRow>,
+    elapsed_ms: f32,
+}
+
+struct HuntDone {
+    id: u64,
+    seed: String,
+    version: &'static VersionEntry,
+    kind: StructureKind,
+    radius: f64,
+    result: Result<Vec<StructureRow>, String>,
     elapsed_ms: f32,
 }
 
@@ -574,6 +620,7 @@ struct McseedrApp {
     textures_tried: bool,
     textures_failed: bool,
     map: MapState,
+    gallery: gallery::GalleryState,
     player_skin: Option<mcseedr_renderer::PlayerSkin>,
     player_skin_default: bool,
     player_cape: Option<mcseedr_renderer::PlayerCape>,
@@ -719,6 +766,16 @@ struct McseedrApp {
     compare_note: String,
     compare_loading: bool,
     compare_rx: Option<mpsc::Receiver<CompareDone>>,
+    hunt_kind: StructureKind,
+    hunt_seed: String,
+    hunt_radius: f64,
+    hunt_running: bool,
+    hunt_rx: Option<mpsc::Receiver<HuntDone>>,
+    hunt_history: Vec<HuntResult>,
+    hunt_note: String,
+    hunt_error: Option<String>,
+    hunt_next_id: u64,
+    famous_active: Option<(usize, usize)>,
     goto_x: f64,
     goto_y: f64,
     goto_z: f64,
@@ -834,6 +891,7 @@ impl McseedrApp {
         let env_panel = match panel_env.as_str() {
             "world" => Some(PanelKind::World),
             "player" => Some(PanelKind::Player),
+            "gallery" | "entities" | "mobs" => Some(PanelKind::Gallery),
             "biomes" => Some(PanelKind::Biomes),
             "structures" => Some(PanelKind::Structures),
             "find" => Some(PanelKind::Find),
@@ -927,6 +985,8 @@ impl McseedrApp {
             camera_resorts_after: 0,
             goto_step: 0,
             goto_timer: 0.0,
+            hunt_step: 0,
+            hunt_timer: 0.0,
             visual_step: 0,
             visual_timer: 0.0,
             chunk_step: 0,
@@ -1024,6 +1084,7 @@ impl McseedrApp {
             textures_tried: false,
             textures_failed: false,
             map: MapState::new(),
+            gallery: gallery::GalleryState::new(),
             player_skin: None,
             player_skin_default: true,
             player_cape: None,
@@ -1177,6 +1238,16 @@ impl McseedrApp {
             compare_note: String::new(),
             compare_loading: false,
             compare_rx: None,
+            hunt_kind: StructureKind::Village,
+            hunt_seed: "dasboot".to_string(),
+            hunt_radius: 2048.0,
+            hunt_running: false,
+            hunt_rx: None,
+            hunt_history: Vec::new(),
+            hunt_note: String::new(),
+            hunt_error: None,
+            hunt_next_id: 1,
+            famous_active: None,
             goto_x: 0.0,
             goto_y: 80.0,
             goto_z: 0.0,
@@ -1388,6 +1459,24 @@ fn main() -> eframe::Result {
             "boat" => Some(137),
             "item-falling" => Some(138),
             "item-anim" => Some(139),
+            "partial-mobs" => Some(140),
+            "gallery-overview" => Some(141),
+            "gallery-variants" => Some(142),
+            "gallery-details" => Some(143),
+            "round121-walk-swing" => Some(144),
+            "round121-idle-head" => Some(145),
+            "round121-gallery-animated" => Some(146),
+            "round121-ray-mobs-motion" => Some(147),
+            "round122-clouds" => Some(148),
+            "round122-clouds-day" => Some(148),
+            "round122-clouds-night" => Some(149),
+            "round122-clouds-side" => Some(150),
+            "round123-seed-hunt" => Some(151),
+            "round123-seed-hunt-jump" => Some(152),
+            "round123-famous-alpha-hill" => Some(153),
+            "round124-gallery-gear" => Some(154),
+            "round124-gallery-variants-gear" => Some(155),
+            "round124-gallery-toggles" => Some(156),
             other => other.parse::<usize>().ok(),
         };
         let Some(stage) = stage else {
@@ -1411,7 +1500,9 @@ fn main() -> eframe::Result {
         unsafe {
             std::env::set_var("MCSEEDR_AUTOPLAY", "1");
             std::env::set_var("MCSEEDR_AUTOPLAY_STAGE", stage.to_string());
-            std::env::set_var("MCSEEDR_WINDOW_SIZE", "1280x720");
+            let shot_size =
+                std::env::var("MCSEEDR_SHOT_SIZE").unwrap_or_else(|_| "1280x720".to_string());
+            std::env::set_var("MCSEEDR_WINDOW_SIZE", shot_size);
             std::env::set_var("MCSEEDR_RAYMARCH", if ray { "1" } else { "0" });
             std::env::set_var("MCSEEDR_SHADOWS", "1");
             std::env::set_var("MCSEEDR_SHOT_OUTPUT", &output);

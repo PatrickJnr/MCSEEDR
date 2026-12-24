@@ -98,6 +98,10 @@ impl McseedrApp {
             self.player_viewport(ui, ctx);
             return;
         }
+        if self.panel == PanelKind::Gallery && self.panel_open {
+            self.gallery_viewport(ui, ctx);
+            return;
+        }
         let available = ui.available_size();
         let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
         if let Some(error) = &self.load_error
@@ -497,9 +501,9 @@ impl McseedrApp {
             moon_phase: moon_index as f32,
             sun_angle: sky_state.sun_angle,
             moon_angle: sky_state.moon_angle,
-            cloud_speed: 0.6,
-            cloud_cell: 12.0,
-            cloud_thickness: 4.0,
+            cloud_speed: mcseedr_renderer::CLOUD_BLOCKS_PER_SECOND,
+            cloud_cell: mcseedr_renderer::CLOUD_CELL_SIZE,
+            cloud_thickness: mcseedr_renderer::CLOUD_THICKNESS,
             ortho: self.iso_enabled,
             visual_effects: self.visual_effects,
             bloom: self.visual_effects_bloom,

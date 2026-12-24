@@ -269,7 +269,9 @@ impl McseedrApp {
     }
 
     pub(super) fn request_view_screenshot(&mut self, ctx: &egui::Context) {
-        if self.screenshot_busy || !self.world_active {
+        let gallery_open = self.panel == PanelKind::Gallery && self.panel_open;
+        let map_open = self.panel == PanelKind::Biomes && self.panel_open;
+        if self.screenshot_busy || (!self.world_active && !gallery_open && !map_open) {
             return;
         }
         self.screenshot_busy = true;
@@ -1091,6 +1093,53 @@ impl McseedrApp {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.search_rx = None;
                     self.search_loading = false;
+                }
+            }
+        }
+        if let Some(rx) = &self.hunt_rx {
+            match rx.try_recv() {
+                Ok(done) => {
+                    self.hunt_rx = None;
+                    self.hunt_running = false;
+                    match done.result {
+                        Ok(rows) => {
+                            let count = rows.len();
+                            self.hunt_note = format!(
+                                "{} {} for {} in {:.0} ms · {} · radius {:.0}",
+                                count,
+                                if count == 1 { "result" } else { "results" },
+                                done.kind.label(),
+                                done.elapsed_ms,
+                                done.version.label,
+                                done.radius
+                            );
+                            self.hunt_error = None;
+                            self.hunt_history.insert(
+                                0,
+                                HuntResult {
+                                    id: done.id,
+                                    seed: done.seed,
+                                    version_id: done.version.id,
+                                    version_label: done.version.label,
+                                    kind: done.kind,
+                                    radius: done.radius,
+                                    rows,
+                                    elapsed_ms: done.elapsed_ms,
+                                },
+                            );
+                            self.hunt_history.truncate(8);
+                        }
+                        Err(message) => {
+                            self.hunt_error = Some(message);
+                            self.hunt_note.clear();
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.hunt_rx = None;
+                    self.hunt_running = false;
+                    self.hunt_error = Some("Seed hunt worker stopped unexpectedly".to_string());
                 }
             }
         }

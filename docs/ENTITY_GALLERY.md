@@ -1,8 +1,8 @@
 # Entity gallery check
 
-Round 50 replaced the old hand-built gallery models with the real Java 26.3 client-jar models and textures. The `mcseedr entities` command now renders 98 base entity kinds and 242 variants with extracted box-model geometry, real entity textures, composited overlay layers and per-entity colour variants.
+Round 50 replaced the old hand-built gallery models with the real Java 26.3 client-jar models and textures. The `mcseedr entities` command now renders 108 base entries and 242 variants with extracted box-model geometry, real entity textures, composited overlay layers and per-entity colour variants.
 
-- Current unnumbered contact sheet: `docs/entity-gallery.png` (1280x4352, 10 columns, 34 rows, 128x128 cells).
+- Round 50 unnumbered contact sheet: `docs/entity-gallery.png` (1280x4352, 10 columns, 34 rows, 128x128 cells). Current code produces 108 base entries and 242 variants.
 - Current numbered contact sheet with cell labels: `docs/round50-entity-gallery.png`.
 - Before/after close crops: `docs/round50-before-after-sheep.png`, `docs/round50-before-after-enderman.png`, `docs/round50-before-after-villager-armorer.png`, `docs/round50-before-after-rabbit.png`.
 
@@ -51,7 +51,7 @@ The 98 base kinds hold the earlier 98 cells unchanged in slot order. Numbered sh
 
 ## Check results
 
-Java 26.3: 98 base kinds checked, 0 flagged; 242 variants checked, 0 flagged.
+Java 26.3: 108 base entries checked, 0 flagged; 242 variants checked, 0 flagged.
 
 - Every base kind has a model, texture, non-empty render, more than two foreground colours, aspect within tolerance and animated pixels.
 - Alpha, translucency, reversed-order sort, black/white blend consistency, cutout and four-frame pose checks pass for all kinds. Allay, vex, slime and sulfur cube route translucent triangles where their textures have semi-transparent texels.

@@ -327,6 +327,10 @@ fn push_part(mesh: &mut GpuChunkMesh, part: &Part, atlas_height: f32, yaw_cos: f
                 glow: 0.0,
                 anim_pivot: [0.0; 3],
                 anim_parent: [0.0; 3],
+
+                anim_entity: [0.0; 4],
+
+                anim_params: [0.0; 4],
             });
         }
         target

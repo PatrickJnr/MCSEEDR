@@ -29,10 +29,10 @@ def check_readme_scope():
         failures.append("README.md contains technical autoplay detail owned by README_TECH.md")
     if "README.md" not in tech or "## Workspace architecture" not in tech:
         failures.append("README_TECH.md is missing its technical overview")
-    if "audit.md" not in tech:
-        failures.append("README_TECH.md does not link audit.md")
-    if not (ROOT / "audit.md").is_file():
-        failures.append("missing audit.md")
+    if "docs/AUDIT.md" not in tech:
+        failures.append("README_TECH.md does not link docs/AUDIT.md")
+    if not (ROOT / "docs" / "AUDIT.md").is_file():
+        failures.append("missing docs/AUDIT.md")
     for name in ["ARCHITECTURE.md", "ACCURACY.md", "DEVELOPMENT.md", "BEDROCK.md", "RESEARCH.md", "ENTITY_GALLERY.md", "VERSION_SUPPORT.md"]:
         if name not in tech:
             failures.append(f"README_TECH.md does not link docs/{name}")

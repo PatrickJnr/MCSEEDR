@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 pub const CHUNK_CACHE_REVISION: u32 = 17;
-pub const MESH_CACHE_REVISION: u32 = 3;
+pub const MESH_CACHE_REVISION: u32 = 4;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
 const MESH_MAGIC: &[u8; 4] = b"MCM1";

@@ -719,6 +719,21 @@ pub(super) fn draw_panel_icon(
                 egui::Stroke::new(2.2, color),
             );
         }
+        PanelKind::SeedHunt => {
+            painter.circle_stroke(c + egui::vec2(-1.5, -1.5), 5.5, stroke);
+            painter.line_segment(
+                [c + egui::vec2(2.5, 2.5), c + egui::vec2(8.0, 8.0)],
+                egui::Stroke::new(2.2, color),
+            );
+            painter.line_segment(
+                [c + egui::vec2(-5.0, -4.0), c + egui::vec2(-5.0, 1.0)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-7.5, -1.5), c + egui::vec2(-2.5, -1.5)],
+                stroke,
+            );
+        }
         PanelKind::Compare => {
             let left = egui::Rect::from_min_size(c + egui::vec2(-8.0, -6.5), egui::vec2(7.0, 13.0));
             let right = egui::Rect::from_min_size(c + egui::vec2(1.0, -6.5), egui::vec2(7.0, 13.0));
@@ -812,6 +827,28 @@ pub(super) fn draw_panel_icon(
                 stroke,
             );
             painter.line_segment([c + egui::vec2(7.0, 8.0), c + egui::vec2(7.0, 5.0)], stroke);
+        }
+        PanelKind::Gallery => {
+            let frame = egui::Rect::from_center_size(c, egui::vec2(17.0, 15.0));
+            painter.rect_stroke(
+                frame,
+                egui::CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+            painter.circle_filled(c + egui::vec2(-4.5, -3.0), 1.5, color);
+            painter.line_segment(
+                [c + egui::vec2(-7.0, 5.5), c + egui::vec2(-2.0, 0.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(-2.0, 0.5), c + egui::vec2(1.5, 3.5)],
+                stroke,
+            );
+            painter.line_segment(
+                [c + egui::vec2(1.5, 3.5), c + egui::vec2(6.5, -1.5)],
+                stroke,
+            );
         }
         PanelKind::Help => {
             painter.text(

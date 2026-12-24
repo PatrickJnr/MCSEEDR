@@ -1,4 +1,5 @@
 pub mod camera;
+mod entity_animation;
 pub mod entity_gallery;
 mod entity_model;
 mod extracted_models;
@@ -19,13 +20,17 @@ pub use camera::{
 };
 pub use entity_gallery::{
     EntityGallery, EntityGalleryEntry, EntityVariantEntry, EntityVariantTexture,
-    render_entity_gallery,
+    GALLERY_BACKGROUND, GalleryLayerInfo, GalleryMobDetails, GalleryMobMesh, GalleryPreview,
+    gallery_baby_model, gallery_mob_details, gallery_mob_mesh, render_entity_gallery,
+    render_gallery_mesh, render_gallery_mob,
 };
 pub use extracted_versions::{
     canonical_version as model_version_key, model_counts as extracted_model_counts,
 };
 pub use gpu::{
-    FrameGlobals, FrameStats, RenderChunk, TranslucencyState, VoxelRenderer, ray_query_requested,
+    CLOUD_ALPHA_THRESHOLD, CLOUD_BLOCKS_PER_SECOND, CLOUD_CELL_SIZE, CLOUD_FOG_END,
+    CLOUD_RANGE_CHUNKS, CLOUD_THICKNESS, CLOUD_TICKS_PER_CELL, CLOUD_Z_OFFSET, FrameGlobals,
+    FrameStats, RenderChunk, TranslucencyState, VoxelRenderer, ray_query_requested,
     ray_query_requested_with,
 };
 pub use mesh::{ChunkMesh, CroppedSource, Mesh, Vertex, mesh_chunk, mesh_chunk_cropped};

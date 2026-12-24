@@ -317,6 +317,10 @@ fn push_quad_lit(
             glow: glows[index],
             anim_pivot: [0.0; 3],
             anim_parent: [0.0; 3],
+
+            anim_entity: [0.0; 4],
+
+            anim_params: [0.0; 4],
         });
     }
     if flip {
@@ -628,25 +632,6 @@ fn entity_part_anim(part: &EntityPart) -> f32 {
     entity_part_anim_box(part.min, part.max)
 }
 
-const DYE_COLORS: [[u8; 3]; 16] = [
-    [249, 255, 254],
-    [249, 128, 29],
-    [199, 78, 189],
-    [58, 179, 218],
-    [254, 216, 61],
-    [112, 185, 25],
-    [243, 139, 170],
-    [71, 79, 82],
-    [157, 157, 151],
-    [22, 156, 156],
-    [137, 50, 184],
-    [60, 68, 170],
-    [131, 84, 50],
-    [94, 124, 22],
-    [176, 46, 38],
-    [29, 29, 33],
-];
-
 #[allow(clippy::too_many_arguments)]
 fn push_entity_parts(
     mesh: &mut GpuChunkMesh,
@@ -663,30 +648,41 @@ fn push_entity_parts(
     glow: [f32; 4],
 ) {
     for part in parts {
+        let animation = crate::entity_animation::part_animation(kind, entity, parts, part);
+        let animated = animation.role > 0.5;
         let part_anim = if part.anim > 24.5 {
             part.anim
         } else {
             entity_part_anim_for(kind, part)
         };
-        let parent_pivot = if part.parent.is_empty() {
+        let pivot = if animated {
+            animation.pivot
+        } else {
             part.pivot
+        };
+        let parent_pivot = if part.parent.is_empty() {
+            pivot
         } else {
             parts
                 .iter()
                 .find(|candidate| candidate.name == part.parent)
-                .map_or(part.pivot, |candidate| candidate.pivot)
+                .map_or(pivot, |candidate| candidate.pivot)
         };
         let pivot_world = [
-            entity.x + part.pivot[0] * cos - part.pivot[2] * sin,
-            entity.y + part.pivot[1],
-            entity.z + part.pivot[0] * sin + part.pivot[2] * cos,
+            entity.x + pivot[0] * cos - pivot[2] * sin,
+            entity.y + pivot[1],
+            entity.z + pivot[0] * sin + pivot[2] * cos,
         ];
         let parent_world = [
             entity.x + parent_pivot[0] * cos - parent_pivot[2] * sin,
             entity.y + parent_pivot[1],
             entity.z + parent_pivot[0] * sin + parent_pivot[2] * cos,
         ];
-        let part_rot = if part.anim > 24.5 { [0.0; 3] } else { part.rot };
+        let part_rot = if part.anim > 24.5 && !animated {
+            [0.0; 3]
+        } else {
+            part.rot
+        };
         for (face_index, face) in FACES.iter().enumerate() {
             let mut corners = [[0.0f32; 3]; 4];
             for index in 0..4 {
@@ -742,6 +738,8 @@ fn push_entity_parts(
                 vertex.anim = part_anim;
                 vertex.anim_pivot = pivot_world;
                 vertex.anim_parent = parent_world;
+                vertex.anim_entity = animation.entity_data();
+                vertex.anim_params = animation.params();
             }
         }
     }
@@ -1159,6 +1157,13 @@ fn push_entity_equipment(
             sin,
             light,
             glow,
+        );
+    }
+    if matches!(kind, "horse" | "skeleton_horse" | "zombie_horse")
+        && let Some(slot) = entity_model::horse_armor_tile(entity.equipment[6])
+    {
+        push_equipment_layer(
+            mesh, entity, kind, slot, map, parts, None, 0.022, cos, sin, light, glow,
         );
     }
     let mounted = match kind {
@@ -2454,7 +2459,7 @@ pub fn mesh_gpu_chunk(
                 _ => None,
             };
             let base_slot = extra_tile.or(skin_tile).unwrap_or(slot);
-            let base_equipment = extra_tile.is_none() && skin_tile.is_some();
+            let base_equipment = extra_tile.is_none() && skin_tile.is_some_and(|tile| tile < 128);
             let baby_parts = entity.baby().then_some(()).and_then(|_| {
                 let kind = mcseedr_core::ENTITY_KINDS.get(model_slot as usize)?;
                 let (baby, _) = entity_model::baby_override(kind)?;
@@ -2612,33 +2617,6 @@ pub fn mesh_gpu_chunk(
                             [light; 4],
                             [glow; 4],
                         );
-                    }
-                    if (slot == 11 || slot == 12) && entity.collar < 16 {
-                        let collar_slot = if slot == 11 { 127 } else { 126 };
-                        if map.has_entity(collar_slot) {
-                            let tint = DYE_COLORS[entity.collar as usize];
-                            let mut inflated = parts.clone();
-                            for part in &mut inflated {
-                                for axis in 0..3 {
-                                    part.min[axis] -= 0.006;
-                                    part.max[axis] += 0.006;
-                                }
-                            }
-                            push_entity_parts(
-                                &mut mesh,
-                                entity,
-                                &entity.kind,
-                                collar_slot,
-                                false,
-                                &map,
-                                &inflated,
-                                tint,
-                                cos,
-                                sin,
-                                [light; 4],
-                                [glow; 4],
-                            );
-                        }
                     }
                     push_entity_equipment(
                         &mut mesh,
@@ -4258,6 +4236,10 @@ mod tests {
             glow: 0.0,
             anim_pivot: [0.0; 3],
             anim_parent: [0.0; 3],
+
+            anim_entity: [0.0; 4],
+
+            anim_params: [0.0; 4],
         };
         let mesh = GpuMesh {
             vertices: vec![

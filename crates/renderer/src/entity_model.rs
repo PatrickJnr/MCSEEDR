@@ -483,16 +483,19 @@ fn cube_part(min: [f32; 3], max: [f32; 3]) -> TexturedPart {
 }
 
 fn mushroom_blocks(slot: u32) -> Vec<TexturedPart> {
+    let (s42, c42) = 42.0f32.to_radians().sin_cos();
+    let nested_x = 0.1 * c42 - 0.6 * s42;
+    let nested_z = -0.1 * s42 - 0.6 * c42;
     let blocks = [
-        ([0.18f32, 1.40, 0.30], -48.0f32, 0.23f32),
-        ([-0.20, 1.38, -0.10], 42.0, 0.21),
-        ([0.16, 1.43, -0.32], 0.0, 0.23),
+        ([-0.2, 1.85, 0.5], 48.0f32),
+        ([-(0.2 + nested_x), 1.85, 0.5 + nested_z], 6.0),
+        ([0.0, 1.95, -0.7], 78.0),
     ];
     let mut parts = Vec::new();
-    for (center, deg, half) in blocks {
+    for (center, deg) in blocks {
         let mut part = cube_part(
-            [center[0] - half, center[1] - half, center[2] - half],
-            [center[0] + half, center[1] + half, center[2] + half],
+            [center[0] - 0.5, center[1] - 0.5, center[2] - 0.5],
+            [center[0] + 0.5, center[1] + 0.5, center[2] + 0.5],
         );
         part.pivot = center;
         part.rot = [0.0, deg.to_radians(), 0.0];
@@ -643,6 +646,18 @@ pub(crate) fn marking_tile(marking: u8) -> Option<u32> {
     }
 }
 
+pub(crate) fn horse_armor_tile(code: u8) -> Option<u32> {
+    match code {
+        80 => Some(109),
+        81 => Some(105),
+        82 => Some(108),
+        83 => Some(107),
+        84 => Some(106),
+        85 => Some(111),
+        _ => None,
+    }
+}
+
 pub(crate) fn llama_carpet_tile(code: u8) -> Option<u32> {
     if (16..32).contains(&code) {
         Some(74 + u32::from(code - 16))
@@ -725,7 +740,13 @@ pub(crate) fn layer_passes_entity(
         "llama" => llama_carpet_tile(entity.equipment[6])
             .map(|slot| vec![(slot, inflate_parts(base, 0.01), [255, 255, 255])])
             .unwrap_or_default(),
-        "trader_llama" => layer_passes(kind, base, version),
+        "trader_llama" => {
+            if entity.flags & mcseedr_core::ENTITY_FLAG_HIDE_DECOR == 0 {
+                layer_passes(kind, base, version)
+            } else {
+                Vec::new()
+            }
+        }
         "donkey" | "mule" => Vec::new(),
         "wolf" => {
             if entity.tame() {

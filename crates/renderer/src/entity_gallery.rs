@@ -1,6 +1,8 @@
 use crate::camera::Camera;
 use crate::entity_model;
-use crate::raster::{RenderOptions, RenderResult, render_gpu_meshes};
+use crate::raster::{
+    RenderOptions, RenderResult, render_gpu_meshes, render_gpu_meshes_rgba_with_atlas_pixels,
+};
 use crate::voxel::{
     GalleryEntityLayer, GpuChunkMesh, GpuMeshOptions, LightingMode, gallery_entity_mesh,
     mesh_gpu_chunk,
@@ -13,6 +15,7 @@ use std::collections::HashSet;
 
 pub const GALLERY_COLUMNS: usize = 10;
 pub const GALLERY_ANIMATION_TIME: f32 = 1.3;
+pub const GALLERY_BACKGROUND: [u8; 3] = [128, 128, 124];
 
 #[derive(Debug, Clone)]
 pub struct EntityVariantTexture {
@@ -257,6 +260,309 @@ fn entity_camera(bounds_min: [f32; 3], bounds_max: [f32; 3], kind: &str) -> Came
         target[2] + yaw.cos() * pitch.cos() * distance,
     ];
     Camera::look_at(eye, target, 40.0)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalleryLayerInfo {
+    pub key: &'static str,
+    pub slot: u32,
+    pub equipment: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GalleryMobDetails {
+    pub parts: usize,
+    pub layers: Vec<GalleryLayerInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GalleryPreview {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub fn gallery_baby_model(kind: &str) -> Option<&'static str> {
+    entity_model::baby_override(kind).map(|(model, _)| model)
+}
+
+pub fn gallery_mob_details(kind: &str, entity: &SimpleEntity) -> GalleryMobDetails {
+    let slot = entity_slot(kind).unwrap_or(0);
+    let profession = (75..=88).contains(&slot);
+    let model_kind = if profession { "villager" } else { kind };
+    let model_slot = entity_slot(model_kind).unwrap_or(slot);
+    let parts = entity_model::model_entity(model_slot, false, entity, None).unwrap_or_default();
+    let parts_count = parts.len();
+    let extra_tile = match kind {
+        "boat" => Some(132),
+        "minecart" => Some(134),
+        "arrow" => Some(149),
+        _ => None,
+    };
+    let skin_tile = entity_model::skin_tile(kind, entity);
+    let base_slot = extra_tile.or(skin_tile).unwrap_or(slot);
+    let base_equipment = extra_tile.is_none() && skin_tile.is_some_and(|tile| tile < 128);
+    let mut layers = vec![GalleryLayerInfo {
+        key: "base",
+        slot: base_slot,
+        equipment: base_equipment,
+    }];
+    if kind == "strider" && parts.iter().any(|part| part.name.contains("bristle")) {
+        layers.push(GalleryLayerInfo {
+            key: "strider_hair",
+            slot: base_slot,
+            equipment: base_equipment,
+        });
+    }
+    let layer_key = match kind {
+        "horse" => Some("horse_marking"),
+        "llama" => Some("llama_carpet"),
+        "trader_llama" => Some("trader_llama_decor"),
+        "wolf" => Some("wolf_tame"),
+        "mooshroom" => Some("mooshroom_mushroom"),
+        _ => None,
+    };
+    if let Some(key) = layer_key {
+        for (layer_slot, _, _) in entity_model::layer_passes_entity(kind, &parts, entity, None) {
+            layers.push(GalleryLayerInfo {
+                key,
+                slot: layer_slot,
+                equipment: true,
+            });
+        }
+    }
+    let armor = match kind {
+        "skeleton" | "stray" | "bogged" | "parched" | "wither_skeleton" => Some((3, 11)),
+        "piglin" => Some((1, 9)),
+        "player" => Some((2, 10)),
+        "zombie" | "husk" | "drowned" | "zombie_villager" => Some((0, 8)),
+        "copper_golem" => Some((5, 13)),
+        _ => None,
+    };
+    if let Some((upper_slot, lower_slot)) = armor
+        && (entity.equipment[0] != 0
+            || entity.equipment[1] != 0
+            || entity.equipment[2] != 0
+            || entity.equipment[3] != 0)
+    {
+        layers.push(GalleryLayerInfo {
+            key: "armour_upper",
+            slot: upper_slot,
+            equipment: true,
+        });
+        layers.push(GalleryLayerInfo {
+            key: "armour_lower",
+            slot: lower_slot,
+            equipment: true,
+        });
+    }
+    if matches!(kind, "horse" | "skeleton_horse" | "zombie_horse")
+        && let Some(horse_slot) = entity_model::horse_armor_tile(entity.equipment[6])
+    {
+        layers.push(GalleryLayerInfo {
+            key: "horse_armor",
+            slot: horse_slot,
+            equipment: true,
+        });
+    }
+    let mounted = match kind {
+        "horse" => Some(17),
+        "camel" | "camel_husk" => Some(18),
+        "pig" => Some(19),
+        "strider" => Some(20),
+        "donkey" => Some(21),
+        "mule" => Some(22),
+        "skeleton_horse" => Some(23),
+        "zombie_horse" => Some(24),
+        "nautilus" => Some(25),
+        _ => None,
+    };
+    if let Some(saddle_slot) = mounted
+        && entity.saddle()
+    {
+        layers.push(GalleryLayerInfo {
+            key: "saddle",
+            slot: saddle_slot,
+            equipment: true,
+        });
+    }
+    for (hand, code) in entity_model::held_item_codes(entity) {
+        if code != 0 {
+            layers.push(GalleryLayerInfo {
+                key: if hand == 4 { "held_main" } else { "held_off" },
+                slot: code,
+                equipment: true,
+            });
+        }
+    }
+    if matches!(kind, "llama" | "trader_llama") && entity.chest() {
+        layers.push(GalleryLayerInfo {
+            key: "llama_chest",
+            slot: 98,
+            equipment: false,
+        });
+    }
+    if kind == "sheep" && !entity.sheared() {
+        layers.push(GalleryLayerInfo {
+            key: "sheep_wool",
+            slot: 118,
+            equipment: false,
+        });
+    }
+    if (slot == 10 || slot == 11) && entity.tame() && entity.collar < 16 {
+        layers.push(GalleryLayerInfo {
+            key: "collar",
+            slot: if slot == 10 { 127 } else { 126 },
+            equipment: false,
+        });
+    }
+    if slot == 49 {
+        layers.push(GalleryLayerInfo {
+            key: "drowned_outer",
+            slot: 49,
+            equipment: false,
+        });
+    }
+    GalleryMobDetails {
+        parts: parts_count,
+        layers,
+    }
+}
+
+pub struct GalleryMobMesh {
+    mesh: GpuChunkMesh,
+    bounds_min: [f32; 3],
+    bounds_max: [f32; 3],
+    kind: String,
+}
+
+pub fn gallery_mob_mesh(atlas: &AtlasImage, entity: &SimpleEntity) -> Option<GalleryMobMesh> {
+    let mapping = atlas.mapping();
+    let mut centered = entity.clone();
+    centered.x = 8.5;
+    centered.y = 0.0;
+    centered.z = 8.5;
+    centered.yaw = 0.0;
+    let kind = entity.kind.as_str();
+    let slot = entity_slot(kind).unwrap_or(0);
+    let profession = (75..=88).contains(&slot);
+    let model_kind = if profession { "villager" } else { kind };
+    let model_slot = entity_slot(model_kind).unwrap_or(slot);
+    let parts = entity_model::model_entity(model_slot, false, &centered, None)?;
+    if parts.is_empty() {
+        return None;
+    }
+    let source = EntitySource {
+        entities: vec![centered],
+    };
+    let sources: [Option<&dyn VoxelSource>; 9] = [
+        None,
+        None,
+        None,
+        None,
+        Some(&source),
+        None,
+        None,
+        None,
+        None,
+    ];
+    let mesh = mesh_gpu_chunk(
+        &sources,
+        &GpuMeshOptions {
+            max_y: None,
+            lod_step: 1,
+            mapping: Some(mapping),
+            lighting: LightingMode::Simple,
+            entity_variant: 0,
+            model_version: None,
+        },
+    );
+    let (bounds_min, bounds_max) = model_bounds(&parts);
+    Some(GalleryMobMesh {
+        mesh,
+        bounds_min,
+        bounds_max,
+        kind: kind.to_string(),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_gallery_mesh(
+    atlas: &AtlasImage,
+    mob: &GalleryMobMesh,
+    yaw_deg: f64,
+    time: f32,
+    width: usize,
+    height: usize,
+    atlas_pixels: Option<&[u8]>,
+) -> Option<GalleryPreview> {
+    let width = width.max(32);
+    let height = height.max(32);
+    let center = [
+        8.5 + ((mob.bounds_min[0] + mob.bounds_max[0]) * 0.5) as f64,
+        ((mob.bounds_min[1] + mob.bounds_max[1]) * 0.5) as f64,
+        8.5 + ((mob.bounds_min[2] + mob.bounds_max[2]) * 0.5) as f64,
+    ];
+    let dx = (mob.bounds_max[0] - mob.bounds_min[0]) as f64;
+    let dy = (mob.bounds_max[1] - mob.bounds_min[1]) as f64;
+    let dz = (mob.bounds_max[2] - mob.bounds_min[2]) as f64;
+    let radius = ((dx * dx + dy * dy + dz * dz).sqrt() * 0.5).max(0.1);
+    let distance = radius * 3.05;
+    let yaw = yaw_deg.to_radians();
+    let pitch = if mob.kind == "ender_dragon" {
+        42.0_f64
+    } else {
+        20.0_f64
+    }
+    .to_radians();
+    let eye = [
+        center[0] + yaw.sin() * pitch.cos() * distance,
+        center[1] + pitch.sin() * distance,
+        center[2] + yaw.cos() * pitch.cos() * distance,
+    ];
+    let camera = Camera::look_at(eye, center, 40.0);
+    let options = RenderOptions {
+        background: GALLERY_BACKGROUND,
+        fog_start: 1_000.0,
+        fog_end: 2_000.0,
+        near: 0.05,
+        time,
+        animate: true,
+        chunk_settle: 1.0,
+        cull_back: false,
+        sort_translucent: true,
+        underwater: false,
+        underwater_fog: [5, 5, 51],
+        ambient_particle: [0.0; 4],
+        exposure: 1.12,
+        lift: 0.04,
+    };
+    let image = render_gpu_meshes_rgba_with_atlas_pixels(
+        std::slice::from_ref(&mob.mesh),
+        &camera,
+        width,
+        height,
+        &options,
+        Some(atlas),
+        atlas_pixels,
+    );
+    Some(GalleryPreview {
+        width,
+        height,
+        rgba: image.rgba,
+    })
+}
+
+pub fn render_gallery_mob(
+    atlas: &AtlasImage,
+    entity: &SimpleEntity,
+    yaw_deg: f64,
+    time: f32,
+    width: usize,
+    height: usize,
+) -> Option<GalleryPreview> {
+    let mob = gallery_mob_mesh(atlas, entity)?;
+    render_gallery_mesh(atlas, &mob, yaw_deg, time, width, height, None)
 }
 
 fn render_cell(

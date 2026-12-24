@@ -27,6 +27,14 @@ const UPLOAD_FRAME_BUDGET: Duration = Duration::from_millis(4);
 const RESORT_MOVE_DISTANCE: f64 = 0.25;
 const RESORT_ROTATE_COS: f64 = 0.9986;
 const RESORT_INTERVAL: Duration = Duration::from_millis(120);
+pub const CLOUD_CELL_SIZE: f32 = 12.0;
+pub const CLOUD_THICKNESS: f32 = 4.0;
+pub const CLOUD_TICKS_PER_CELL: f32 = 400.0;
+pub const CLOUD_BLOCKS_PER_SECOND: f32 = CLOUD_CELL_SIZE * 20.0 / CLOUD_TICKS_PER_CELL;
+pub const CLOUD_Z_OFFSET: f32 = 3.96;
+pub const CLOUD_FOG_END: f32 = 2048.0;
+pub const CLOUD_ALPHA_THRESHOLD: f32 = 10.0 / 255.0;
+pub const CLOUD_RANGE_CHUNKS: f32 = 128.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -49,6 +57,8 @@ struct Globals {
     flash_data: [f32; 4],
     sunrise_data: [f32; 4],
     cloud_data: [f32; 4],
+    cloud_params: [f32; 4],
+    cloud_offset: [f32; 4],
     star_data: [f32; 4],
     sky_extra: [f32; 4],
     eye_pos: [f32; 4],
@@ -58,6 +68,165 @@ struct Globals {
     shadow_params: [f32; 4],
     light_data: [f32; 4],
     particle_data: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct CloudVertex {
+    data: [f32; 4],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CloudMeshKey {
+    base_x: i32,
+    base_z: i32,
+    slab: u8,
+    mask_generation: u64,
+}
+
+struct CloudMesh {
+    buffer: wgpu::Buffer,
+    vertices: u32,
+}
+
+fn cloud_mask_from_detail(detail: Option<&mcseedr_core::DetailTexture>) -> (Vec<bool>, [u32; 2]) {
+    let Some(detail) = detail else {
+        return (Vec::new(), [0, 0]);
+    };
+    let width = detail.width;
+    let height = detail.height;
+    if width == 0 || height == 0 || detail.rgba.len() < (width as usize) * (height as usize) * 4 {
+        return (Vec::new(), [0, 0]);
+    }
+    let min_alpha = (CLOUD_ALPHA_THRESHOLD * 255.0).round() as u8;
+    let count = (width as usize) * (height as usize);
+    let mask = detail.rgba[..count * 4]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| pixel[3] >= min_alpha)
+        .collect();
+    (mask, [width, height])
+}
+
+fn build_cloud_vertices(
+    mask: &[bool],
+    dims: [u32; 2],
+    base_x: i32,
+    base_z: i32,
+    slab: u8,
+    radius: i32,
+) -> Vec<CloudVertex> {
+    if dims[0] == 0 || dims[1] == 0 {
+        return Vec::new();
+    }
+    let width = dims[0] as i32;
+    let height = dims[1] as i32;
+    if mask.len() < dims[0] as usize * dims[1] as usize {
+        return Vec::new();
+    }
+    let occupied = |x: i32, z: i32| -> bool {
+        let ix = x.rem_euclid(width) as usize;
+        let iz = z.rem_euclid(height) as usize;
+        mask[ix + iz * width as usize]
+    };
+    const CORNERS: [[[f32; 3]; 4]; 6] = [
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
+        ],
+        [
+            [0.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ],
+        [
+            [0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ],
+        [
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ],
+        [
+            [0.0, 0.0, 1.0],
+            [0.0, 1.0, 1.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        [
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+    ];
+    const SHADES: [f32; 6] = [0.7, 1.0, 0.8, 0.8, 0.9, 0.9];
+    const ORDER: [usize; 6] = [0, 1, 2, 0, 2, 3];
+    let mut vertices = Vec::new();
+    let radius_sq = radius * radius;
+    for offset_x in -radius..=radius {
+        for offset_z in -radius..=radius {
+            if offset_x * offset_x + offset_z * offset_z > radius_sq {
+                continue;
+            }
+            let cell_x = base_x + offset_x;
+            let cell_z = base_z + offset_z;
+            if !occupied(cell_x, cell_z) {
+                continue;
+            }
+            let north_empty = !occupied(cell_x, cell_z - 1);
+            let south_empty = !occupied(cell_x, cell_z + 1);
+            let west_empty = !occupied(cell_x - 1, cell_z);
+            let east_empty = !occupied(cell_x + 1, cell_z);
+            let mut emit = [false; 6];
+            if slab != 0 {
+                emit[1] = true;
+            }
+            if slab != 1 {
+                emit[0] = true;
+            }
+            if north_empty && offset_z > 0 {
+                emit[2] = true;
+            }
+            if south_empty && offset_z < 0 {
+                emit[3] = true;
+            }
+            if west_empty && offset_x > 0 {
+                emit[4] = true;
+            }
+            if east_empty && offset_x < 0 {
+                emit[5] = true;
+            }
+            if offset_x.abs() <= 1 && offset_z.abs() <= 1 {
+                emit = [true; 6];
+            }
+            for (face, corners) in CORNERS.iter().enumerate() {
+                if !emit[face] {
+                    continue;
+                }
+                for index in ORDER {
+                    let corner = corners[index];
+                    vertices.push(CloudVertex {
+                        data: [
+                            (offset_x as f32 + corner[0]) * CLOUD_CELL_SIZE,
+                            corner[1] * CLOUD_THICKNESS,
+                            (offset_z as f32 + corner[2]) * CLOUD_CELL_SIZE,
+                            SHADES[face],
+                        ],
+                    });
+                }
+            }
+        }
+    }
+    vertices
 }
 
 #[repr(C)]
@@ -119,6 +288,8 @@ struct Globals {
     flash_data: vec4<f32>,
     sunrise_data: vec4<f32>,
     cloud_data: vec4<f32>,
+    cloud_params: vec4<f32>,
+    cloud_offset: vec4<f32>,
     star_data: vec4<f32>,
     sky_extra: vec4<f32>,
     eye_pos: vec4<f32>,
@@ -192,6 +363,215 @@ fn rotate_axis_pivot(p: vec3<f32>, pivot: vec3<f32>, axis: vec3<f32>, a: f32) ->
     let c = cos(a);
     let k = normalize(axis);
     return pivot + d * c + cross(k, d) * s + k * dot(k, d) * (1.0 - c);
+}
+
+fn voxel_vertex(
+    position: vec3<f32>,
+    color: vec4<f32>,
+    uv: vec2<f32>,
+    anim: f32,
+    light: f32,
+    glow: f32,
+    anim_pivot: vec3<f32>,
+    anim_parent: vec3<f32>,
+    anim_entity: vec4<f32>,
+    anim_params: vec4<f32>,
+    entity: bool,
+) -> VoxelOut {
+    var world = chunk.offset.xyz + position;
+    let settle = clamp(chunk.anim.x, 0.0, 1.0);
+    let leave = clamp(chunk.anim.y, 0.0, 1.0);
+    let center = vec3<f32>(chunk.offset.x + 8.0, globals.camera_rel.y, chunk.offset.z + 8.0);
+    let dist = length(center - globals.camera_rel.xyz);
+    let near = 1.0 - smoothstep(20.0, 120.0, dist);
+    if (settle < 0.999) {
+        let ease = settle * settle * settle * (settle * (settle * 6.0 - 15.0) + 10.0);
+        let rise = mix(0.5, 3.6, near);
+        world.y -= (1.0 - ease) * rise;
+    }
+    let animate = globals.params.w > 0.5;
+    if (animate) {
+        let t = globals.params.z;
+        let age = t * 20.0;
+        let pivot = anim_pivot + chunk.offset.xyz;
+        let parent = anim_parent + chunk.offset.xyz;
+        if (entity && anim_entity.x > 0.5) {
+            let role = anim_entity.x;
+            let phase = anim_entity.y;
+            let walk_amp = anim_params.x;
+            let walk_freq = anim_params.y;
+            let idle_amp = anim_params.z;
+            let idle_freq = anim_params.w;
+            let pulse = cos(t * walk_freq + phase);
+            let s = sin(t * idle_freq + phase);
+            let c = cos(t * idle_freq + phase);
+            var r = vec3<f32>(0.0);
+            if (role < 1.5) {
+                r.x = idle_amp * 0.22 * sin(t * idle_freq * 1.7 + phase * 0.7) + walk_amp * cos(t * walk_freq * 2.0 + phase);
+                r.y = idle_amp * s;
+            } else if (role < 2.5) {
+                r.x = walk_amp * cos(t * walk_freq * 2.0 + phase);
+                r.z = idle_amp * s;
+            } else if (role < 3.5) {
+                r.x = walk_amp * pulse;
+            } else if (role < 4.5) {
+                r.x = walk_amp * pulse;
+                r.z = idle_amp * s;
+            } else if (role < 5.5) {
+                r.y = 0.08 * idle_amp * c;
+                r.z = idle_amp * c;
+            } else if (role < 6.5) {
+                r.z = idle_amp * c;
+            } else if (role < 7.5) {
+                r.x = idle_amp * 0.35 * c;
+                r.y = idle_amp * s;
+            } else if (role < 8.5) {
+                r.x = idle_amp * s;
+                r.z = idle_amp * 0.55 * cos(t * idle_freq * 0.85 + phase * 1.3);
+            } else if (role < 9.5) {
+                r.z = idle_amp * s;
+            } else if (role < 10.5) {
+                r.x = idle_amp * 0.4 * s + walk_amp * pulse;
+                r.y = idle_amp * 0.35 * s;
+            } else if (role < 11.5) {
+                r.x = idle_amp * s;
+                r.y = idle_amp * 0.5 * c;
+                r.z = idle_amp * c;
+            } else if (role < 12.5) {
+                r.x = idle_amp * 0.65 * s;
+                r.y = idle_amp * c;
+            }
+            if (r.x != 0.0) {
+                world = rotate_x_pivot(world, pivot, r.x);
+            }
+            if (r.y != 0.0) {
+                world = rotate_y_pivot(world, pivot, r.y);
+            }
+            if (r.z != 0.0) {
+                world = rotate_z_pivot(world, pivot, r.z);
+            }
+        } else if (anim > 26.9 && anim < 35.5) {
+            let idx = anim - 27.0;
+            let a = -(0.2 * sin(age * 0.3 + idx) + 0.4);
+            world = rotate_x_pivot(world, pivot, a);
+        } else if (anim > 35.5 && anim < 44.5) {
+            let idx = anim - 36.0;
+            let phase = idx * 0.785398163;
+            let axis = vec3<f32>(-sin(phase), 0.0, cos(phase));
+            let a = abs(sin(age * 0.2)) * 0.785398163;
+            world = rotate_axis_pivot(world, pivot, axis, a);
+        } else if (anim > 25.5 && anim < 26.35) {
+            let f = age * 7.448451 * 0.017453292;
+            let a = select(-1.0, 1.0, anim >= 26.2) * cos(f) * 16.0 * 0.017453292;
+            let is_tip = abs(anim - 26.1) < 0.05 || abs(anim - 26.3) < 0.05;
+            if (is_tip) {
+                world = rotate_z_pivot(world, parent, a);
+            }
+            world = rotate_z_pivot(world, pivot, a);
+        } else if (anim > 26.35 && anim < 26.6) {
+            let f = age * 7.448451 * 0.017453292;
+            let a = (5.0 + cos(f * 2.0) * 5.0) * 0.017453292;
+            if (anim > 26.45) {
+                world = rotate_x_pivot(world, parent, a);
+            }
+            world = rotate_x_pivot(world, pivot, a);
+        }
+        let top = fract(position.y);
+        if (anim > 0.5 && anim < 1.5) {
+            world.x += sin(t * 1.7 + world.x * 0.45 + world.z * 0.3) * 0.075 * top;
+            world.z += cos(t * 1.3 + world.z * 0.5 + world.x * 0.25) * 0.055 * top;
+        } else if (anim > 1.5 && anim < 2.5) {
+            let crest = smoothstep(0.55, 0.8, top);
+            world.y += sin(t * 1.4 + world.x * 0.7 + world.z * 0.55) * 0.035 * crest;
+        } else if (anim > 3.5 && anim < 4.5) {
+            world.y += sin(t * 1.6) * 0.012;
+        } else if (anim > 4.5 && anim < 5.5) {
+            world.y += sin(t * 2.1) * 0.022;
+            world.z += sin(t * 1.3) * 0.012;
+        } else if (anim > 5.5 && anim < 7.5) {
+            let phase = select(0.0, 3.14159265, anim > 6.5);
+            let swing = sin(t * 5.6 + phase);
+            world.z += swing * 0.13;
+            world.y += max(swing, 0.0) * 0.07;
+        } else if (anim > 7.5 && anim < 8.5) {
+            let squash = sin(t * 3.2);
+            world.y += squash * 0.08 * top;
+            world.x += cos(t * 3.2) * 0.035 * top;
+            world.z += squash * 0.035 * top;
+        } else if (anim > 8.5 && anim < 9.5) {
+            world.x += sin(t * 2.4 + world.z * 0.8) * 0.06 * top;
+            world.z += cos(t * 2.0 + world.x * 0.7) * 0.04 * top;
+        } else if (anim > 9.5 && anim < 10.5) {
+            world.y += sin(t * 4.2) * 0.09 * top;
+        } else if (anim > 10.5 && anim < 11.5) {
+            world.z += sin(t * 3.0) * 0.08 * top;
+            world.y += cos(t * 3.0) * 0.03 * top;
+        } else if (anim > 11.5 && anim < 12.5) {
+            world.x += sin(t * 5.0) * 0.06 * top;
+            world.z += cos(t * 5.0) * 0.06 * top;
+        } else if (anim > 12.5 && anim < 13.5) {
+            world.y += sin(t * 3.6) * 0.12 * top;
+            world.x += cos(t * 3.6) * 0.04 * top;
+        } else if (anim > 13.5 && anim < 14.5) {
+            world.z += sin(t * 2.2) * 0.06 * top;
+            world.y += cos(t * 2.2) * 0.04 * top;
+        } else if (anim > 14.5 && anim < 15.5) {
+            world.x += sin(t * 4.5 + world.z * 1.2) * 0.06 * top;
+            world.z += cos(t * 4.5) * 0.02 * top;
+        } else if (anim > 15.5 && anim < 16.5) {
+            let swing = sin(t * 6.0 + world.x * 2.2 + world.z * 1.7);
+            world.z += swing * 0.10 * top;
+            world.y += max(swing, 0.0) * 0.04 * top;
+        } else if (anim > 16.5 && anim < 17.5) {
+            let swing = sin(t * 2.2 + world.y * 1.5);
+            world.x += swing * 0.08 * top;
+            world.z += cos(t * 1.8 + world.x * 0.6) * 0.05 * top;
+        } else if (anim > 17.5 && anim < 18.5) {
+            world.y += sin(t * 2.6) * 0.05 * top;
+            world.x += sin(t * 2.6) * 0.03 * top;
+        } else if (anim > 18.5 && anim < 19.5) {
+            world.y += sin(t * 2.0) * 0.10 * top;
+            world.x += cos(t * 2.0) * 0.03 * top;
+        } else if (anim > 19.5 && anim < 20.5) {
+            world.x += sin(t * 2.8) * 0.05 * top;
+            world.z += cos(t * 2.8) * 0.04 * top;
+        } else if (anim > 20.5 && anim < 21.5) {
+            let swing = sin(t * 3.4 + world.x * 4.0);
+            world.z += swing * 0.10 * top;
+            world.y += max(swing, 0.0) * 0.04 * top;
+        } else if (anim > 21.5 && anim < 22.5) {
+            let peek = 0.5 + 0.5 * sin(t * 2.0);
+            let f = (0.5 + peek) * 3.14159265;
+            let lid = (1.0 - sin(f)) * 0.5;
+            world.y += lid;
+            if (peek > 0.3) {
+                let a = sin(f) * sin(f) * sin(f) * sin(f) * 3.14159265 * 0.125;
+                world = rotate_y_pivot(world, pivot + vec3<f32>(0.0, lid, 0.0), a);
+            }
+        } else if (anim > 22.5 && anim < 23.5) {
+            let phase = select(0.0, 3.14159265, world.x > 0.0);
+            let swing = sin(t * 4.8 + phase);
+            world.z += swing * 0.10 * top;
+            world.y += max(swing, 0.0) * 0.04 * top;
+        } else if (anim > 23.5 && anim < 24.5) {
+            world.y -= 0.06;
+            world.z += sin(t * 1.5 + world.x * 0.8) * 0.015;
+        }
+    }
+    var out: VoxelOut;
+    out.clip = globals.view_proj * vec4<f32>(world, 1.0);
+    out.color = vec4<f32>(color.rgb, color.a);
+    out.rel = world;
+    out.uv = uv;
+    out.anim = anim;
+    let sky_level = clamp(light * globals.light_data.x, 0.0, 1.0);
+    let block_level = clamp(glow, 0.0, 1.0);
+    out.light = sky_level / (4.0 - 3.0 * sky_level);
+    out.glow = block_level / (4.0 - 3.0 * block_level);
+    out.settle = settle;
+    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
+    out.near = near;
+    return out;
 }
 
 @vertex
@@ -314,7 +694,7 @@ fn vs_voxel(
         } else if (anim > 21.5 && anim < 22.5) {
             let peek = 0.5 + 0.5 * sin(t * 2.0);
             let f = (0.5 + peek) * 3.14159265;
-            let lid = (sin(f) - 1.0) * 0.5;
+            let lid = (1.0 - sin(f)) * 0.5;
             world.y += lid;
             if (peek > 0.3) {
                 let a = sin(f) * sin(f) * sin(f) * sin(f) * 3.14159265 * 0.125;
@@ -344,6 +724,22 @@ fn vs_voxel(
     out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
     out.near = near;
     return out;
+}
+
+@vertex
+fn vs_voxel_entity(
+    @location(0) position: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) anim: f32,
+    @location(4) light: f32,
+    @location(5) glow: f32,
+    @location(6) anim_pivot: vec3<f32>,
+    @location(7) anim_parent: vec3<f32>,
+    @location(8) anim_entity: vec4<f32>,
+    @location(9) anim_params: vec4<f32>,
+) -> VoxelOut {
+    return voxel_vertex(position, color, uv, anim, light, glow, anim_pivot, anim_parent, anim_entity, anim_params, true);
 }
 
 fn bayer4(pos: vec2<f32>) -> f32 {
@@ -514,7 +910,6 @@ fn fs_voxel(in: VoxelOut) -> @location(0) vec4<f32> {
     );
     lit += ambient_particle_colour(ndc, dist) * (1.0 - fog * 0.8);
     lit += weather_colour(ndc, dist, globals.sky_right.w);
-    lit = cloud_over_colour(lit, delta);
     return vec4<f32>(min(lit, vec3<f32>(1.0)), alpha);
 }
 
@@ -749,6 +1144,28 @@ fn vs_sky(@builtin(vertex_index) vid: u32) -> SkyOut {
     return out;
 }
 
+struct CloudOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) shade: f32,
+    @location(1) dist: f32,
+};
+
+@vertex
+fn vs_cloud(@location(0) data: vec4<f32>) -> CloudOut {
+    var out: CloudOut;
+    let pos = data.xyz + globals.cloud_offset.xyz;
+    out.clip = globals.view_proj * vec4<f32>(pos, 1.0);
+    out.shade = data.w;
+    out.dist = length(pos);
+    return out;
+}
+
+@fragment
+fn fs_cloud(in: CloudOut) -> @location(0) vec4<f32> {
+    let fade = 1.0 - clamp(in.dist / globals.cloud_params.y, 0.0, 1.0);
+    return vec4<f32>(globals.cloud_data.rgb * in.shade, globals.sky_extra.y * fade);
+}
+
 struct StarOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) dir: vec3<f32>,
@@ -777,8 +1194,7 @@ fn vs_star(@location(0) position: vec3<f32>) -> StarOut {
 @fragment
 fn fs_star(in: StarOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.dir);
-    let cloud = cloud_layer(dir, globals.eye_pos.xyz, globals.env3.z);
-    let b = globals.star_data.y * (1.0 - clamp(cloud.a, 0.0, 1.0));
+    let b = globals.star_data.y;
     return vec4<f32>(b * b, b * b, b * b, 1.0);
 }
 
@@ -906,102 +1322,6 @@ fn weather_colour(ndc: vec2<f32>, limit: f32, aspect: f32) -> vec3<f32> {
     return tint * alpha;
 }
 
-fn cloud_cell_occupied(cell: vec2<i32>) -> bool {
-    let dims = textureDimensions(cloud_texture);
-    let dims_i = vec2<i32>(i32(dims.x), i32(dims.y));
-    let wrapped = ((cell % dims_i) + dims_i) % dims_i;
-    let uv = vec2<f32>(f32(wrapped.x), f32(wrapped.y)) + vec2<f32>(0.5);
-    let texel = textureSampleLevel(cloud_texture, cloud_sampler, uv / vec2<f32>(f32(dims.x), f32(dims.y)), 0.0);
-    return texel.a >= 10.0 / 255.0;
-}
-
-fn cloud_layer(ray_dir: vec3<f32>, origin: vec3<f32>, clock: f32) -> vec4<f32> {
-    if (globals.env3.x < 0.5) {
-        return vec4<f32>(0.0);
-    }
-    let rd = normalize(ray_dir);
-    let cell_size = max(globals.star_data.z, 1.0);
-    let thickness = max(globals.star_data.w, 0.001);
-    let cloud_height = globals.env.w;
-    if (abs(rd.y) < 1e-6) {
-        return vec4<f32>(0.0);
-    }
-    let t_a = (cloud_height - origin.y) / rd.y;
-    let t_b = (cloud_height + thickness - origin.y) / rd.y;
-    let t_enter = min(t_a, t_b);
-    let t_exit = max(t_a, t_b);
-    let inside_slab = origin.y >= cloud_height && origin.y <= cloud_height + thickness;
-    let t_start = max(t_enter, 0.0);
-    let t_stop = min(t_exit, 2048.0);
-    if (t_start >= t_stop) {
-        return vec4<f32>(0.0);
-    }
-    let drift = clock * globals.cloud_data.w;
-    let q0 = vec2<f32>((origin.x + drift) / cell_size, (origin.z + 3.96) / cell_size);
-    let rq = vec2<f32>(rd.x / cell_size, rd.z / cell_size);
-    let bias = vec2<f32>(
-        select(0.0, 1e-4, rq.x > 0.0) - select(0.0, 1e-4, rq.x < 0.0),
-        select(0.0, 1e-4, rq.y > 0.0) - select(0.0, 1e-4, rq.y < 0.0),
-    );
-    var cell = vec2<i32>(floor(q0 + bias));
-    let step_dir = vec2<i32>(select(-1, 1, rq.x > 0.0), select(-1, 1, rq.y > 0.0));
-    var t_max = vec2<f32>(1e30, 1e30);
-    if (abs(rq.x) > 1e-7) {
-        let bound = f32(cell.x + select(0, 1, rq.x > 0.0));
-        t_max.x = (bound - q0.x) / rq.x;
-    }
-    if (abs(rq.y) > 1e-7) {
-        let bound = f32(cell.y + select(0, 1, rq.y > 0.0));
-        t_max.y = (bound - q0.y) / rq.y;
-    }
-    let t_delta = vec2<f32>(
-        select(1e30, 1.0 / abs(rq.x), abs(rq.x) > 1e-7),
-        select(1e30, 1.0 / abs(rq.y), abs(rq.y) > 1e-7),
-    );
-    if (inside_slab && cloud_cell_occupied(cell)) {
-        let hit = min(min(t_max.x, t_max.y), t_exit);
-        var shade = 0.8;
-        if (t_exit <= t_max.x && t_exit <= t_max.y) {
-            shade = select(0.7, 1.0, rd.y > 0.0);
-        } else if (t_max.x < t_max.y) {
-            shade = 0.9;
-        }
-        let fade = clamp(1.0 - hit / 2048.0, 0.0, 1.0);
-        return vec4<f32>(globals.cloud_data.rgb * shade, globals.sky_extra.y * fade);
-    }
-    var t = t_start;
-    var face = 2;
-    for (var i = 0; i < 256; i = i + 1) {
-        if (cloud_cell_occupied(cell)) {
-            var shade = 0.8;
-            if (face == 0) {
-                shade = 0.9;
-            } else if (face == 1) {
-                shade = 0.8;
-            } else if (!inside_slab) {
-                shade = select(1.0, 0.7, rd.y > 0.0);
-            }
-            let fade = clamp(1.0 - t / 2048.0, 0.0, 1.0);
-            return vec4<f32>(globals.cloud_data.rgb * shade, globals.sky_extra.y * fade);
-        }
-        if (t_max.x < t_max.y) {
-            t = t_max.x;
-            t_max.x = t_max.x + t_delta.x;
-            cell.x = cell.x + step_dir.x;
-            face = 0;
-        } else {
-            t = t_max.y;
-            t_max.y = t_max.y + t_delta.y;
-            cell.y = cell.y + step_dir.y;
-            face = 1;
-        }
-        if (t >= t_stop) {
-            break;
-        }
-    }
-    return vec4<f32>(0.0);
-}
-
 fn sunrise_weight(ray: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
     let sign = select(-1.0, 1.0, sun_dir.x > 0.0);
     let apex = vec3<f32>(sign * 100.0, 0.0, 0.0);
@@ -1036,27 +1356,6 @@ fn sunrise_weight(ray: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
     return weight;
 }
 
-fn cloud_over_colour(lit: vec3<f32>, delta: vec3<f32>) -> vec3<f32> {
-    if (globals.env3.x < 0.5) {
-        return lit;
-    }
-    let dist = length(delta);
-    if (dist < 1e-4) {
-        return lit;
-    }
-    let cloud = cloud_layer(delta / dist, globals.eye_pos.xyz, globals.env3.z);
-    if (cloud.a <= 0.0) {
-        return lit;
-    }
-    let cloud_alpha = max(globals.sky_extra.y, 1e-4);
-    let fade = clamp(cloud.a / cloud_alpha, 0.0, 1.0);
-    let hit = (1.0 - fade) * 2048.0;
-    if (hit > dist) {
-        return lit;
-    }
-    return mix(lit, cloud.rgb, clamp(cloud.a, 0.0, 1.0));
-}
-
 @fragment
 fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
     let dimension = globals.env.z;
@@ -1072,7 +1371,6 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
             + globals.sky_right.xyz * (in.ndc.x * aspect * tan_half)
             + globals.sky_up.xyz * (in.ndc.y * tan_half),
     );
-    let clock = globals.env3.z;
     if (dimension > 1.5) {
         let ax = abs(ray.x);
         let ay = abs(ray.y);
@@ -1161,8 +1459,6 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
             color += max(tex.rgb - vec3<f32>(0.13), vec3<f32>(0.0)) * vec3<f32>(2.2, 2.3, 2.5) * (1.0 - day);
         }
     }
-    let cloud = cloud_layer(ray, globals.eye_pos.xyz, clock);
-    color = mix(color, cloud.rgb, clamp(cloud.a, 0.0, 1.0));
     color += weather_colour(in.ndc, 1e9, aspect);
     if (globals.env3.w > 0.5 && ray.y < 0.0) {
         let r_dark = length(ray.xz) * (-4.0 / ray.y);
@@ -1530,6 +1826,8 @@ struct Globals {
     flash_data: vec4<f32>,
     sunrise_data: vec4<f32>,
     cloud_data: vec4<f32>,
+    cloud_params: vec4<f32>,
+    cloud_offset: vec4<f32>,
     star_data: vec4<f32>,
     sky_extra: vec4<f32>,
     eye_pos: vec4<f32>,
@@ -1798,100 +2096,130 @@ fn weather_colour_ray(ndc: vec2<f32>, limit: f32, aspect: f32) -> vec3<f32> {
     return tint * alpha;
 }
 
-fn cloud_cell_occupied(cell: vec2<i32>) -> bool {
+struct CloudHit {
+    color: vec3<f32>,
+    alpha: f32,
+    dist: f32,
+};
+
+fn cloud_texel(cell: vec2<i32>) -> bool {
     let dims = textureDimensions(cloud_texture);
     let dims_i = vec2<i32>(i32(dims.x), i32(dims.y));
     let wrapped = ((cell % dims_i) + dims_i) % dims_i;
-    let uv = vec2<f32>(f32(wrapped.x), f32(wrapped.y)) + vec2<f32>(0.5);
-    let texel = textureSampleLevel(cloud_texture, cloud_sampler, uv / vec2<f32>(f32(dims.x), f32(dims.y)), 0.0);
-    return texel.a >= 10.0 / 255.0;
+    let texel = textureLoad(cloud_texture, wrapped, 0);
+    return texel.a >= globals.cloud_params.z;
 }
 
-fn cloud_layer(ray_dir: vec3<f32>, origin: vec3<f32>, clock: f32) -> vec4<f32> {
-    if (globals.env3.x < 0.5) {
-        return vec4<f32>(0.0);
+fn cloud_trace(ray_dir: vec3<f32>, origin: vec3<f32>, clock: f32) -> CloudHit {
+    var out = CloudHit(vec3<f32>(0.0), 0.0, 0.0);
+    if (globals.env3.x < 0.5 || globals.env.z > 0.5) {
+        return out;
     }
     let rd = normalize(ray_dir);
     let cell_size = max(globals.star_data.z, 1.0);
     let thickness = max(globals.star_data.w, 0.001);
-    let cloud_height = globals.env.w;
-    if (abs(rd.y) < 1e-6) {
-        return vec4<f32>(0.0);
+    let bottom = globals.env.w;
+    let top = bottom + thickness;
+    var slab_enter = -1.0e30;
+    var slab_exit = 1.0e30;
+    if (abs(rd.y) < 1.0e-7) {
+        if (origin.y < bottom || origin.y > top) {
+            return out;
+        }
+    } else {
+        let ta = (bottom - origin.y) / rd.y;
+        let tb = (top - origin.y) / rd.y;
+        slab_enter = min(ta, tb);
+        slab_exit = max(ta, tb);
     }
-    let t_a = (cloud_height - origin.y) / rd.y;
-    let t_b = (cloud_height + thickness - origin.y) / rd.y;
-    let t_enter = min(t_a, t_b);
-    let t_exit = max(t_a, t_b);
-    let inside_slab = origin.y >= cloud_height && origin.y <= cloud_height + thickness;
-    let t_start = max(t_enter, 0.0);
-    let t_stop = min(t_exit, 2048.0);
-    if (t_start >= t_stop) {
-        return vec4<f32>(0.0);
+    let fog_end = max(globals.cloud_params.y, 1.0);
+    let start = max(slab_enter, 0.0);
+    let limit = min(slab_exit, fog_end);
+    if (start >= limit) {
+        return out;
     }
     let drift = clock * globals.cloud_data.w;
-    let q0 = vec2<f32>((origin.x + drift) / cell_size, (origin.z + 3.96) / cell_size);
+    let q0 = vec2<f32>((origin.x + drift) / cell_size, (origin.z + globals.cloud_params.x) / cell_size);
     let rq = vec2<f32>(rd.x / cell_size, rd.z / cell_size);
-    let bias = vec2<f32>(
-        select(0.0, 1e-4, rq.x > 0.0) - select(0.0, 1e-4, rq.x < 0.0),
-        select(0.0, 1e-4, rq.y > 0.0) - select(0.0, 1e-4, rq.y < 0.0),
-    );
-    var cell = vec2<i32>(floor(q0 + bias));
-    let step_dir = vec2<i32>(select(-1, 1, rq.x > 0.0), select(-1, 1, rq.y > 0.0));
-    var t_max = vec2<f32>(1e30, 1e30);
-    if (abs(rq.x) > 1e-7) {
-        let bound = f32(cell.x + select(0, 1, rq.x > 0.0));
-        t_max.x = (bound - q0.x) / rq.x;
+    let start_point = q0 + rq * start;
+    var cell = vec2<i32>(floor(start_point));
+    var step_dir = vec2<i32>(0, 0);
+    if (rq.x > 1.0e-7) {
+        step_dir.x = 1;
+    } else if (rq.x < -1.0e-7) {
+        step_dir.x = -1;
     }
-    if (abs(rq.y) > 1e-7) {
-        let bound = f32(cell.y + select(0, 1, rq.y > 0.0));
-        t_max.y = (bound - q0.y) / rq.y;
+    if (rq.y > 1.0e-7) {
+        step_dir.y = 1;
+    } else if (rq.y < -1.0e-7) {
+        step_dir.y = -1;
     }
-    let t_delta = vec2<f32>(
-        select(1e30, 1.0 / abs(rq.x), abs(rq.x) > 1e-7),
-        select(1e30, 1.0 / abs(rq.y), abs(rq.y) > 1e-7),
-    );
-    if (inside_slab && cloud_cell_occupied(cell)) {
-        let hit = min(min(t_max.x, t_max.y), t_exit);
-        var shade = 0.8;
-        if (t_exit <= t_max.x && t_exit <= t_max.y) {
-            shade = select(0.7, 1.0, rd.y > 0.0);
+    var t_max = vec2<f32>(1.0e30, 1.0e30);
+    var t_delta = vec2<f32>(1.0e30, 1.0e30);
+    if (step_dir.x != 0) {
+        let edge = f32(cell.x + select(0, 1, rq.x > 0.0));
+        t_max.x = (edge - start_point.x) / rq.x + start;
+        t_delta.x = 1.0 / abs(rq.x);
+    }
+    if (step_dir.y != 0) {
+        let edge = f32(cell.y + select(0, 1, rq.y > 0.0));
+        t_max.y = (edge - start_point.y) / rq.y + start;
+        t_delta.y = 1.0 / abs(rq.y);
+    }
+    let shades = array<f32, 6>(0.7, 1.0, 0.8, 0.8, 0.9, 0.9);
+    let inside_slab = origin.y >= bottom && origin.y <= top;
+    if (inside_slab && cloud_texel(cell)) {
+        var exit_t = slab_exit;
+        var face = 6;
+        if (slab_exit < t_max.x && slab_exit < t_max.y) {
+            face = select(0, 1, rd.y > 0.0);
+            exit_t = slab_exit;
         } else if (t_max.x < t_max.y) {
-            shade = 0.9;
-        }
-        let fade = clamp(1.0 - hit / 2048.0, 0.0, 1.0);
-        return vec4<f32>(globals.cloud_data.rgb * shade, globals.sky_extra.y * fade);
-    }
-    var t = t_start;
-    var face = 2;
-    for (var i = 0; i < 256; i = i + 1) {
-        if (cloud_cell_occupied(cell)) {
-            var shade = 0.8;
-            if (face == 0) {
-                shade = 0.9;
-            } else if (face == 1) {
-                shade = 0.8;
-            } else if (!inside_slab) {
-                shade = select(1.0, 0.7, rd.y > 0.0);
-            }
-            let fade = clamp(1.0 - t / 2048.0, 0.0, 1.0);
-            return vec4<f32>(globals.cloud_data.rgb * shade, globals.sky_extra.y * fade);
-        }
-        if (t_max.x < t_max.y) {
-            t = t_max.x;
-            t_max.x = t_max.x + t_delta.x;
-            cell.x = cell.x + step_dir.x;
-            face = 0;
+            face = select(4, 5, rd.x > 0.0);
+            exit_t = t_max.x;
         } else {
-            t = t_max.y;
-            t_max.y = t_max.y + t_delta.y;
-            cell.y = cell.y + step_dir.y;
-            face = 1;
+            face = select(2, 3, rd.z > 0.0);
+            exit_t = t_max.y;
         }
-        if (t >= t_stop) {
+        let dist = max(exit_t, 0.0);
+        let shade = select(1.0, shades[clamp(face, 0, 5)], face < 6);
+        out.color = globals.cloud_data.rgb * shade;
+        out.alpha = globals.sky_extra.y * (1.0 - clamp(dist / fog_end, 0.0, 1.0));
+        out.dist = dist;
+        return out;
+    }
+    var t_enter = start;
+    var face = 6;
+    if (origin.y < bottom) {
+        face = 0;
+    } else if (origin.y > top) {
+        face = 1;
+    }
+    for (var i = 0; i < 512; i = i + 1) {
+        if (t_enter >= limit) {
             break;
         }
+        if (cloud_texel(cell)) {
+            let dist = t_enter;
+            let shade = select(0.8, shades[clamp(face, 0, 5)], face < 6);
+            out.color = globals.cloud_data.rgb * shade;
+            out.alpha = globals.sky_extra.y * (1.0 - clamp(dist / fog_end, 0.0, 1.0));
+            out.dist = dist;
+            return out;
+        }
+        if (t_max.x < t_max.y) {
+            t_enter = t_max.x;
+            t_max.x = t_max.x + t_delta.x;
+            cell.x = cell.x + step_dir.x;
+            face = select(4, 5, rd.x > 0.0);
+        } else {
+            t_enter = t_max.y;
+            t_max.y = t_max.y + t_delta.y;
+            cell.y = cell.y + step_dir.y;
+            face = select(2, 3, rd.z > 0.0);
+        }
     }
-    return vec4<f32>(0.0);
+    return out;
 }
 
 fn sunrise_weight(ray: vec3<f32>, sun_dir: vec3<f32>) -> f32 {
@@ -1934,7 +2262,6 @@ fn sky_color(ray_dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
         let nether = globals.sky_bottom.rgb;
         return mix(nether, globals.fog_color.rgb, 0.35);
     }
-    let clock = globals.env3.z;
     if (dimension > 1.5) {
         let ax = abs(ray_dir.x);
         let ay = abs(ray_dir.y);
@@ -2075,8 +2402,6 @@ fn sky_color(ray_dir: vec3<f32>, ndc: vec2<f32>) -> vec3<f32> {
         let star = textureSampleLevel(star_texture, cloud_sampler, uv, 0.0).r;
         color += vec3<f32>(star * star_brightness * star_brightness);
     }
-    let cloud = cloud_layer(ray_dir, globals.eye_pos.xyz, clock);
-    color = mix(color, cloud.rgb, clamp(cloud.a, 0.0, 1.0));
     color += weather_colour_ray(ndc, 1e9, globals.sky_right.w);
     if (globals.env3.w > 0.5 && ray_dir.y < 0.0) {
         let r_dark = length(ray_dir.xz) * (-4.0 / ray_dir.y);
@@ -2181,16 +2506,18 @@ fn ray_quad_rgb(value: u32) -> vec3<f32> {
 
 fn ray_entity_uv(slot: f32, uv: vec2<f32>) -> vec2<f32> {
     let size = max(globals.atlas_layout.x, 1.0);
-    let base_y = size - 8.0 * 64.0;
-    let col = slot - floor(slot / 32.0) * 32.0;
-    let row = floor(slot / 32.0);
+    let high = slot >= 128.0;
+    let base_y = select(size * 0.375, size * 0.5, high);
+    let local = select(slot, slot - 128.0, high);
+    let col = local - floor(local / 32.0) * 32.0;
+    let row = floor(local / 32.0);
     let pixel = clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)) * 64.0;
     return vec2<f32>((col * 64.0 + pixel.x) / size, (base_y + row * 64.0 + pixel.y) / size);
 }
 
 fn ray_equipment_uv(slot: f32, uv: vec2<f32>) -> vec2<f32> {
     let size = max(globals.atlas_layout.x, 1.0);
-    let base_y = size - 12.0 * 64.0;
+    let base_y = size * 0.3125;
     let col = slot - floor(slot / 32.0) * 32.0;
     let row = floor(slot / 32.0);
     let pixel = clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999)) * 64.0;
@@ -2341,7 +2668,7 @@ fn ray_model_cast(
     out.data = 0u;
     out.box_index = 0u;
     out.quad_index = 0u;
-    out.cell = vec3<f32>(cell_id);
+    out.cell = select(vec3<f32>(cell_id), vec3<f32>(0.0), world_space);
     var best_t = max_t;
     var found = false;
     for (var qi = 0u; qi < mat.geom_count; qi = qi + 1u) {
@@ -3278,6 +3605,16 @@ fn cs_raytrace(@builtin(global_invocation_id) gid: vec3<u32>) {
         hit_rel = rel;
         emissive = 0.0;
     }
+    let cloud = cloud_trace(dir, globals.eye_pos.xyz, globals.env3.z);
+    if (cloud.alpha > 0.0 && cloud.dist < nearest_t) {
+        let cloud_alpha = clamp(cloud.alpha, 0.0, 1.0);
+        color = mix(color, cloud.color, cloud_alpha);
+        emissive = emissive * (1.0 - cloud_alpha);
+        depth = clamp(cloud.dist / 512.0, 0.0, 0.999);
+        nearest_t = cloud.dist;
+        has_hit = true;
+        hit_rel = origin + dir * cloud.dist;
+    }
     let direct = vec4<f32>(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), depth);
     let gi = vec4<f32>(clamp(gi_sample, vec3<f32>(0.0), vec3<f32>(1.0)), depth);
     var out_direct = direct;
@@ -3435,7 +3772,7 @@ fn vs_shadow(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
 }
 "#;
 
-const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+const VERTEX_ATTRIBUTES_BASE: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Unorm8x4,
     2 => Float32x2,
@@ -3445,6 +3782,32 @@ const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     6 => Float32x3,
     7 => Float32x3
 ];
+
+const VERTEX_ATTRIBUTES_EXTRA: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+    8 => Float32x4,
+    9 => Float32x4
+];
+
+const VERTEX_BASE_BYTES: usize = 60;
+const VERTEX_EXTRA_BYTES: usize = 32;
+
+fn pack_vertex_range(vertices: &[Vertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vertices.len() * VERTEX_BASE_BYTES);
+    for vertex in vertices {
+        let bytes = bytemuck::bytes_of(vertex);
+        out.extend_from_slice(&bytes[..VERTEX_BASE_BYTES]);
+    }
+    out
+}
+
+fn pack_extra_range(vertices: &[Vertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vertices.len() * VERTEX_EXTRA_BYTES);
+    for vertex in vertices {
+        let bytes = bytemuck::bytes_of(vertex);
+        out.extend_from_slice(&bytes[VERTEX_BASE_BYTES..VERTEX_BASE_BYTES + VERTEX_EXTRA_BYTES]);
+    }
+    out
+}
 
 #[derive(Clone, Debug)]
 pub struct FrameGlobals {
@@ -3550,13 +3913,16 @@ pub struct FrameStats {
 
 struct GpuChunk {
     mesh_ptr: usize,
+    has_entities: bool,
     origin: [f64; 3],
     bounds_min: [f32; 3],
     bounds_max: [f32; 3],
     opaque_vb: Option<wgpu::Buffer>,
+    opaque_extra_vb: Option<wgpu::Buffer>,
     opaque_ib: Option<wgpu::Buffer>,
     opaque_indices: u32,
     translucent_vb: Option<wgpu::Buffer>,
+    translucent_extra_vb: Option<wgpu::Buffer>,
     translucent_ib: Option<wgpu::Buffer>,
     translucent_indices: u32,
     translucent_order: Vec<u32>,
@@ -3572,9 +3938,12 @@ struct LeavingChunk {
 struct PartialUpload {
     chunk: RenderChunk,
     mesh_ptr: usize,
+    has_entities: bool,
     opaque_vb: Option<wgpu::Buffer>,
+    opaque_extra_vb: Option<wgpu::Buffer>,
     opaque_ib: Option<wgpu::Buffer>,
     translucent_vb: Option<wgpu::Buffer>,
+    translucent_extra_vb: Option<wgpu::Buffer>,
     translucent_ib: Option<wgpu::Buffer>,
     translucent_order: Vec<u32>,
     opaque_indices: u32,
@@ -3635,6 +4004,12 @@ pub struct VoxelRenderer {
     end_sky_texture: wgpu::Texture,
     fx_texture: wgpu::Texture,
     cloud_texture: wgpu::Texture,
+    cloud_pipeline: wgpu::RenderPipeline,
+    cloud_mask: Vec<bool>,
+    cloud_mask_size: [u32; 2],
+    cloud_mask_generation: u64,
+    cloud_mesh: Option<CloudMesh>,
+    cloud_mesh_key: Option<CloudMeshKey>,
     celestial_texture: wgpu::Texture,
     star_texture: wgpu::Texture,
     star_buffer: wgpu::Buffer,
@@ -3649,8 +4024,11 @@ pub struct VoxelRenderer {
     animation_generation: u64,
     raymarch_animation_generation: u64,
     opaque_pipeline: wgpu::RenderPipeline,
+    opaque_entity_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
+    translucent_entity_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    water_entity_pipeline: wgpu::RenderPipeline,
     translucency: TranslucencyState,
     sky_pipeline: wgpu::RenderPipeline,
     star_pipeline: wgpu::RenderPipeline,
@@ -3730,7 +4108,7 @@ fn upload_index_buffer(
         device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some(label),
             contents: bytemuck::cast_slice(indices),
-            usage: wgpu::BufferUsages::INDEX,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
         }),
     )
 }
@@ -3757,6 +4135,8 @@ fn changed_translucent_orders(
     chunks: &[RenderChunk],
     gpu_chunks: &HashMap<u64, GpuChunk>,
     camera: &Camera,
+    view_proj: &[[f32; 4]; 4],
+    anchor: [f64; 3],
 ) -> Vec<(u64, Vec<u32>)> {
     let mut updates = Vec::new();
     for chunk in chunks {
@@ -3767,6 +4147,19 @@ fn changed_translucent_orders(
             continue;
         };
         if gpu_chunk.mesh_ptr != Arc::as_ptr(&chunk.mesh) as usize {
+            continue;
+        }
+        let min = [
+            (gpu_chunk.origin[0] - anchor[0]) as f32 + gpu_chunk.bounds_min[0],
+            (gpu_chunk.origin[1] - anchor[1]) as f32 + gpu_chunk.bounds_min[1],
+            (gpu_chunk.origin[2] - anchor[2]) as f32 + gpu_chunk.bounds_min[2],
+        ];
+        let max = [
+            (gpu_chunk.origin[0] - anchor[0]) as f32 + gpu_chunk.bounds_max[0],
+            (gpu_chunk.origin[1] - anchor[1]) as f32 + gpu_chunk.bounds_max[1],
+            (gpu_chunk.origin[2] - anchor[2]) as f32 + gpu_chunk.bounds_max[2],
+        ];
+        if !aabb_in_frustum(view_proj, min, max) {
             continue;
         }
         let order = sort_translucent_indices(&chunk.mesh.translucent, chunk.origin, camera);
@@ -4470,9 +4863,31 @@ impl VoxelRenderer {
         });
 
         let vertex_buffers = [Some(wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Vertex>() as u64,
+            array_stride: VERTEX_BASE_BYTES as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &VERTEX_ATTRIBUTES,
+            attributes: &VERTEX_ATTRIBUTES_BASE,
+        })];
+        let vertex_buffers_entity = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_BASE_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES_BASE,
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_EXTRA_BYTES as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES_EXTRA,
+            }),
+        ];
+        let cloud_vertex_attributes = [wgpu::VertexAttribute {
+            format: wgpu::VertexFormat::Float32x4,
+            offset: 0,
+            shader_location: 0,
+        }];
+        let cloud_vertex_buffers = [Some(wgpu::VertexBufferLayout {
+            array_stride: 16,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &cloud_vertex_attributes,
         })];
 
         let depth_state = |write: bool, compare: wgpu::CompareFunction| wgpu::DepthStencilState {
@@ -4497,7 +4912,15 @@ impl VoxelRenderer {
                     vertex: wgpu::VertexState {
                         module: &scene_module,
                         entry_point: Some(vs),
-                        buffers: if vs == "vs_sky" { &[] } else { &vertex_buffers },
+                        buffers: if vs == "vs_sky" {
+                            &[][..]
+                        } else if vs == "vs_cloud" {
+                            &cloud_vertex_buffers[..]
+                        } else if vs == "vs_voxel_entity" {
+                            &vertex_buffers_entity[..]
+                        } else {
+                            &vertex_buffers[..]
+                        },
                         compilation_options: wgpu::PipelineCompilationOptions::default(),
                     },
                     primitive: wgpu::PrimitiveState {
@@ -4605,12 +5028,39 @@ impl VoxelRenderer {
             depth_state(true, wgpu::CompareFunction::LessEqual),
             None,
         );
+        let opaque_entity_pipeline = create_scene_pipeline(
+            "voxel-opaque-entity-pipeline",
+            &scene_layout,
+            "vs_voxel_entity",
+            "fs_voxel",
+            Some(wgpu::Face::Back),
+            depth_state(true, wgpu::CompareFunction::LessEqual),
+            None,
+        );
         let translucent_pipeline = create_scene_pipeline(
             "voxel-translucent-pipeline",
             &scene_layout,
             "vs_voxel",
             "fs_voxel_translucent",
             Some(wgpu::Face::Back),
+            depth_state(false, wgpu::CompareFunction::LessEqual),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+        let translucent_entity_pipeline = create_scene_pipeline(
+            "voxel-translucent-entity-pipeline",
+            &scene_layout,
+            "vs_voxel_entity",
+            "fs_voxel_translucent",
+            Some(wgpu::Face::Back),
+            depth_state(false, wgpu::CompareFunction::LessEqual),
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+        );
+        let cloud_pipeline = create_scene_pipeline(
+            "voxel-cloud-pipeline",
+            &scene_layout,
+            "vs_cloud",
+            "fs_cloud",
+            None,
             depth_state(false, wgpu::CompareFunction::LessEqual),
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
@@ -4736,6 +5186,45 @@ impl VoxelRenderer {
             bind_group_layouts: &[Some(&blit_layout)],
             immediate_size: 0,
         });
+        let water_entity_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("voxel-water-entity-pipeline"),
+                layout: Some(&scene_layout),
+                vertex: wgpu::VertexState {
+                    module: &scene_module,
+                    entry_point: Some("vs_voxel_entity"),
+                    buffers: &vertex_buffers_entity,
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: Some(depth_state(false, wgpu::CompareFunction::LessEqual)),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &scene_module,
+                    entry_point: Some("fs_water_mask"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: WATER_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("voxel-post-pipeline"),
             layout: Some(&blit_pipeline_layout),
@@ -5231,7 +5720,7 @@ impl VoxelRenderer {
                 module: &shadow_module,
                 entry_point: Some("vs_shadow"),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    array_stride: VERTEX_BASE_BYTES as u64,
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &shadow_attributes,
                 })],
@@ -5304,6 +5793,12 @@ impl VoxelRenderer {
             end_sky_texture,
             fx_texture,
             cloud_texture,
+            cloud_pipeline,
+            cloud_mask: Vec::new(),
+            cloud_mask_size: [0, 0],
+            cloud_mask_generation: 0,
+            cloud_mesh: None,
+            cloud_mesh_key: None,
             celestial_texture,
             star_texture,
             star_buffer,
@@ -5318,8 +5813,11 @@ impl VoxelRenderer {
             animation_generation: 0,
             raymarch_animation_generation: 0,
             opaque_pipeline,
+            opaque_entity_pipeline,
             translucent_pipeline,
+            translucent_entity_pipeline,
             water_pipeline,
+            water_entity_pipeline,
             translucency: TranslucencyState {
                 blend: "alpha",
                 depth_write: false,
@@ -5838,7 +6336,7 @@ impl VoxelRenderer {
                 let opaque_vb = make_copy_buffer(
                     device,
                     "chunk-opaque",
-                    (chunk.mesh.opaque.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                    (chunk.mesh.opaque.vertices.len() * VERTEX_BASE_BYTES) as u64,
                     wgpu::BufferUsages::VERTEX,
                 );
                 let opaque_ib = make_copy_buffer(
@@ -5850,7 +6348,7 @@ impl VoxelRenderer {
                 let translucent_vb = make_copy_buffer(
                     device,
                     "chunk-water",
-                    (chunk.mesh.translucent.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                    (chunk.mesh.translucent.vertices.len() * VERTEX_BASE_BYTES) as u64,
                     wgpu::BufferUsages::VERTEX,
                 );
                 let translucent_ib = make_copy_buffer(
@@ -5862,12 +6360,34 @@ impl VoxelRenderer {
                 let opaque_indices = chunk.mesh.opaque.indices.len() as u32;
                 let translucent_indices = translucent_order.len() as u32;
                 let triangles = (opaque_indices as u64 + translucent_indices as u64) / 3;
+                let has_entities = chunk.mesh.has_entities;
+                let opaque_extra_vb = (has_entities && !chunk.mesh.opaque.vertices.is_empty())
+                    .then(|| {
+                        let packed = pack_extra_range(&chunk.mesh.opaque.vertices);
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("chunk-opaque-extra"),
+                            contents: &packed,
+                            usage: wgpu::BufferUsages::VERTEX,
+                        })
+                    });
+                let translucent_extra_vb =
+                    (has_entities && !chunk.mesh.translucent.vertices.is_empty()).then(|| {
+                        let packed = pack_extra_range(&chunk.mesh.translucent.vertices);
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("chunk-water-extra"),
+                            contents: &packed,
+                            usage: wgpu::BufferUsages::VERTEX,
+                        })
+                    });
                 self.partial_upload = Some(PartialUpload {
                     chunk,
                     mesh_ptr,
+                    has_entities,
                     opaque_vb,
+                    opaque_extra_vb,
                     opaque_ib,
                     translucent_vb,
+                    translucent_extra_vb,
                     translucent_ib,
                     translucent_order,
                     opaque_indices,
@@ -5884,15 +6404,15 @@ impl VoxelRenderer {
                 let partial = self.partial_upload.as_mut().expect("partial upload");
                 let mesh = &partial.chunk.mesh;
                 if partial.opaque_v < mesh.opaque.vertices.len() {
-                    let step = (512 * 1024 / std::mem::size_of::<Vertex>()).max(1);
+                    let step = (512 * 1024 / VERTEX_BASE_BYTES).max(1);
                     let end = (partial.opaque_v + step).min(mesh.opaque.vertices.len());
-                    let bytes = bytemuck::cast_slice(&mesh.opaque.vertices[partial.opaque_v..end]);
+                    let packed = pack_vertex_range(&mesh.opaque.vertices[partial.opaque_v..end]);
                     queue.write_buffer(
                         partial.opaque_vb.as_ref().expect("opaque vb"),
-                        (partial.opaque_v * std::mem::size_of::<Vertex>()) as u64,
-                        bytes,
+                        (partial.opaque_v * VERTEX_BASE_BYTES) as u64,
+                        &packed,
                     );
-                    uploaded_bytes += bytes.len() as u64;
+                    uploaded_bytes += packed.len() as u64;
                     partial.opaque_v = end;
                     wrote = true;
                 } else if partial.opaque_i < mesh.opaque.indices.len() {
@@ -5907,17 +6427,16 @@ impl VoxelRenderer {
                     partial.opaque_i = end;
                     wrote = true;
                 } else if partial.translucent_v < mesh.translucent.vertices.len() {
-                    let step = (512 * 1024 / std::mem::size_of::<Vertex>()).max(1);
+                    let step = (512 * 1024 / VERTEX_BASE_BYTES).max(1);
                     let end = (partial.translucent_v + step).min(mesh.translucent.vertices.len());
-                    let bytes = bytemuck::cast_slice(
-                        &mesh.translucent.vertices[partial.translucent_v..end],
-                    );
+                    let packed =
+                        pack_vertex_range(&mesh.translucent.vertices[partial.translucent_v..end]);
                     queue.write_buffer(
                         partial.translucent_vb.as_ref().expect("translucent vb"),
-                        (partial.translucent_v * std::mem::size_of::<Vertex>()) as u64,
-                        bytes,
+                        (partial.translucent_v * VERTEX_BASE_BYTES) as u64,
+                        &packed,
                     );
-                    uploaded_bytes += bytes.len() as u64;
+                    uploaded_bytes += packed.len() as u64;
                     partial.translucent_v = end;
                     wrote = true;
                 } else if partial.translucent_i < partial.translucent_order.len() {
@@ -5951,13 +6470,16 @@ impl VoxelRenderer {
                     partial.chunk.id,
                     GpuChunk {
                         mesh_ptr: partial.mesh_ptr,
+                        has_entities: partial.has_entities,
                         origin: partial.chunk.origin,
                         bounds_min: partial.chunk.bounds_min,
                         bounds_max: partial.chunk.bounds_max,
                         opaque_vb: partial.opaque_vb,
+                        opaque_extra_vb: partial.opaque_extra_vb,
                         opaque_ib: partial.opaque_ib,
                         opaque_indices: partial.opaque_indices,
                         translucent_vb: partial.translucent_vb,
+                        translucent_extra_vb: partial.translucent_extra_vb,
                         translucent_ib: partial.translucent_ib,
                         translucent_indices: partial.translucent_indices,
                         translucent_order: partial.translucent_order,
@@ -5980,20 +6502,35 @@ impl VoxelRenderer {
     fn resort_translucent_chunks(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         chunks: &[RenderChunk],
         camera: &Camera,
+        view_proj: &[[f32; 4]; 4],
+        anchor: [f64; 3],
     ) -> u64 {
-        let updates = changed_translucent_orders(chunks, &self.gpu_chunks, camera);
+        let updates =
+            changed_translucent_orders(chunks, &self.gpu_chunks, camera, view_proj, anchor);
         let mut resorted = 0u64;
         for (id, order) in updates {
-            let Some(index_buffer) = upload_index_buffer(device, "chunk-water-resort", &order)
-            else {
-                continue;
-            };
             let Some(gpu_chunk) = self.gpu_chunks.get_mut(&id) else {
                 continue;
             };
-            gpu_chunk.translucent_ib = Some(index_buffer);
+            let bytes: &[u8] = bytemuck::cast_slice(&order);
+            let fits = gpu_chunk
+                .translucent_ib
+                .as_ref()
+                .is_some_and(|buffer| buffer.size() >= bytes.len() as u64);
+            if fits {
+                if let Some(buffer) = gpu_chunk.translucent_ib.as_ref() {
+                    queue.write_buffer(buffer, 0, bytes);
+                }
+            } else {
+                let Some(index_buffer) = upload_index_buffer(device, "chunk-water-resort", &order)
+                else {
+                    continue;
+                };
+                gpu_chunk.translucent_ib = Some(index_buffer);
+            }
             gpu_chunk.translucent_indices = order.len() as u32;
             gpu_chunk.translucent_order = order;
             resorted += 1;
@@ -6092,6 +6629,11 @@ impl VoxelRenderer {
             self.end_sky_texture = end_sky;
             self.fx_texture = fx;
             self.cloud_texture = clouds;
+            self.cloud_mask = Vec::new();
+            self.cloud_mask_size = [0, 0];
+            self.cloud_mask_generation = self.cloud_mask_generation.wrapping_add(1);
+            self.cloud_mesh = None;
+            self.cloud_mesh_key = None;
             self.celestial_texture = celestial;
             self.star_texture = star;
             return;
@@ -6160,6 +6702,12 @@ impl VoxelRenderer {
         self.end_sky_texture = end_sky;
         self.fx_texture = fx;
         self.cloud_texture = clouds;
+        let (mask, size) = cloud_mask_from_detail(atlas.clouds.as_ref());
+        self.cloud_mask = mask;
+        self.cloud_mask_size = size;
+        self.cloud_mask_generation = self.cloud_mask_generation.wrapping_add(1);
+        self.cloud_mesh = None;
+        self.cloud_mesh_key = None;
         self.celestial_texture = celestial;
         self.star_texture = star;
     }
@@ -6329,7 +6877,14 @@ impl VoxelRenderer {
             .is_some_and(|previous| camera_order_changed(previous, camera))
             && self.last_resort.elapsed() >= RESORT_INTERVAL
         {
-            self.resort_count += self.resort_translucent_chunks(device, chunks, camera);
+            self.resort_count += self.resort_translucent_chunks(
+                device,
+                queue,
+                chunks,
+                camera,
+                &globals.view_proj,
+                globals.anchor,
+            );
             self.sort_camera = Some(*camera);
             self.last_resort = Instant::now();
         }
@@ -6462,6 +7017,31 @@ impl VoxelRenderer {
             .as_ref()
             .map(|(_, params)| *params)
             .unwrap_or([0.0; 4]);
+        let cloud_clock = if globals.animate { globals.time } else { 0.0 };
+        let drift = cloud_clock * CLOUD_BLOCKS_PER_SECOND;
+        let cloud_x = globals.eye[0] as f32 + drift;
+        let cloud_z = globals.eye[2] as f32 + CLOUD_Z_OFFSET;
+        let cloud_base_x_raw = (cloud_x / CLOUD_CELL_SIZE).floor() as i32;
+        let cloud_base_z_raw = (cloud_z / CLOUD_CELL_SIZE).floor() as i32;
+        let cloud_partial_x = cloud_x - cloud_base_x_raw as f32 * CLOUD_CELL_SIZE;
+        let cloud_partial_z = cloud_z - cloud_base_z_raw as f32 * CLOUD_CELL_SIZE;
+        let cloud_slab = if globals.eye[1] > globals.cloud_height as f64 + CLOUD_THICKNESS as f64 {
+            1
+        } else if globals.eye[1] < globals.cloud_height as f64 {
+            0
+        } else {
+            2
+        };
+        let cloud_base_x = if self.cloud_mask_size[0] > 0 {
+            cloud_base_x_raw.rem_euclid(self.cloud_mask_size[0] as i32)
+        } else {
+            0
+        };
+        let cloud_base_z = if self.cloud_mask_size[1] > 0 {
+            cloud_base_z_raw.rem_euclid(self.cloud_mask_size[1] as i32)
+        } else {
+            0
+        };
         let uniform = Globals {
             view_proj: globals.view_proj,
             camera_rel: [
@@ -6557,13 +7137,25 @@ impl VoxelRenderer {
                 globals.cloud_color[0],
                 globals.cloud_color[1],
                 globals.cloud_color[2],
-                globals.cloud_speed,
+                CLOUD_BLOCKS_PER_SECOND,
+            ],
+            cloud_params: [
+                CLOUD_Z_OFFSET,
+                CLOUD_FOG_END,
+                CLOUD_ALPHA_THRESHOLD,
+                CLOUD_TICKS_PER_CELL,
+            ],
+            cloud_offset: [
+                -cloud_partial_x,
+                globals.cloud_height - globals.eye[1] as f32,
+                -cloud_partial_z,
+                0.0,
             ],
             star_data: [
                 globals.star_angle,
                 globals.star_brightness,
-                globals.cloud_cell,
-                globals.cloud_thickness,
+                CLOUD_CELL_SIZE,
+                CLOUD_THICKNESS,
             ],
             sky_extra: [
                 globals.eye[1] as f32,
@@ -6609,6 +7201,37 @@ impl VoxelRenderer {
             ],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&uniform));
+        let cloud_key = CloudMeshKey {
+            base_x: cloud_base_x,
+            base_z: cloud_base_z,
+            slab: cloud_slab,
+            mask_generation: self.cloud_mask_generation,
+        };
+        if self.cloud_mesh_key != Some(cloud_key) {
+            self.cloud_mesh_key = Some(cloud_key);
+            let radius = ((CLOUD_RANGE_CHUNKS * 16.0) / CLOUD_CELL_SIZE).ceil() as i32;
+            let vertices = build_cloud_vertices(
+                &self.cloud_mask,
+                self.cloud_mask_size,
+                cloud_base_x,
+                cloud_base_z,
+                cloud_slab,
+                radius,
+            );
+            self.cloud_mesh = if vertices.is_empty() {
+                None
+            } else {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("voxel-cloud-vertices"),
+                    contents: bytemuck::cast_slice(&vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                Some(CloudMesh {
+                    buffer,
+                    vertices: vertices.len() as u32,
+                })
+            };
+        }
         for (index, view_proj) in shadow_mats.iter().enumerate() {
             if shadow_data.is_some() {
                 queue.write_buffer(
@@ -7238,6 +7861,7 @@ impl VoxelRenderer {
             pass.set_pipeline(&self.star_pipeline);
             pass.set_vertex_buffer(0, self.star_buffer.slice(..));
             pass.draw(0..(self.star_buffer.size() / 12) as u32, 0..1);
+            let mut opaque_entity = false;
             pass.set_pipeline(&self.opaque_pipeline);
             for (id, slot, has_opaque, _) in &draw_list {
                 if !*has_opaque {
@@ -7249,11 +7873,26 @@ impl VoxelRenderer {
                 let (Some(vb), Some(ib)) = (&gpu_chunk.opaque_vb, &gpu_chunk.opaque_ib) else {
                     continue;
                 };
+                if gpu_chunk.has_entities != opaque_entity {
+                    opaque_entity = gpu_chunk.has_entities;
+                    pass.set_pipeline(if opaque_entity {
+                        &self.opaque_entity_pipeline
+                    } else {
+                        &self.opaque_pipeline
+                    });
+                }
                 pass.set_bind_group(1, &self.chunk_bind_group, &[slot * CHUNK_SLOT_BYTES as u32]);
                 pass.set_vertex_buffer(0, vb.slice(..));
+                if opaque_entity {
+                    let Some(extra) = &gpu_chunk.opaque_extra_vb else {
+                        continue;
+                    };
+                    pass.set_vertex_buffer(1, extra.slice(..));
+                }
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu_chunk.opaque_indices, 0, 0..1);
             }
+            let mut translucent_entity = false;
             pass.set_pipeline(&self.translucent_pipeline);
             let eye_rel = [
                 (globals.eye[0] - anchor[0]) as f32,
@@ -7288,11 +7927,35 @@ impl VoxelRenderer {
                 else {
                     continue;
                 };
+                if gpu_chunk.has_entities != translucent_entity {
+                    translucent_entity = gpu_chunk.has_entities;
+                    pass.set_pipeline(if translucent_entity {
+                        &self.translucent_entity_pipeline
+                    } else {
+                        &self.translucent_pipeline
+                    });
+                }
                 pass.set_bind_group(1, &self.chunk_bind_group, &[slot * CHUNK_SLOT_BYTES as u32]);
                 pass.set_vertex_buffer(0, vb.slice(..));
+                if translucent_entity {
+                    let Some(extra) = &gpu_chunk.translucent_extra_vb else {
+                        continue;
+                    };
+                    pass.set_vertex_buffer(1, extra.slice(..));
+                }
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..gpu_chunk.translucent_indices, 0, 0..1);
                 translucent_triangles_drawn += (gpu_chunk.translucent_indices / 3) as u64;
+            }
+            if globals.dimension_id < 0.5
+                && globals.cloud_tile >= 0.5
+                && globals.cloud_alpha > 0.0
+                && let Some(mesh) = &self.cloud_mesh
+            {
+                pass.set_pipeline(&self.cloud_pipeline);
+                pass.set_bind_group(0, &self.globals_bind_group, &[]);
+                pass.set_vertex_buffer(0, mesh.buffer.slice(..));
+                pass.draw(0..mesh.vertices, 0..1);
             }
             drop(pass);
             if reflections_enabled {
@@ -7319,6 +7982,7 @@ impl VoxelRenderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
+                let mut water_entity = false;
                 pass.set_pipeline(&self.water_pipeline);
                 pass.set_bind_group(0, &self.globals_bind_group, &[]);
                 pass.set_bind_group(2, &self.atlas_bind_group, &[]);
@@ -7331,12 +7995,26 @@ impl VoxelRenderer {
                     else {
                         continue;
                     };
+                    if gpu_chunk.has_entities != water_entity {
+                        water_entity = gpu_chunk.has_entities;
+                        pass.set_pipeline(if water_entity {
+                            &self.water_entity_pipeline
+                        } else {
+                            &self.water_pipeline
+                        });
+                    }
                     pass.set_bind_group(
                         1,
                         &self.chunk_bind_group,
                         &[slot * CHUNK_SLOT_BYTES as u32],
                     );
                     pass.set_vertex_buffer(0, vb.slice(..));
+                    if water_entity {
+                        let Some(extra) = &gpu_chunk.translucent_extra_vb else {
+                            continue;
+                        };
+                        pass.set_vertex_buffer(1, extra.slice(..));
+                    }
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..gpu_chunk.translucent_indices, 0, 0..1);
                 }
@@ -7778,6 +8456,10 @@ mod tests {
             glow: 0.0,
             anim_pivot: [0.0; 3],
             anim_parent: [0.0; 3],
+
+            anim_entity: [0.0; 4],
+
+            anim_params: [0.0; 4],
         };
         let mesh = Arc::new(GpuChunkMesh {
             origin: [0.0, 0.0, 0.0],
@@ -7804,13 +8486,16 @@ mod tests {
             7,
             GpuChunk {
                 mesh_ptr: Arc::as_ptr(&mesh) as usize,
+                has_entities: false,
                 origin: mesh.origin,
                 bounds_min: [-1.0, -1.0, 1.0],
                 bounds_max: [1.0, 1.0, 5.0],
                 opaque_vb: None,
+                opaque_extra_vb: None,
                 opaque_ib: None,
                 opaque_indices: 0,
                 translucent_vb: None,
+                translucent_extra_vb: None,
                 translucent_ib: None,
                 translucent_indices: 6,
                 translucent_order: initial,
@@ -7825,7 +8510,22 @@ mod tests {
             bounds_max: [1.0, 1.0, 5.0],
             mesh: Arc::clone(&mesh),
         };
-        let updates = changed_translucent_orders(std::slice::from_ref(&chunk), &gpu_chunks, &back);
+        use crate::view_projection_matrix;
+        let view_proj = view_projection_matrix(
+            [0.0, 0.0, 10.0],
+            [0.0, 0.0, 0.0],
+            60.0,
+            16.0 / 9.0,
+            0.1,
+            100.0,
+        );
+        let updates = changed_translucent_orders(
+            std::slice::from_ref(&chunk),
+            &gpu_chunks,
+            &back,
+            &view_proj,
+            [0.0, 0.0, 0.0],
+        );
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].1, vec![3, 4, 5, 0, 1, 2]);
         let alpha = 160.0 / 255.0;
@@ -7833,7 +8533,10 @@ mod tests {
         let blue_first = 255.0 * alpha;
         assert!(blue_first - red_first > 50.0);
         gpu_chunks.get_mut(&7).unwrap().translucent_order = updates[0].1.clone();
-        assert!(changed_translucent_orders(&[chunk], &gpu_chunks, &back).is_empty());
+        assert!(
+            changed_translucent_orders(&[chunk], &gpu_chunks, &back, &view_proj, [0.0, 0.0, 0.0])
+                .is_empty()
+        );
     }
 
     #[test]

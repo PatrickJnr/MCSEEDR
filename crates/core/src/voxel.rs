@@ -289,6 +289,8 @@ pub const ENTITY_FLAG_SHEARED: u8 = 2;
 pub const ENTITY_FLAG_SADDLE: u8 = 4;
 pub const ENTITY_FLAG_CHEST: u8 = 8;
 pub const ENTITY_FLAG_BABY: u8 = 16;
+pub const ENTITY_FLAG_WALKING: u8 = 32;
+pub const ENTITY_FLAG_HIDE_DECOR: u8 = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SimpleEntity {

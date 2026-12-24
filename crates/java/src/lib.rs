@@ -9,8 +9,8 @@ pub use disk_cache::{
 };
 pub use environment::EnvironmentColors;
 pub use textures::{
-    BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, legacy_block_name,
-    load_entity_variants,
+    BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, entity_texture_path,
+    equipment_texture_path, legacy_block_name, load_entity_variants,
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -3144,6 +3144,12 @@ fn item_code(id: &str) -> u8 {
         "fishing_rod" => 12,
         "nautilus_shell" => 13,
         "saddle" => 50,
+        "leather_horse_armor" => 80,
+        "copper_horse_armor" => 81,
+        "iron_horse_armor" => 82,
+        "golden_horse_armor" => 83,
+        "diamond_horse_armor" => 84,
+        "netherite_horse_armor" => 85,
         "bow" => 14,
         "crossbow" => 15,
         "iron_sword" => 60,

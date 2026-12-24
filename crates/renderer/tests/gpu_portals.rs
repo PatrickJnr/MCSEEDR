@@ -195,6 +195,10 @@ fn vertex(position: [f32; 3], anim: f32, uv: [f32; 2]) -> Vertex {
         glow: 0.0,
         anim_pivot: [0.0; 3],
         anim_parent: [0.0; 3],
+
+        anim_entity: [0.0; 4],
+
+        anim_params: [0.0; 4],
     }
 }
 

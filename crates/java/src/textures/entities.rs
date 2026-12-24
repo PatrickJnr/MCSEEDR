@@ -1,4 +1,4 @@
-pub(super) const EQUIPMENT_PATHS: [&str; 105] = [
+pub(super) const EQUIPMENT_PATHS: [&str; 112] = [
     "equipment/humanoid/iron.png",
     "equipment/humanoid/gold.png",
     "equipment/humanoid/diamond.png",
@@ -104,6 +104,13 @@ pub(super) const EQUIPMENT_PATHS: [&str; 105] = [
     "item/apple.png",
     "item/bread.png",
     "item/stick.png",
+    "equipment/horse_body/copper.png",
+    "equipment/horse_body/diamond.png",
+    "equipment/horse_body/gold.png",
+    "equipment/horse_body/iron.png",
+    "equipment/horse_body/leather.png",
+    "equipment/horse_body/leather_overlay.png",
+    "equipment/horse_body/netherite.png",
 ];
 
 pub(super) const SPECIAL_ENTITY_PATHS: [(u32, &str); 30] = [
@@ -341,4 +348,27 @@ pub(super) fn extra_entity_slots() -> Vec<(u32, &'static str)> {
         .enumerate()
         .map(|(index, path)| (128 + index as u32, path))
         .collect()
+}
+
+pub fn entity_texture_path(slot: u32) -> Option<&'static str> {
+    if let Some(paths) = ENTITY_PATHS.get(slot as usize) {
+        return paths.first().copied();
+    }
+    if let Some((_, path)) = SPECIAL_ENTITY_PATHS
+        .iter()
+        .find(|(special_slot, _)| *special_slot == slot)
+    {
+        return Some(*path);
+    }
+    if slot >= 128 {
+        return extra_entity_slots()
+            .into_iter()
+            .find(|(extra_slot, _)| *extra_slot == slot)
+            .map(|(_, path)| path);
+    }
+    None
+}
+
+pub fn equipment_texture_path(slot: u32) -> Option<&'static str> {
+    EQUIPMENT_PATHS.get(slot as usize).copied()
 }

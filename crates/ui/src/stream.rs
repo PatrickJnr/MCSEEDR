@@ -774,6 +774,7 @@ pub struct ChunkStreamer {
     raymarch_cache: Option<(u64, Arc<RaymarchWorld>)>,
     raymarch_entity_state: Option<RaymarchEntityState>,
     ray_fixture: Vec<RayFixtureBlock>,
+    replace_entities: bool,
     render_fixture: Vec<RenderFixtureBlock>,
     fixture_entities: Vec<SimpleEntity>,
 }
@@ -866,6 +867,7 @@ impl ChunkStreamer {
             raymarch_cache: None,
             raymarch_entity_state: None,
             ray_fixture: Vec::new(),
+            replace_entities: false,
             render_fixture: Vec::new(),
             fixture_entities: Vec::new(),
         }
@@ -1416,6 +1418,9 @@ impl ChunkStreamer {
         if !self.render_fixture.is_empty() || !self.fixture_entities.is_empty() {
             let mut owned = (*data).clone();
             apply_render_fixture(&mut owned, &self.render_fixture);
+            if self.replace_entities {
+                owned.entities.clear();
+            }
             apply_fixture_entities(&mut owned, &self.fixture_entities);
             data = Arc::new(owned);
         }
@@ -1478,6 +1483,56 @@ impl ChunkStreamer {
         let jar_fp = config.jar_fp;
         let version_id = config.version_id.clone();
         let cache = config.chunk_cache.clone();
+        let config_clone = GenConfig {
+            seed: config.seed,
+            dimension: config.dimension,
+            version_id: config.version_id.clone(),
+            cache_dir: config.cache_dir.clone(),
+            jar_path: config.jar_path.clone(),
+            textures: config.textures.clone(),
+            chunk_cache: config.chunk_cache.clone(),
+            jar_fp: config.jar_fp,
+            map_fp: config.map_fp,
+        };
+        let config_id = self.config_id;
+        let mut tiles: Vec<(i64, i64)> = Vec::new();
+        let mut seen_tiles: HashSet<(i64, i64)> = HashSet::new();
+        for key in &self.wanted_data {
+            if (self.data.contains_key(key) && !self.terrain_only.contains(key))
+                || self.failed_keys.contains(key)
+                || self.inflight_data.contains(key)
+            {
+                continue;
+            }
+            let tile = (key.pos.x.div_euclid(2), key.pos.z.div_euclid(2));
+            if !seen_tiles.insert(tile) || self.inflight_tiles.contains(&tile) {
+                continue;
+            }
+            tiles.push(tile);
+        }
+        for (tile_x, tile_z) in tiles {
+            let keys = tile_keys(tile_x, tile_z, seed, dimension);
+            if keys.iter().any(|key| self.failed_keys.contains(key)) {
+                continue;
+            }
+            let mut any_missing = false;
+            for key in &keys {
+                if !self.data.contains_key(key) || self.terrain_only.contains(key) {
+                    self.inflight_data.insert(key.clone());
+                    any_missing = true;
+                }
+            }
+            if !any_missing {
+                continue;
+            }
+            self.inflight_tiles.insert((tile_x, tile_z));
+            self.queue.push(Job::GenerateTile {
+                epoch,
+                config: config_clone.clone(),
+                config_id,
+                keys,
+            });
+        }
         for mesh_key in self.wanted_near_render.clone() {
             if self.meshes.contains_key(&mesh_key) || self.inflight_mesh.contains(&mesh_key) {
                 continue;
@@ -1492,8 +1547,8 @@ impl ChunkStreamer {
             let mut neighbors: [Option<Arc<ChunkData>>; 9] = std::array::from_fn(|_| None);
             neighbors[4] = Some(center);
             let mut complete = true;
-            for dz in -1..=1 {
-                for dx in -1..=1 {
+            for dz in -1i64..=1i64 {
+                for dx in -1i64..=1i64 {
                     if dx == 0 && dz == 0 {
                         continue;
                     }
@@ -1501,10 +1556,7 @@ impl ChunkStreamer {
                     let neighbor_key = DataKey {
                         seed,
                         dimension,
-                        pos: ChunkPos::new(
-                            center_key.pos.x + dx as i64,
-                            center_key.pos.z + dz as i64,
-                        ),
+                        pos: ChunkPos::new(center_key.pos.x + dx, center_key.pos.z + dz),
                     };
                     match self.data.get(&neighbor_key) {
                         Some(neighbor) => {
@@ -1570,8 +1622,8 @@ impl ChunkStreamer {
             let mut neighbors: [Option<Arc<ChunkData>>; 9] = std::array::from_fn(|_| None);
             neighbors[4] = Some(center);
             let mut complete = true;
-            for dz in -1..=1 {
-                for dx in -1..=1 {
+            for dz in -1i64..=1i64 {
+                for dx in -1i64..=1i64 {
                     if dx == 0 && dz == 0 {
                         continue;
                     }
@@ -1579,7 +1631,7 @@ impl ChunkStreamer {
                     let neighbor_key = DataKey {
                         seed,
                         dimension,
-                        pos: ChunkPos::new(data_key.pos.x + dx as i64, data_key.pos.z + dz as i64),
+                        pos: ChunkPos::new(data_key.pos.x + dx, data_key.pos.z + dz),
                     };
                     match self.data.get(&neighbor_key) {
                         Some(neighbor) => neighbors[index] = Some(neighbor.clone()),
@@ -1783,10 +1835,25 @@ impl ChunkStreamer {
     }
 
     pub fn set_fixture_entities(&mut self, entities: Vec<SimpleEntity>) {
+        self.replace_entities = false;
         self.fixture_entities = entities;
         let fixture = self.fixture_entities.clone();
         for data in self.data.values_mut() {
             let chunk = Arc::make_mut(data);
+            apply_fixture_entities(chunk, &fixture);
+        }
+        self.raymarch_cache = None;
+        self.raymarch_entity_state = None;
+        self.invalidate_meshes();
+    }
+
+    pub fn set_bench_entities(&mut self, entities: Vec<SimpleEntity>) {
+        self.replace_entities = true;
+        self.fixture_entities = entities;
+        let fixture = self.fixture_entities.clone();
+        for data in self.data.values_mut() {
+            let chunk = Arc::make_mut(data);
+            chunk.entities.clear();
             apply_fixture_entities(chunk, &fixture);
         }
         self.raymarch_cache = None;
@@ -2924,7 +2991,7 @@ fn build_raymarch_world(
 
 fn encode_mesh(mesh: &GpuChunkMesh) -> Vec<u8> {
     let mut out = Vec::with_capacity(
-        64 + (mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) * 60,
+        64 + (mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) * 92,
     );
     for value in mesh.origin {
         out.extend_from_slice(&value.to_bits().to_le_bytes());
@@ -2952,6 +3019,9 @@ fn encode_mesh_part(out: &mut Vec<u8>, part: &GpuMesh) {
             out.extend_from_slice(&value.to_bits().to_le_bytes());
         }
         for value in vertex.anim_pivot.iter().chain(vertex.anim_parent.iter()) {
+            out.extend_from_slice(&value.to_bits().to_le_bytes());
+        }
+        for value in vertex.anim_entity.iter().chain(vertex.anim_params.iter()) {
             out.extend_from_slice(&value.to_bits().to_le_bytes());
         }
     }
@@ -3022,7 +3092,7 @@ fn decode_mesh(bytes: &[u8]) -> Option<GpuChunkMesh> {
 
 fn decode_mesh_part(reader: &mut MeshReader<'_>) -> Option<GpuMesh> {
     let vertex_count = reader.u32()? as usize;
-    if vertex_count > reader.bytes.len().saturating_sub(reader.offset) / 60 {
+    if vertex_count > reader.bytes.len().saturating_sub(reader.offset) / 92 {
         return None;
     }
     let mut vertices = Vec::with_capacity(vertex_count);
@@ -3036,6 +3106,8 @@ fn decode_mesh_part(reader: &mut MeshReader<'_>) -> Option<GpuMesh> {
         let glow = reader.f32()?;
         let anim_pivot = [reader.f32()?, reader.f32()?, reader.f32()?];
         let anim_parent = [reader.f32()?, reader.f32()?, reader.f32()?];
+        let anim_entity = [reader.f32()?, reader.f32()?, reader.f32()?, reader.f32()?];
+        let anim_params = [reader.f32()?, reader.f32()?, reader.f32()?, reader.f32()?];
         vertices.push(Vertex {
             position,
             color,
@@ -3045,6 +3117,8 @@ fn decode_mesh_part(reader: &mut MeshReader<'_>) -> Option<GpuMesh> {
             glow,
             anim_pivot,
             anim_parent,
+            anim_entity,
+            anim_params,
         });
     }
     let index_count = reader.u32()? as usize;

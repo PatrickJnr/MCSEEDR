@@ -425,20 +425,14 @@ impl McseedrApp {
 
     pub(super) fn icon_rail(&mut self, ui: &mut egui::Ui) {
         let available_h = ui.available_height();
-        let item_h = if available_h >= 560.0 {
-            46.0
-        } else if available_h >= 470.0 {
-            40.0
-        } else {
-            34.0
-        };
+        let item_h = ((available_h - 12.0) / PANELS.len() as f32 - 4.0).clamp(28.0, 46.0);
         let show_labels = item_h >= 38.0;
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.add_space(6.0);
             let item_w = (ui.available_width() - 2.0).max(46.0);
             for (index, (panel, label)) in PANELS.iter().enumerate() {
-                if matches!(index, 4 | 7 | 10) {
+                if matches!(index, 5 | 9 | 12) {
                     ui.add_space(2.0);
                     let (divider, _) =
                         ui.allocate_exact_size(egui::vec2(26.0, 1.0), egui::Sense::hover());
@@ -531,10 +525,18 @@ impl McseedrApp {
         let (title, subtitle) = match self.panel {
             PanelKind::World => ("World", "Version, saved seeds and live data sources"),
             PanelKind::Player => ("Player", "Skin viewer, pose and transparent PNG export"),
+            PanelKind::Gallery => (
+                "Gallery",
+                "Every drawable mob with variants and jar details",
+            ),
             PanelKind::Biomes => ("Biomes", "Biome map, shading and slime chunks"),
             PanelKind::Structures => ("Structures", "Search and jump to structures"),
             PanelKind::Find => ("Find", "Search for a structure type near origin"),
             PanelKind::Compare => ("Compare", "Compare structures for two seeds"),
+            PanelKind::SeedHunt => (
+                "Seed hunt",
+                "Hunt structures on a worker thread and view famous Java seeds",
+            ),
             PanelKind::Pins => ("Spots", "Save and jump to camera spots"),
             PanelKind::Nearby => ("Nearby", "Biomes and structures around the camera"),
             PanelKind::Display => ("Display", "Theme, terrain, sky, camera and rendering"),
@@ -580,6 +582,10 @@ impl McseedrApp {
             .response;
         ui.separator();
         ui.add_space(4.0);
+        if self.panel == PanelKind::Gallery {
+            self.gallery_panel(ui, ctx);
+            return;
+        }
         let remaining = max_height.map(|height| (height - header.rect.height() - 20.0).max(120.0));
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(height) = remaining {
@@ -588,10 +594,12 @@ impl McseedrApp {
         scroll.show(ui, |ui| match self.panel {
             PanelKind::World => self.world_panel(ui, ctx),
             PanelKind::Player => self.player_panel(ui, ctx),
+            PanelKind::Gallery => {}
             PanelKind::Biomes => self.biomes_panel(ui, ctx),
             PanelKind::Structures => self.structures_panel(ui, ctx, false),
             PanelKind::Find => self.structures_panel(ui, ctx, true),
             PanelKind::Compare => self.compare_panel(ui, ctx),
+            PanelKind::SeedHunt => self.seed_hunt_panel(ui, ctx),
             PanelKind::Pins => self.pins_panel(ui, ctx),
             PanelKind::Nearby => self.nearby_panel(ui, ctx),
             PanelKind::Display => self.display_panel(ui, ctx),
@@ -1104,6 +1112,47 @@ impl McseedrApp {
         if level == CapabilityLevel::Unsupported {
             unsupported_card(ui, "Biome maps are not available for this selection.");
             return;
+        }
+        if let Some((entry_index, place_index)) = self.famous_active
+            && let (Some(seed), Some(place)) = (
+                famous::FAMOUS_SEEDS.get(entry_index),
+                famous::FAMOUS_SEEDS
+                    .get(entry_index)
+                    .and_then(|seed| seed.places.get(place_index)),
+            )
+        {
+            card(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Famous seed · {}", seed.name))
+                        .strong()
+                        .size(12.5),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Seed {} · famous for {} · driven version {}",
+                        seed.seed, seed.famous_version, seed.version_label
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(seed.approximate)
+                        .color(c_muted())
+                        .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Place: {} · {} · X {:.0} Z {:.0}",
+                        place.name,
+                        place.dimension.label(),
+                        place.x,
+                        place.z
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+            });
+            ui.add_space(4.0);
         }
         ui.add_space(6.0);
         let size = ui.available_width().clamp(180.0, 300.0);
@@ -1728,6 +1777,317 @@ impl McseedrApp {
                 None,
                 ctx,
             );
+        }
+    }
+
+    pub(super) fn seed_hunt_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let entry = self.current_entry();
+        if self.edition != Edition::Java {
+            unsupported_card(
+                ui,
+                "Seed hunting and the famous seed catalogue are Java only. Bedrock is deferred and not offered.",
+            );
+            return;
+        }
+        let level = entry
+            .map(|entry| entry.capability(Aspect::Structures))
+            .unwrap_or(CapabilityLevel::Unsupported);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new("Capability")
+                    .strong()
+                    .size(11.5)
+                    .color(c_muted()),
+            );
+            capability_chip(ui, "Structures", level);
+        });
+        if level == CapabilityLevel::Unsupported {
+            unsupported_card(
+                ui,
+                "Structures are Unsupported for this version in this build. Seed hunting needs a version with structure data.",
+            );
+            return;
+        }
+        if let Some((entry_index, place_index)) = self.famous_active
+            && let (Some(seed), Some(place)) = (
+                famous::FAMOUS_SEEDS.get(entry_index),
+                famous::FAMOUS_SEEDS
+                    .get(entry_index)
+                    .and_then(|seed| seed.places.get(place_index)),
+            )
+        {
+            card(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!("Famous seed · {}", seed.name))
+                        .strong()
+                        .size(12.5),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Seed {} · famous for {} · driven version {}",
+                        seed.seed, seed.famous_version, seed.version_label
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(seed.version_note)
+                        .color(c_muted())
+                        .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Place: {} · {} · X {:.0} Z {:.0}",
+                        place.name,
+                        place.dimension.label(),
+                        place.x,
+                        place.z
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+            });
+            ui.add_space(4.0);
+        }
+        let (available, inventory_note) = self.available_structures(entry);
+        let offered: Vec<StructureKind> = available
+            .into_iter()
+            .filter(|kind| !kind.is_world_spawn())
+            .collect();
+        if offered.is_empty() {
+            unsupported_card(
+                ui,
+                inventory_note
+                    .as_deref()
+                    .unwrap_or("No structure types are available for this selection."),
+            );
+            return;
+        }
+        if !offered.contains(&self.hunt_kind) {
+            self.hunt_kind = offered[0];
+        }
+        section_label(ui, "Hunt structures");
+        ui.label(
+            egui::RichText::new("Pick a structure type from the current version, a seed and a radius. The search runs on a worker thread while the viewer stays usable; results are listed newest search first and each row jumps like Spots and Nearby.")
+                .color(c_muted())
+                .size(11.5),
+        );
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Structure").color(c_muted()));
+        egui::ComboBox::from_id_salt("hunt-kind")
+            .selected_text(self.hunt_kind.label())
+            .width(190.0)
+            .show_ui(ui, |ui| {
+                for kind in &offered {
+                    ui.selectable_value(&mut self.hunt_kind, *kind, kind.label());
+                }
+            });
+        let version_id = entry.map(|entry| entry.id).unwrap_or("?");
+        let backend_is_jar = entry.is_some_and(|entry| entry.backend == "chunker-worldgen");
+        let source_note = if backend_is_jar {
+            format!(
+                "Java {version_id}: the offered types come from the official jar structure data for this version. Found starts use those jar placement rules through the chunker generator and are labelled jar structure start, not Cubiomes biome guesses."
+            )
+        } else {
+            format!(
+                "Java {version_id}: no jar placement list is used here. The offered types and found positions come from Cubiomes generation tables; results are biome-viable approximations, not jar-confirmed starts."
+            )
+        };
+        ui.label(egui::RichText::new(source_note).color(c_muted()).size(11.0));
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new("Seed").color(c_muted()));
+        ui.horizontal(|ui| {
+            text_field(ui, &mut self.hunt_seed, 150.0, "Seed value or text");
+            if compact_button(ui, "Use current").clicked() {
+                self.hunt_seed = self.seed_text.trim().to_string();
+            }
+        });
+        with_focus_ring(
+            ui.add(egui::Slider::new(&mut self.hunt_radius, 256.0..=8192.0).text("radius")),
+            RADIUS_SMALL,
+        );
+        let can_hunt = !self.hunt_running && !self.hunt_seed.trim().is_empty();
+        if primary_button(ui, "Search seed", can_hunt)
+            .on_hover_text(
+                "Search the selected structure around world origin on a background worker thread.",
+            )
+            .clicked()
+        {
+            self.execute_hunt_search();
+        }
+        if self.hunt_running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Searching in background...")
+                        .color(c_muted())
+                        .size(12.0),
+                );
+            });
+        }
+        if let Some(error) = &self.hunt_error {
+            ui.add_space(4.0);
+            ui.colored_label(c_error(), error);
+        }
+        if !self.hunt_note.is_empty() {
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(&self.hunt_note)
+                    .color(c_muted())
+                    .size(12.0),
+            );
+        }
+        if !self.hunt_history.is_empty() {
+            ui.add_space(4.0);
+            section_label(ui, "Searches and results");
+            let mut clear = false;
+            if compact_button(ui, "Clear history").clicked() {
+                clear = true;
+            }
+            if clear {
+                self.hunt_history.clear();
+                self.hunt_note.clear();
+            }
+        }
+        if !self.hunt_history.is_empty() {
+            let mut jump = None;
+            for result in &self.hunt_history {
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Search #{} · seed {} · {} · {} · {:.0} ms · radius {:.0}",
+                        result.id,
+                        result.seed,
+                        result.kind.label(),
+                        result.version_label,
+                        result.elapsed_ms,
+                        result.radius
+                    ))
+                    .strong()
+                    .size(11.5),
+                );
+                if result.rows.is_empty() {
+                    card(ui, |ui| {
+                        hint(
+                            ui,
+                            "No matches inside that radius for this seed and structure.",
+                        );
+                    });
+                    continue;
+                }
+                for (index, row) in result.rows.iter().enumerate() {
+                    ui.add_space(3.0);
+                    card(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!("{}. {}", index + 1, row.kind.label()))
+                                    .strong()
+                                    .size(12.5),
+                            );
+                            ui.label(
+                                egui::RichText::new(format!("X {} Z {}", row.x, row.z))
+                                    .color(c_muted())
+                                    .size(11.5),
+                            );
+                        });
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{} blocks from origin · Java {} · {} · {}",
+                                row.distance.round(),
+                                result.version_id,
+                                row.dimension.label(),
+                                row.status
+                            ))
+                            .color(c_muted())
+                            .size(11.5),
+                        );
+                        ui.add_space(4.0);
+                        if compact_primary_button(ui, "Jump", 48.0)
+                            .on_hover_text(
+                                "Move the camera to this position and switch to its dimension.",
+                            )
+                            .clicked()
+                        {
+                            jump = Some(row.clone());
+                        }
+                    });
+                }
+            }
+            if let Some(row) = jump {
+                self.jump_to_structure(
+                    row.dimension,
+                    row.x as f64 + 0.5,
+                    row.z as f64 + 0.5,
+                    None,
+                    ctx,
+                );
+            }
+        } else if !self.hunt_running {
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                hint(
+                    ui,
+                    "No searches yet. Pick a structure type, seed and radius, then press Search seed. The viewer stays usable while the worker runs.",
+                );
+            });
+        }
+        ui.add_space(10.0);
+        section_label(ui, "Famous Java seeds");
+        ui.label(
+            egui::RichText::new("Built-in catalogue of real Java seeds. Each jump switches to the version the entry drives and shows what is approximate there.")
+                .color(c_muted())
+                .size(11.5),
+        );
+        let mut famous_jump = None;
+        for (entry_index, seed) in famous::FAMOUS_SEEDS.iter().enumerate() {
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                ui.label(egui::RichText::new(seed.name).strong().size(12.5));
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Java seed {} · famous for {}",
+                        seed.seed, seed.famous_version
+                    ))
+                    .color(c_muted())
+                    .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(format!("Driven version: {}", seed.version_label))
+                        .color(c_muted())
+                        .size(11.5),
+                );
+                ui.label(
+                    egui::RichText::new(seed.version_note)
+                        .color(c_muted())
+                        .size(11.5),
+                );
+                ui.label(egui::RichText::new(seed.note).color(c_muted()).size(11.5));
+                ui.label(
+                    egui::RichText::new(seed.approximate)
+                        .color(c_muted())
+                        .size(11.0),
+                );
+                ui.add_space(4.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (place_index, place) in seed.places.iter().enumerate() {
+                        if compact_primary_button(ui, &format!("Jump to {}", place.name), 86.0)
+                            .on_hover_text(format!(
+                                "Switch to {} and jump to X {:.0} Z {:.0} in {}.",
+                                seed.version_label,
+                                place.x,
+                                place.z,
+                                place.dimension.label()
+                            ))
+                            .clicked()
+                        {
+                            famous_jump = Some((entry_index, place_index));
+                        }
+                    }
+                });
+            });
+        }
+        if let Some((entry_index, place_index)) = famous_jump {
+            self.jump_to_famous(entry_index, place_index, ctx);
         }
     }
 

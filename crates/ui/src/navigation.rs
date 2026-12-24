@@ -522,6 +522,112 @@ impl McseedrApp {
         }
     }
 
+    pub(super) fn execute_hunt_search(&mut self) {
+        if self.hunt_running {
+            return;
+        }
+        self.hunt_error = None;
+        if self.edition != Edition::Java {
+            self.hunt_error =
+                Some("Seed hunting is Java only. Bedrock is deferred and not offered.".to_string());
+            return;
+        }
+        let seed = match Seed::parse(Edition::Java, self.hunt_seed.trim()) {
+            Ok(seed) => seed,
+            Err(err) => {
+                self.hunt_error = Some(err.to_string());
+                return;
+            }
+        };
+        let Some(version) = self.current_entry() else {
+            self.hunt_error = Some("No version selected".to_string());
+            return;
+        };
+        let (available, inventory_note) = self.available_structures(Some(version));
+        let offered: Vec<StructureKind> = available
+            .into_iter()
+            .filter(|kind| !kind.is_world_spawn())
+            .collect();
+        if offered.is_empty() {
+            self.hunt_error = Some(inventory_note.unwrap_or_else(|| {
+                "No structure types are available for this version.".to_string()
+            }));
+            return;
+        }
+        if !offered.contains(&self.hunt_kind) {
+            self.hunt_kind = offered[0];
+        }
+        let kind = self.hunt_kind;
+        let radius = self.hunt_radius.max(256.0);
+        let seed_text = self.hunt_seed.trim().to_string();
+        let id = self.hunt_next_id;
+        self.hunt_next_id += 1;
+        self.hunt_running = true;
+        self.hunt_note = format!(
+            "Searching {} for seed {} around origin in the background...",
+            kind.label(),
+            seed_text
+        );
+        let (tx, rx) = mpsc::channel();
+        self.hunt_rx = Some(rx);
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let result = search_structures(version, seed, kind, [0.0, 0.0], radius, 0.0, 24);
+            let elapsed_ms = started.elapsed().as_secs_f32() * 1000.0;
+            let _ = tx.send(HuntDone {
+                id,
+                seed: seed_text,
+                version,
+                kind,
+                radius,
+                result: result.map(|(_, rows)| rows),
+                elapsed_ms,
+            });
+        });
+    }
+
+    pub(super) fn jump_to_famous(
+        &mut self,
+        entry_index: usize,
+        place_index: usize,
+        ctx: &egui::Context,
+    ) {
+        let Some(entry) = famous::FAMOUS_SEEDS.get(entry_index) else {
+            return;
+        };
+        let Some(place) = entry.places.get(place_index) else {
+            return;
+        };
+        self.edition = Edition::Java;
+        self.version_key = entry.driven_version.to_string();
+        self.seed_text = entry.seed.to_string();
+        self.dimension = place.dimension;
+        self.famous_active = Some((entry_index, place_index));
+        self.apply_world_change(ctx, false);
+        self.jump_to_structure(
+            place.dimension,
+            place.x,
+            place.z,
+            place.y.map(|value| value.round() as i64),
+            ctx,
+        );
+        if self.is_terrain_version() {
+            self.orbit_distance = 42.0;
+            self.orbit_goal_distance = 42.0;
+            self.orbit_yaw = 35.0;
+            self.orbit_goal_yaw = 35.0;
+            self.orbit_pitch = 28.0;
+            self.orbit_goal_pitch = 28.0;
+            self.view_mode = ViewMode::Surface;
+            self.applied_cut = None;
+            self.show_panel(PanelKind::SeedHunt);
+        } else {
+            self.map_relief = true;
+            self.refresh_map_key(ctx);
+            self.show_panel(PanelKind::Biomes);
+        }
+    }
+
     pub(super) fn execute_compare(&mut self) {
         let seed_a = match Seed::parse(Edition::Java, self.compare_seed_a.trim()) {
             Ok(seed) => seed,

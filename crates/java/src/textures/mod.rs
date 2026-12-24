@@ -35,6 +35,7 @@ mod variants;
 use assets::*;
 use builder::*;
 use entities::*;
+pub use entities::{entity_texture_path, equipment_texture_path};
 pub use legacy::legacy_block_name;
 use legacy::legacy_spec;
 use model::*;

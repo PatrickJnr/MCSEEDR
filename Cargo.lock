@@ -1578,6 +1578,7 @@ dependencies = [
  "naga",
  "png 0.17.16",
  "pollster",
+ "rayon",
  "wgpu",
 ]
 
@@ -1595,6 +1596,7 @@ dependencies = [
  "mcseedr-java",
  "mcseedr-renderer",
  "png 0.17.16",
+ "rayon",
  "serde",
  "serde_json",
  "ureq",

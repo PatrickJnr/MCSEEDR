@@ -465,30 +465,6 @@ const ENTITY_FACES: [[[f32; 3]; 4]; 6] = [
     ],
 ];
 
-fn entity_rotate(point: [f32; 3], pivot: [f32; 3], rot: [f32; 3]) -> [f32; 3] {
-    let mut p = [
-        point[0] - pivot[0],
-        point[1] - pivot[1],
-        point[2] - pivot[2],
-    ];
-    let (sx, cx) = rot[0].sin_cos();
-    let y = p[1] * cx - p[2] * sx;
-    let z = p[1] * sx + p[2] * cx;
-    p[1] = y;
-    p[2] = z;
-    let (sy, cy) = rot[1].sin_cos();
-    let x = p[0] * cy + p[2] * sy;
-    let z = -p[0] * sy + p[2] * cy;
-    p[0] = x;
-    p[2] = z;
-    let (sz, cz) = rot[2].sin_cos();
-    let x = p[0] * cz - p[1] * sz;
-    let y = p[0] * sz + p[1] * cz;
-    p[0] = x;
-    p[1] = y;
-    [p[0] + pivot[0], p[1] + pivot[1], p[2] + pivot[2]]
-}
-
 fn entity_static_rot(part: &crate::entity_model::TexturedPart) -> [f32; 3] {
     let mut rot = part.rot;
     match part.anim {
@@ -712,40 +688,46 @@ fn entity_ray_quads_with(
     let Some(parts) = crate::entity_model::model_entity(slot, false, entity, Some("26.3")) else {
         return Vec::new();
     };
+    let (animation_profile, animation_seed, animation_walking) =
+        crate::entity_animation::animation_context(kind, entity);
     let mut out = Vec::new();
     let mut push_parts =
         |parts: &[crate::entity_model::TexturedPart], tile: u32, tint: [u8; 3], equipment: bool| {
             for part in parts {
-                let mut rot = entity_static_rot(part);
-                if time != 0.0 {
-                    let width = part.max[0] - part.min[0];
-                    let limb = part.min[1] < 0.8
-                        || (part.min[1] >= 0.7
-                            && part.max[1] <= 1.6
-                            && width <= 0.3
-                            && part.min[0].abs() >= 0.2);
-                    if limb || (part.anim > 0.5 && part.anim < 24.5) {
-                        let side = if part.min[0] + part.max[0] >= 0.0 {
-                            0.0
-                        } else {
-                            2.4
-                        };
-                        let phase = part.anim.floor() + side;
-                        rot[0] += (time * 4.0 + phase).sin() * 0.32;
-                        rot[1] += (time * 2.0 + phase * 0.5).sin() * 0.10;
-                    }
-                }
+                let animation = crate::entity_animation::part_animation_prepared(
+                    kind,
+                    entity,
+                    parts,
+                    part,
+                    animation_profile,
+                    animation_seed,
+                    animation_walking,
+                );
+                let mut rot = if animation.role > 0.5 {
+                    part.rot
+                } else {
+                    entity_static_rot(part)
+                };
+                let base_rot = rot;
                 let mut lid_offset = 0.0f32;
                 if kind == "shulker" && part.name == "lid" {
                     let peek = 0.75f32;
                     let f = (0.5 + peek) * std::f32::consts::PI;
-                    lid_offset = (f.sin() - 1.0) * 8.0 / 16.0;
+                    lid_offset = (1.0 - f.sin()) * 8.0 / 16.0;
                     rot[1] = if peek > 0.3 {
                         f.sin().powi(4) * std::f32::consts::PI * 0.125
                     } else {
                         0.0
                     };
                 }
+                let base_rot = if kind == "shulker" && part.name == "lid" {
+                    rot
+                } else {
+                    base_rot
+                };
+                let transform = crate::entity_animation::prepare_part_transform(
+                    part.pivot, base_rot, &animation, time,
+                );
                 for (face_index, face) in ENTITY_FACES.iter().enumerate() {
                     let [u0, v0, u1, v1] = part.uv[face_index];
                     let sheet = match face_index {
@@ -771,7 +753,8 @@ fn entity_ray_quads_with(
                         } else {
                             part.min[2]
                         };
-                        let mut local = entity_rotate([lx, ly, lz], part.pivot, rot);
+                        let mut local =
+                            crate::entity_animation::apply_part_transform([lx, ly, lz], &transform);
                         local[1] += lid_offset;
                         corners[index] = [
                             x + local[0] * cy - local[2] * sy,
