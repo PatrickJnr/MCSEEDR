@@ -32,6 +32,7 @@
 - Copying and links work, screen readers get names for all controls, more system fonts are supported.
 - A stored game file that is damaged or belongs to another version is downloaded again.
 - After a crash the app writes a log and says where it is.
+- Zooming in narrow caves no longer loses the camera, and a warning that was closed stays closed.
 
 ### Maps
 

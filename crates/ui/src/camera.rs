@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const NEAREST: f64 = 3.0;
 pub const FARTHEST: f64 = 12_000.0;
+pub const EDGE: f64 = 30_000_000.0;
 pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 2.0..=1000.0;
 
 const EYE_HEIGHT: f64 = 1.62;
@@ -467,8 +468,9 @@ impl Rig {
         }
         self.hold();
         if scroll > 0.0 {
-            self.goal.away = self.goal.away.min(self.room);
-            self.now.away = self.now.away.min(self.room);
+            let room = self.room.max(NEAREST);
+            self.goal.away = self.goal.away.min(room);
+            self.now.away = self.now.away.min(room);
         }
         let farthest = if self.indoors {
             LONGEST_INDOORS
@@ -509,6 +511,10 @@ impl Rig {
             CameraMode::Orbit | CameraMode::Map => self.tick_around(keys, dt),
             CameraMode::Fly => self.tick_fly(keys, dt, world),
             CameraMode::Walk => self.tick_walk(keys, dt, world),
+        }
+        for at in [&mut self.goal.at, &mut self.now.at] {
+            at[0] = at[0].clamp(-EDGE, EDGE);
+            at[2] = at[2].clamp(-EDGE, EDGE);
         }
     }
 
@@ -774,6 +780,85 @@ mod tests {
         rig.keep_clear(false, 0.01, &cave);
         assert!((rig.camera().eye[2] + 59.5).abs() < 1e-6);
         assert!(buried(&cave, [0.5, 22.0, 0.5]) && !buried(&cave, [0.5, 66.0, 0.5]));
+    }
+
+    #[test]
+    fn zooming_with_a_wall_right_behind_the_eye_stays_in_place() {
+        let shaft = |x: i32, y: i32, z: i32| {
+            let open = x == 0 && z == 0 && y > 0;
+            Some(if open { AIR } else { STONE })
+        };
+        let at = [0.5, 22.5, 0.3];
+        let mut rig = Rig::new(70.0);
+        let pose = Pose {
+            at,
+            yaw: 0.0,
+            pitch: 0.0,
+            away: 60.0,
+        };
+        rig.place(CameraMode::Orbit, pose);
+        for scroll in [100.0, -40.0, 100.0, 100.0] {
+            rig.keep_clear(true, 0.02, &shaft);
+            rig.zoom(scroll, [0.5, 22.5, 1.0]);
+            rig.tick(&Keys::default(), 0.02, &shaft);
+        }
+        assert!(gap(rig.goal().at, at) < 2.0, "{:?}", rig.goal());
+        assert!(gap(rig.now().at, at) < 2.0, "{:?}", rig.now());
+    }
+
+    #[test]
+    fn no_mix_of_moves_loses_the_camera() {
+        let cave = |x: i32, y: i32, z: i32| {
+            let hash = (x >> 1).wrapping_mul(73_856_093)
+                ^ (y >> 1).wrapping_mul(19_349_663)
+                ^ (z >> 1).wrapping_mul(83_492_791);
+            let open = hash.rem_euclid(5) < 3 && (1..127).contains(&y);
+            Some(if open { AIR } else { STONE })
+        };
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut draw = |low: f64, high: f64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            low + (high - low) * (state >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut rig = Rig::new(70.0);
+        rig.place(CameraMode::Orbit, Rig::home([0.5, 60.0, 0.5]));
+        for step in 0..60_000 {
+            let mode = CameraMode::ALL[draw(0.0, 4.0) as usize];
+            let near = rig.goal().at;
+            let spot = [0, 1, 2].map(|axis| near[axis] + draw(-20.0, 20.0));
+            match draw(0.0, 40.0) as u32 {
+                0..=9 => rig.zoom(draw(-300.0, 300.0), spot),
+                10..=13 => rig.shift([0, 1, 2].map(|_| draw(-9.0, 9.0))),
+                14..=17 => rig.turn(draw(-200.0, 200.0), draw(-200.0, 200.0)),
+                18 => rig.set_mode(mode, Some(draw(0.0, 90.0))),
+                19 => rig.place(mode, Rig::home(spot)),
+                20 => rig.glide(mode, Rig::home(spot)),
+                21 => rig.settle_height(draw(0.0, 120.0)),
+                22 => rig.look_far(&cave),
+                _ => {}
+            }
+            let keys = Keys {
+                ahead: draw(-1.4, 1.4).round(),
+                up: draw(-1.4, 1.4).round(),
+                fast: draw(0.0, 9.0) < 1.0,
+                ..Keys::default()
+            };
+            rig.tick(&keys, draw(0.0005, 0.1), &cave);
+            rig.keep_clear(draw(0.0, 2.0) < 1.0, 0.016, &cave);
+            for pose in [rig.now(), rig.goal()] {
+                let sound = pose.at.iter().all(|value| value.abs() <= EDGE)
+                    && pose.away > 0.0
+                    && pose.away <= FARTHEST * 2.0
+                    && pose.yaw.is_finite()
+                    && pose.pitch.abs() <= 90.0;
+                assert!(sound, "step {step}: {pose:?}");
+            }
+            let camera = rig.camera();
+            let sees = camera.eye.iter().chain(&camera.target);
+            assert!(sees.into_iter().all(|value| value.is_finite()), "{step}");
+        }
     }
 
     #[test]

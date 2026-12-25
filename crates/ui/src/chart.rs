@@ -610,7 +610,7 @@ impl McseedrApp {
         }
         self.map_menu(ui.ctx(), rect);
         if let Some(error) = &self.chart.atlas.error {
-            self.load_error = Some(error.clone());
+            self.trouble.report(error);
         }
     }
 

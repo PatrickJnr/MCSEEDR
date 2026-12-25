@@ -136,6 +136,24 @@ enum Then {
     Link(String),
 }
 
+#[derive(Default)]
+pub(super) struct Trouble {
+    pub(super) shown: Option<String>,
+    dismissed: Vec<String>,
+}
+
+impl Trouble {
+    pub(super) fn report(&mut self, text: &str) {
+        if !self.dismissed.iter().any(|old| old == text) {
+            self.shown = Some(text.to_string());
+        }
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.dismissed.extend(self.shown.take());
+    }
+}
+
 struct Toast {
     text: String,
     born: Instant,
@@ -938,7 +956,7 @@ impl McseedrApp {
     }
 
     fn error_chip(&mut self, ctx: &egui::Context, window: Rect) {
-        let Some(error) = self.load_error.clone().filter(|_| self.world_ready()) else {
+        let Some(error) = self.trouble.shown.clone().filter(|_| self.world_ready()) else {
             return;
         };
         let free = self.free_rect(window);
@@ -958,7 +976,7 @@ impl McseedrApp {
                         ui.add(egui::Label::new(RichText::new(error).color(c_text())).wrap());
                     });
                     if icon_btn(icons::X, "Dismiss").small().clicked(ui) {
-                        self.load_error = None;
+                        self.trouble.dismiss();
                     }
                 });
             },

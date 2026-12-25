@@ -155,7 +155,7 @@ impl McseedrApp {
         let view = self.stream_view();
         self.stream_status = self.streamer.update(view).clone();
         if let Some(error) = &self.stream_status.error {
-            self.load_error = Some(error.clone());
+            self.trouble.report(error);
         }
         self.land_here();
         let cut = self.applied_cut.unwrap_or(i32::MAX);

@@ -27,7 +27,7 @@ mod viewport;
 mod widgets;
 mod world;
 
-use camera::{CameraMode, FARTHEST, Keys, Pose, Rig, SPEED_RANGE, buried};
+use camera::{CameraMode, EDGE, FARTHEST, Keys, Pose, Rig, SPEED_RANGE, buried};
 use chart::*;
 use commands::{Palette, full_screen};
 use export::Exports;
@@ -128,7 +128,7 @@ struct McseedrApp {
     streamer: Streamer,
     stream_status: StreamStatus,
     world_active: bool,
-    load_error: Option<String>,
+    trouble: Trouble,
     pending_load: bool,
     landing: Landing,
     assets: Job<(), VersionAssets>,
@@ -203,7 +203,7 @@ impl McseedrApp {
             streamer: Streamer::new(ui_stream_threads(), wake(ctx)),
             stream_status: StreamStatus::default(),
             world_active: false,
-            load_error: None,
+            trouble: Trouble::default(),
             pending_load: false,
             landing: Landing::Done,
             assets: Job::default(),

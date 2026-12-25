@@ -3,7 +3,6 @@ use egui::{Align2, Id, Key, Modal, Modifiers, vec2};
 
 const MOST: usize = 60;
 const WIDTH: f32 = 580.0;
-const EDGE: f64 = 30_000_000.0;
 
 type Run = Box<dyn FnOnce(&mut McseedrApp, &egui::Context)>;
 type Command = fn(&mut McseedrApp, &egui::Context);

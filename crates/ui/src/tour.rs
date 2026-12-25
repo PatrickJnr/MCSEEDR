@@ -266,7 +266,7 @@ impl McseedrApp {
             status.near_total,
             status.far_loaded,
             status.far_total,
-            self.load_error,
+            self.trouble.shown,
             passes.join(", "),
         );
         tour.saving.store(true, Ordering::Release);

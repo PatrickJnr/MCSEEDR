@@ -272,7 +272,7 @@ impl McseedrApp {
     }
 
     pub(super) fn load(&mut self, ctx: &egui::Context, fetch: bool) {
-        self.load_error = None;
+        self.trouble = Trouble::default();
         self.pending_load = false;
         self.search.clear();
         self.hover = None;
@@ -498,7 +498,7 @@ impl McseedrApp {
                     self.chart.set_pictures(assets.pictures, ctx);
                     self.apply_default_player_skin();
                 }
-                Err(error) => self.load_error = Some(error),
+                Err(error) => self.trouble.report(&error),
             }
             if std::mem::take(&mut self.pending_load) {
                 self.load(ctx, false);
@@ -509,7 +509,7 @@ impl McseedrApp {
             self.kinds_for = "";
             self.load(ctx, false);
             if let Err(error) = result {
-                self.load_error = Some(format!(
+                self.trouble.report(&format!(
                     "The {} game files could not be downloaded from Mojang. Check your connection and try again. {error}",
                     self.model_version()
                 ));
@@ -518,7 +518,7 @@ impl McseedrApp {
         if let Some(result) = self.kinds_job.poll() {
             match result {
                 Ok(kinds) => self.kinds = kinds,
-                Err(error) => self.load_error = Some(error),
+                Err(error) => self.trouble.report(&error),
             }
         }
         if let Some(result) = self.update.poll() {
@@ -866,7 +866,7 @@ impl McseedrApp {
             ui,
             "MCSEEDR builds the world from the official game files. They come from Mojang, take about 100 MB and stay in your own cache folder.",
         );
-        if let Some(error) = &self.load_error {
+        if let Some(error) = &self.trouble.shown {
             problem(ui, error);
         }
         ui.add_space(8.0);

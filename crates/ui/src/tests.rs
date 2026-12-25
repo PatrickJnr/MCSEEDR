@@ -300,6 +300,18 @@ fn ui_settings_defaults_max_graphics() {
 }
 
 #[test]
+fn a_dismissed_problem_stays_away() {
+    let mut trouble = Trouble::default();
+    for text in ["the game file is damaged", "no space left"] {
+        trouble.report(text);
+        assert_eq!(trouble.shown.as_deref(), Some(text));
+        trouble.dismiss();
+        trouble.report(text);
+        assert_eq!(trouble.shown, None);
+    }
+}
+
+#[test]
 fn crashes_are_written_down_and_the_log_stays_small() {
     let folder = std::env::temp_dir().join(format!("mcseedr-crash-{}", std::process::id()));
     let log = folder.join("crash.log");
