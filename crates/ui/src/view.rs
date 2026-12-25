@@ -1,5 +1,5 @@
 use super::*;
-use mcseedr_core::{TRAIT_SOLID, VoxelSource};
+use mcseedr_core::{Cell, TRAIT_SOLID};
 use mcseedr_renderer::{
     Effects, Lightmap, Line, Motes, RAIN_RADIUS, RainColumn, WaterParams, WaterQuality,
     end_flash_state,
@@ -12,6 +12,10 @@ const SAMPLE_WEIGHTS: [f64; 7] = [0.0, 1.0, 4.0, 6.0, 4.0, 1.0, 0.0];
 const END_FLASH_LIGHT: [f32; 3] = [172.0 / 255.0, 96.0 / 255.0, 205.0 / 255.0];
 const MOON_PHASES: u32 = 8;
 const CUT_BELOW: f64 = 24.0;
+const CUT_ABOVE: f64 = 12.0;
+const CAVE_REACH: i32 = 8;
+const CAVE_VIEW: f64 = 56.0;
+const NIGHT_VISION: f32 = 0.6;
 const MARK_LIFT: f64 = 9.0;
 
 pub(super) struct BiomeShare {
@@ -153,9 +157,18 @@ impl McseedrApp {
         if let Some(error) = &self.stream_status.error {
             self.load_error = Some(error.clone());
         }
-        if self.pending_auto_y {
-            self.find_ground();
-        }
+        self.land_here();
+        let cut = self.applied_cut.unwrap_or(i32::MAX);
+        let streamer = &self.streamer;
+        let world = |x, y, z| {
+            if y > cut {
+                Some(Cell::AIR)
+            } else {
+                streamer.cell(x, y, z)
+            }
+        };
+        let indoors = self.dimension == Dimension::Nether && self.applied_cut.is_none();
+        self.rig.keep_clear(indoors, dt, &world);
         self.feel_biomes(dt);
         let rain = f32::from(u8::from(
             self.prefs.weather && self.dimension == Dimension::Overworld,
@@ -164,32 +177,93 @@ impl McseedrApp {
         self.rain += (rain - self.rain).clamp(-step, step);
     }
 
-    fn find_ground(&mut self) {
-        let [x, _, z] = self.rig.goal().at;
-        if self.dimension != Dimension::Nether {
-            if let Some(y) = self.streamer.surface(x, z) {
+    pub(super) fn land(&mut self) {
+        self.landing = if self.rig.mode().at_eye() {
+            Landing::Done
+        } else {
+            Landing::Surface
+        };
+    }
+
+    fn land_here(&mut self) {
+        if self.landing == Landing::Done {
+            return;
+        }
+        let nether = self.dimension == Dimension::Nether;
+        let at = self.rig.goal().at;
+        if self.landing == Landing::Surface && !nether {
+            if let Some(y) = self.streamer.surface(at[0], at[2]) {
                 self.rig.settle_height(y + 2.0);
-                self.pending_auto_y = false;
+                self.landing = Landing::Done;
             }
             return;
         }
-        let Some(chunk) = self.streamer.chunk(self.focus_chunk()) else {
+        let [x, _, z] = blocks(at);
+        let loaded = |dx: i32, dz: i32| self.streamer.cell(x + dx, 64, z + dz).is_some();
+        let reach = CAVE_REACH;
+        let corners = [
+            (-reach, -reach),
+            (reach, -reach),
+            (-reach, reach),
+            (reach, reach),
+        ];
+        if self.rig.flying() || !corners.into_iter().all(|(dx, dz)| loaded(dx, dz)) {
             return;
-        };
-        let [x, _, z] = blocks([x, 0.0, z]).map(|value| value.rem_euclid(16));
-        let cell = |y: i32| chunk.cell(x, y, z);
-        let pocket = (chunk.min_y + 2..=88).rev().find(|y| {
-            (0..3).all(|up| cell(y + up).is_some_and(|cell| cell.air))
-                && cell(y - 1).is_some_and(|cell| cell.has(TRAIT_SOLID))
-        });
-        if let Some(y) = pocket {
-            let mut pose = self.rig.goal();
-            pose.at[1] = f64::from(y) + 1.0;
-            pose.away = pose.away.min(56.0);
-            pose.pitch = pose.pitch.clamp(-24.0, -8.0);
-            self.rig.place(self.rig.mode(), pose);
         }
-        self.pending_auto_y = false;
+        self.landing = Landing::Done;
+        let streamer = &self.streamer;
+        let world = |x, y, z| streamer.cell(x, y, z);
+        let open = self.applied_cut.is_some() || self.rig.mode() != CameraMode::Orbit;
+        if open || !nether && !buried(&world, at) {
+            return;
+        }
+        if let Some(at) = self.cave_floor(at) {
+            let goal = self.rig.goal();
+            let pose = Pose {
+                at,
+                away: goal.away.min(CAVE_VIEW),
+                pitch: goal.pitch.clamp(-24.0, -8.0),
+                ..goal
+            };
+            self.rig.place(CameraMode::Orbit, pose);
+            self.rig.look_far(&world);
+            if !nether && !self.prefs.night_vision {
+                self.shell.say("Too dark? Press L for night vision");
+            }
+        }
+    }
+
+    fn cave_floor(&self, at: [f64; 3]) -> Option<[f64; 3]> {
+        let [x, y, z] = blocks(at);
+        let around = -CAVE_REACH..=CAVE_REACH;
+        let columns = around
+            .clone()
+            .flat_map(|dx| around.clone().map(move |dz| (dx, dz)));
+        let mut best: Option<(i32, [i32; 3])> = None;
+        for (dx, dz) in columns {
+            let mut open = 0;
+            for level in (y - 48..y + 48).rev() {
+                let Some(cell) = self.streamer.cell(x + dx, level, z + dz) else {
+                    open = 0;
+                    continue;
+                };
+                if cell.air {
+                    open += 1;
+                    continue;
+                }
+                let floor = level + 1;
+                let cost = (floor - y).abs() + 2 * (dx.abs() + dz.abs()) - open.min(16);
+                if open >= 3 && cell.has(TRAIT_SOLID) && best.is_none_or(|(least, _)| cost < least)
+                {
+                    best = Some((cost, [x + dx, floor, z + dz]));
+                }
+                open = 0;
+            }
+        }
+        best.map(|(_, spot)| {
+            let [x, y, z] = spot.map(f64::from);
+            [x + 0.5, y + 1.5, z + 0.5]
+        })
     }
 
     fn follow_ground(&mut self) {
@@ -321,6 +395,8 @@ impl McseedrApp {
         let mut edge = (reach - (reach / 10.0).clamp(4.0, 64.0), reach);
         if !self.prefs.fog_enabled || lens.ortho.is_some() {
             (air, edge) = (CLEAR_AIR, CLEAR_AIR);
+        } else if self.applied_cut.is_some_and(|cut| eye[1] > cut) {
+            air = CLEAR_AIR;
         }
         if water_surface.is_some() {
             air = water_range;
@@ -351,6 +427,7 @@ impl McseedrApp {
             .map_or(0.0, |_| lens.camera.eye[1] - self.rig.now().at[1]);
         FrameGlobals {
             size: [pixels.x, pixels.y].map(|value| (value.round() as u32).max(64)),
+            exact: false,
             camera: lens.camera,
             ortho_half_height: lens.ortho,
             near: if lens.ortho.is_some() { 1.0 } else { 0.08 },
@@ -396,9 +473,14 @@ impl McseedrApp {
             ],
             cloud_height: f64::from(colors.cloud_height()),
             light: Lightmap {
-                ambient: sky.ambient_light,
+                ambient: if self.prefs.night_vision {
+                    sky.ambient_light.map(|light| light.max(NIGHT_VISION))
+                } else {
+                    sky.ambient_light
+                },
                 sky: sky.sky_light,
                 block_tint: sky.block_light_tint,
+                brightness: self.prefs.brightness,
             },
             rain: self.rain,
             rain_columns: self.rain_columns(eye),
@@ -493,6 +575,11 @@ impl McseedrApp {
                 })
         });
         self.rig.set_mode(mode, in_view.map(|away| away.min(600.0)));
+        let roofed = self.dimension == Dimension::Nether && self.applied_cut.is_none();
+        if mode == CameraMode::Map && roofed {
+            self.y_slider = (self.rig.goal().at[1] + CUT_ABOVE).round() as i32;
+            self.applied_cut = Some(self.y_slider);
+        }
         self.release_mouse = true;
         self.shell.hint();
     }
@@ -636,7 +723,7 @@ impl McseedrApp {
     pub(super) fn set_slice(&mut self, on: bool) {
         if !on {
             self.applied_cut = None;
-            self.pending_auto_y = !self.rig.mode().at_eye();
+            self.land();
             return;
         }
         if self.applied_cut.is_none() {
@@ -701,6 +788,7 @@ impl McseedrApp {
                 textures: self.textures.clone(),
                 player: None,
                 stats: self.gpu_stats.clone(),
+                photo: self.photo_slot(),
             },
         ));
         if self.shell.hidden() {

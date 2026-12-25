@@ -698,10 +698,6 @@ impl Streamer {
         self.drawn.clone()
     }
 
-    pub fn chunk(&self, at: ChunkPos) -> Option<&Arc<ChunkData>> {
-        self.chunks.get(&(at.x, at.z))
-    }
-
     fn inside(&self, x: i32, z: i32) -> Option<(&ChunkData, i32, i32)> {
         let at = (i64::from(x.div_euclid(16)), i64::from(z.div_euclid(16)));
         let chunk = self.chunks.get(&at)?;
@@ -974,8 +970,8 @@ mod tests {
         assert_eq!(streamer.status.far_total, 0);
 
         settle(&mut streamer, view(ChunkPos::new(40, 0), 1, None));
-        assert!(streamer.chunk(ChunkPos::new(40, 0)).is_some());
-        assert!(streamer.chunk(ChunkPos::new(0, 0)).is_none());
+        assert!(streamer.cell(640, 64, 0).is_some());
+        assert!(streamer.cell(0, 64, 0).is_none());
         streamer.stop();
         assert!(streamer.render_chunks().is_empty());
         drop(streamer);

@@ -336,6 +336,44 @@ fn every_look_draws_without_errors() {
 }
 
 #[test]
+fn photos_show_the_view_at_any_size() {
+    let Some(mut gpu) = gpu(true) else {
+        return;
+    };
+    let mesh = yard();
+    let chunks = [chunk(&mesh)];
+    let view = overview();
+    let seen = gpu.draw(&view, &chunks);
+    for scale in [1, 11] {
+        let view = FrameGlobals {
+            size: SIZE.map(|side| side * scale),
+            exact: true,
+            ..view.clone()
+        };
+        let clip_of = |look: &Arc<str>| (&**look == "statue").then(statue);
+        let (device, queue) = (&gpu.device, &gpu.queue);
+        let photo = gpu
+            .renderer
+            .photograph(device, queue, &view, &chunks, None, &clip_of)
+            .unwrap();
+        assert_eq!(photo.size, view.size);
+        let photo = photo.read().unwrap();
+        let photo = photo.as_chunks::<4>().0;
+        let mut sums = vec![0.0; seen.len()];
+        for (row, line) in photo.chunks(view.size[0] as usize).enumerate() {
+            for (column, pixel) in line.iter().enumerate() {
+                let small = row / scale as usize * SIZE[0] as usize + column / scale as usize;
+                sums[small] += brightness(*pixel) / (scale * scale) as f32;
+            }
+        }
+        let off = seen.iter().zip(&sums);
+        let off = off.map(|(pixel, mean)| (brightness(*pixel) - mean).abs());
+        let off = off.sum::<f32>() / seen.len() as f32;
+        assert!(off < 0.004, "x{scale} is off by {off}");
+    }
+}
+
+#[test]
 fn mobs_move_and_cast_shadows() {
     let Some(mut gpu) = gpu(true) else {
         return;

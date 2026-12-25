@@ -105,6 +105,8 @@ struct Shot {
     weather: Option<bool>,
     effects: Option<bool>,
     lighting: Option<bool>,
+    brightness: Option<f32>,
+    night_vision: Option<bool>,
     water: Option<String>,
     theme: Option<Theme>,
     view_distance: Option<i32>,
@@ -135,6 +137,7 @@ pub(super) struct Tour {
     script: VecDeque<Vec<egui::Event>>,
     frames: Vec<f32>,
     reported: u32,
+    done: bool,
     saving: Arc<AtomicBool>,
 }
 
@@ -156,6 +159,7 @@ impl Tour {
                 script: VecDeque::new(),
                 frames: Vec::new(),
                 reported: 0,
+                done: false,
                 saving: Arc::new(AtomicBool::new(false)),
             }),
             Err(err) => {
@@ -187,9 +191,9 @@ impl McseedrApp {
                 tour.applied_at = Instant::now();
                 tour.settled_at = None;
                 tour.reported = 0;
-            } else {
+            } else if !std::mem::replace(&mut tour.done, true) {
                 eprintln!("TOUR DONE");
-                std::process::exit(0);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         self.tour = Some(tour);
@@ -293,7 +297,7 @@ impl McseedrApp {
         self.prefs.chunk_animation = false;
         self.prefs.time_cycle = false;
         self.prefs.continuous = true;
-        self.pending_auto_y = false;
+        self.landing = Landing::Done;
         if reload {
             self.load(ctx, false);
         }
@@ -335,6 +339,8 @@ impl McseedrApp {
         self.prefs.view_distance = shot.view_distance.unwrap_or(self.prefs.view_distance);
         self.shell.clean = shot.clean.unwrap_or(self.shell.clean);
         self.prefs.smooth_lighting = shot.lighting.unwrap_or(self.prefs.smooth_lighting);
+        self.prefs.brightness = shot.brightness.unwrap_or(self.prefs.brightness);
+        self.prefs.night_vision = shot.night_vision.unwrap_or(self.prefs.night_vision);
         if let Some(water) = &shot.water {
             self.prefs.water_preset = water.clone();
         }

@@ -21,7 +21,7 @@ pub use camera::{
 pub use gallery::{render_mob, render_mob_from_above, render_mob_sheet};
 pub use gpu::{
     AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, FrameStats, GPU_FEATURES, Line,
-    Motes, RAIN_RADIUS, RainColumn, RenderChunk, VoxelRenderer,
+    Motes, Photo, RAIN_RADIUS, RainColumn, RenderChunk, VoxelRenderer,
 };
 pub use light::Lightmap;
 pub use lod::mesh_lod_tile;

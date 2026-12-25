@@ -598,6 +598,25 @@ pub(super) enum Glyph<'a> {
     Swatch(Color32),
 }
 
+impl Glyph<'_> {
+    fn paint(self, painter: &egui::Painter, at: egui::Pos2, size: f32, color: Color32) {
+        let spot = Rect::from_center_size(at, egui::Vec2::splat(size));
+        match self {
+            Glyph::Icon(icon) => {
+                let font = FontId::proportional(size);
+                painter.text(at, Align2::CENTER_CENTER, icon, font, color);
+            }
+            Glyph::Image(image) => {
+                let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(image, spot.expand(1.0), whole, Color32::WHITE);
+            }
+            Glyph::Swatch(color) => {
+                painter.rect_filled(spot, CornerRadius::same(RADIUS_SMALL), color);
+            }
+        }
+    }
+}
+
 impl<'a> From<&'a str> for Glyph<'a> {
     fn from(icon: &'a str) -> Self {
         Self::Icon(icon)
@@ -631,21 +650,8 @@ impl Row<'_> {
         painter.rect_filled(rect, CornerRadius::same(RADIUS_SMALL), fill);
         let left = rect.left() + 38.0;
         let mark = egui::pos2(rect.left() + 19.0, rect.center().y);
-        let spot = |size: f32| Rect::from_center_size(mark, egui::Vec2::splat(size));
-        match self.icon {
-            Glyph::Icon(icon) => {
-                let color = if self.on { c_accent() } else { c_muted() };
-                let font = FontId::proportional(18.0);
-                painter.text(mark, Align2::CENTER_CENTER, icon, font, color);
-            }
-            Glyph::Image(image) => {
-                let whole = Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
-                painter.image(image, spot(20.0), whole, Color32::WHITE);
-            }
-            Glyph::Swatch(color) => {
-                painter.rect_filled(spot(18.0), CornerRadius::same(RADIUS_SMALL), color);
-            }
-        }
+        let color = if self.on { c_accent() } else { c_muted() };
+        self.icon.paint(&painter, mark, 18.0, color);
         let mut side = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
@@ -681,12 +687,7 @@ pub(super) fn row(ui: &mut Ui, icon: &str, title: &str, detail: &str) -> Respons
     line.show(ui, |_| ()).0
 }
 
-fn item(
-    ui: &mut Ui,
-    label: &str,
-    on: bool,
-    paint: impl FnOnce(&egui::Painter, Rect, Color32),
-) -> bool {
+pub(super) fn line(ui: &mut Ui, icon: Glyph, label: &str, side: &str, on: bool) -> Response {
     let size = egui::vec2(ui.available_width(), 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, label));
@@ -700,35 +701,21 @@ fn item(
         let fill = if on { c_accent_dim() } else { c_hover() };
         painter.rect_filled(rect, CornerRadius::same(RADIUS_SMALL), fill);
     }
-    let font = FontId::proportional(13.0);
-    let at = rect.left_center() + egui::vec2(34.0, 0.0);
-    painter.text(at, Align2::LEFT_CENTER, label, font, color);
-    paint(painter, rect, color);
-    with_focus_ring(response, RADIUS_SMALL).clicked()
+    let middle = rect.left_center() + egui::vec2(17.0, 0.0);
+    icon.paint(painter, middle, 16.0, color);
+    let at = rect.right_center() - egui::vec2(10.0, 0.0);
+    let font = FontId::monospace(11.0);
+    let side = painter.text(at, Align2::RIGHT_CENTER, side, font, c_muted());
+    let left = rect.left() + 34.0;
+    let room = side.left() - 12.0 - left;
+    let label = elided(ui, label, FontId::proportional(13.0), color, room.max(20.0));
+    let at = egui::pos2(left, rect.center().y - label.size().y * 0.5);
+    painter.galley(at, label, color);
+    with_focus_ring(response, RADIUS_SMALL)
 }
 
 pub(super) fn menu_item(ui: &mut Ui, icon: &str, label: &str, keys: &str, on: bool) -> bool {
-    item(ui, label, on, |painter, rect, color| {
-        let at = rect.left_center() + egui::vec2(17.0, 0.0);
-        painter.text(
-            at,
-            Align2::CENTER_CENTER,
-            icon,
-            FontId::proportional(16.0),
-            color,
-        );
-        let at = rect.right_center() - egui::vec2(10.0, 0.0);
-        let font = FontId::monospace(11.0);
-        painter.text(at, Align2::RIGHT_CENTER, keys, font, c_muted());
-    })
-}
-
-pub(super) fn swatch_item(ui: &mut Ui, color: Color32, label: &str) -> bool {
-    item(ui, label, false, |painter, rect, _| {
-        let at = rect.left_center() + egui::vec2(17.0, 0.0);
-        let spot = Rect::from_center_size(at, egui::Vec2::splat(15.0));
-        painter.rect_filled(spot, CornerRadius::same(RADIUS_SMALL), color);
-    })
+    line(ui, icon.into(), label, keys, on).clicked()
 }
 
 pub(super) fn elided(

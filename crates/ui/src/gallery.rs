@@ -4,7 +4,6 @@ use mcseedr_core::DYE_COLORS;
 use mcseedr_java::{MobTraits, Motion, jar_words, read_look};
 use mcseedr_renderer::render_mob_sheet;
 use std::collections::BTreeMap;
-use std::time::Duration;
 use studio::{Home, Subject};
 
 const COLUMNS: usize = 3;
@@ -289,7 +288,7 @@ fn learn(
 }
 
 pub(super) struct Gallery {
-    kind: String,
+    pub(super) kind: String,
     chosen: BTreeMap<String, String>,
     walk: bool,
     search: String,
@@ -349,6 +348,11 @@ impl Gallery {
 
     pub(super) fn busy(&self) -> bool {
         self.learning.busy() || self.probe.busy()
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = (&str, &str, bool)> {
+        let known = self.known.iter();
+        known.map(|known| (known.kind.as_str(), known.name.as_str(), known.alive))
     }
 
     fn about(&self, kind: &str) -> Option<&Known> {
@@ -462,7 +466,7 @@ impl McseedrApp {
         }
     }
 
-    fn learn_mobs(&mut self, ctx: &egui::Context) {
+    pub(super) fn poll_mobs(&mut self, ctx: &egui::Context) {
         let gallery = &mut self.gallery;
         match gallery.learning.poll() {
             Some(Ok(learned)) => {
@@ -484,6 +488,10 @@ impl McseedrApp {
             }
             gallery.traits.insert(kind, traits);
         }
+    }
+
+    pub(super) fn learn_mobs(&mut self, ctx: &egui::Context) {
+        let gallery = &mut self.gallery;
         let Some(textures) = &self.textures else {
             return;
         };

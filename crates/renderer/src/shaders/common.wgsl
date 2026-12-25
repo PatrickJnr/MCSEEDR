@@ -89,13 +89,13 @@ fn lift(color: vec3<f32>) -> vec3<f32> {
     let peak = max(max(color.r, max(color.g, color.b)), 1e-4);
     let rest = 1.0 - peak;
     let lifted = (1.0 - rest * rest * rest * rest) / peak;
-    return color * (1.0 + (lifted - 1.0) * 0.5);
+    return color * (1.0 + (lifted - 1.0) * globals.ambient_up.w);
 }
 
 fn light_level(level: f32) -> f32 {
     let curved = light_curve(clamp(level, 0.0, 1.0));
     let rest = 1.0 - curved;
-    return pow((curved + 1.0 - rest * rest * rest * rest) * 0.5, 2.2);
+    return pow(mix(curved, 1.0 - rest * rest * rest * rest, globals.ambient_up.w), 2.2);
 }
 
 fn lightmap(sky: f32, block: f32) -> vec3<f32> {

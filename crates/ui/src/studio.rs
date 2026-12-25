@@ -335,7 +335,7 @@ impl McseedrApp {
     ) {
         let ctx = ui.ctx().clone();
         let mut free = self.free_rect(rect);
-        free.max.y -= self.studio.dock;
+        free.max.y -= self.dock_height();
         let Some(textures) = self.textures.clone() else {
             self.studio_without_textures(ui, free, &ctx);
             return;
@@ -375,6 +375,7 @@ impl McseedrApp {
                 chunks: Arc::new(chunks),
                 textures: Some(textures),
                 stats: self.gpu_stats.clone(),
+                photo: self.photo_slot(),
             },
         ));
         if self.prefs.animations || self.prefs.turntable || moving || !self.gpu_stats.read().ready {
@@ -423,6 +424,7 @@ impl McseedrApp {
                 ambient: lit(sky.ambient_light, least),
                 sky: sky.sky_light,
                 block_tint: sky.block_light_tint,
+                ..Lightmap::default()
             },
             ..FrameGlobals::default()
         }

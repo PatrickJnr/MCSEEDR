@@ -78,6 +78,7 @@ pub struct AtlasPatch {
 #[derive(Clone, Debug)]
 pub struct FrameGlobals {
     pub size: [u32; 2],
+    pub exact: bool,
     pub camera: Camera,
     pub ortho_half_height: Option<f64>,
     pub near: f64,
@@ -116,6 +117,7 @@ impl Default for FrameGlobals {
     fn default() -> Self {
         Self {
             size: [1280, 720],
+            exact: false,
             camera: Camera::look_at([0.0, 80.0, 0.0], [0.0, 80.0, 1.0], 70.0),
             ortho_half_height: None,
             near: 0.08,
@@ -603,7 +605,7 @@ impl Frame {
             moon: with(moon, clear),
             light_dir: with(day.direction, flag(casts, 1.0)),
             light_color: with(day.color, 0.42),
-            ambient_up: with(day.up, 0.0),
+            ambient_up: with(day.up, view.light.brightness),
             ambient_down: with(day.down, 0.0),
             map_ambient: with(view.light.ambient, view.star_angle),
             map_sky: with(view.light.sky, view.star_brightness * clear),

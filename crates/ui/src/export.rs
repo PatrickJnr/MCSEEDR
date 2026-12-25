@@ -2,6 +2,16 @@ use super::*;
 use egui::RichText;
 
 const BATCH_CHUNKS: u32 = 4;
+const PICTURE_SIZES: [(u32, &str, &str); 4] = [
+    (0, "Window", "As large as the window"),
+    (1080, "Full HD", "1080 lines"),
+    (2160, "4K", "2160 lines"),
+    (
+        4320,
+        "8K",
+        "4320 lines, needs about 3 GB of graphics memory",
+    ),
+];
 
 pub(super) struct Exports {
     pub(super) folder: String,
@@ -12,7 +22,8 @@ pub(super) struct Exports {
     result: Option<ExportSummary>,
     error: Option<String>,
     batch: Job<(usize, usize), SavedExport>,
-    pub(super) photo: Job<(), PathBuf>,
+    photo: Job<(), PathBuf>,
+    slot: PhotoSlot,
 }
 
 impl Default for Exports {
@@ -27,7 +38,16 @@ impl Default for Exports {
             error: None,
             batch: Job::default(),
             photo: Job::default(),
+            slot: PhotoSlot::default(),
         }
+    }
+}
+
+impl Exports {
+    pub(super) fn finish_picture(&mut self) {
+        let slot = self.slot.lock();
+        slot.unwrap_or_else(PoisonError::into_inner).take();
+        self.photo.wait(Duration::from_secs(15));
     }
 }
 
@@ -117,18 +137,46 @@ fn export_saved(
 
 impl McseedrApp {
     pub(super) fn take_picture(&mut self, ctx: &egui::Context) {
-        if self.exports.photo.busy() || !self.world_ready() && !self.in_studio() {
+        let studio = self.in_studio();
+        if self.exports.photo.busy() || !self.world_ready() && !studio {
             return;
         }
         self.shell.press_shutter();
         ctx.request_repaint();
-        let folder = default_export_dir().join("screenshots");
-        let seed = self.loaded_seed.clone();
-        let version = self.version_key.clone();
+        let (name, version) = match self.shell.tool {
+            Some(Tool::Mobs) => (self.gallery.kind.as_str(), &self.textures_version),
+            Some(Tool::Player) => ("player", &self.textures_version),
+            _ => (self.loaded_seed.as_str(), &self.version_key),
+        };
+        let path = picture_path(&default_export_dir().join("screenshots"), name, version);
         let done = self.exports.photo.callback(ctx);
-        ctx.request_screenshot(move |image| {
-            thread::spawn(move || done(save_color_image_png(&image, &folder, &seed, &version)));
-        });
+        if self.stage() == Stage::Map && !studio {
+            ctx.request_screenshot(move |image| {
+                thread::spawn(move || done(write_color_image_png(&image, &path).map(|()| path)));
+            });
+            return;
+        }
+        let save = move |photo: Result<Photo, String>| {
+            let photo = photo?;
+            let size = photo.size;
+            write_picture(size, &photo.read()?, &path)?;
+            Ok(path)
+        };
+        let order = PhotoOrder {
+            lines: self.prefs.picture_lines,
+            done: Box::new(move |photo| {
+                thread::spawn(move || done(save(photo)));
+            }),
+        };
+        *self
+            .exports
+            .slot
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(order);
+    }
+
+    pub(super) fn photo_slot(&self) -> Option<PhotoSlot> {
+        self.shell.exposed().then(|| self.exports.slot.clone())
     }
 
     fn start_map_export(&mut self, ctx: &egui::Context) {
@@ -194,6 +242,20 @@ impl McseedrApp {
     pub(super) fn picture_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         note(ui, "Saves the view as a PNG, without the interface.");
         let width = ui.available_width();
+        let map = self.stage() == Stage::Map;
+        ui.add_enabled_ui(!map, |ui| {
+            segments(
+                ui,
+                &PICTURE_SIZES,
+                &mut self.prefs.picture_lines,
+                Some(width),
+            );
+        });
+        let window = ctx.content_rect().size() * ctx.pixels_per_point();
+        let window = [window.x, window.y].map(|side| side.round() as u32);
+        let lines = if map { 0 } else { self.prefs.picture_lines };
+        let [wide, tall] = photo_size(window, lines);
+        note(ui, format!("{wide} x {tall} pixels"));
         let take = btn("Take a picture")
             .icon(icons::CAMERA)
             .primary()

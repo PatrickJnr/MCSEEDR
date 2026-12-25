@@ -15,6 +15,9 @@ const JUMP: f64 = 8.6;
 const LONGEST_FLIGHT: f64 = 14_000.0;
 const WORLD_FLOOR: f64 = -64.0;
 const WORLD_ROOF: f64 = 320.0;
+const OPAQUE: u8 = 15;
+const ROOF_BLOCKS: usize = 3;
+const LONGEST_INDOORS: f64 = 160.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CameraMode {
@@ -193,9 +196,12 @@ pub struct Rig {
     lag: [f64; 3],
     fall: f64,
     grounded: bool,
+    room: f64,
+    widening: bool,
+    indoors: bool,
 }
 
-type World<'a> = &'a dyn Fn(i32, i32, i32) -> Option<Cell>;
+pub type World<'a> = &'a dyn Fn(i32, i32, i32) -> Option<Cell>;
 
 fn cell(world: World, at: [f64; 3]) -> Option<Cell> {
     let [x, y, z] = at.map(|value| value.floor() as i32);
@@ -204,6 +210,35 @@ fn cell(world: World, at: [f64; 3]) -> Option<Cell> {
 
 fn solid(world: World, at: [f64; 3]) -> bool {
     cell(world, at).is_some_and(|cell| cell.has(TRAIT_SOLID))
+}
+
+fn rock(world: World, at: [f64; 3]) -> bool {
+    cell(world, at).is_some_and(|cell| cell.traits.dampening >= OPAQUE)
+}
+
+pub fn buried(world: World, [x, y, z]: [f64; 3]) -> bool {
+    let above = (1..48).filter(|up| rock(world, [x, y + f64::from(*up), z]));
+    rock(world, [x, y, z]) || above.take(ROOF_BLOCKS).count() == ROOF_BLOCKS
+}
+
+fn free_way(world: World, pose: &Pose) -> f64 {
+    const STEP: f64 = 0.25;
+    let blocked = |away: &f64| {
+        let at = pose.along(-away);
+        rock(world, at)
+            || (0..6).any(|side| {
+                let mut near = at;
+                near[side / 2] += [-0.2, 0.2][side % 2];
+                rock(world, near)
+            })
+    };
+    let count = (pose.away / STEP) as u32;
+    let mut steps = (0..count).map(|step| f64::from(step) * STEP);
+    let Some(open) = steps.by_ref().take(48).find(|away| !blocked(away)) else {
+        return pose.away;
+    };
+    let wall = steps.find(blocked);
+    wall.map_or(pose.away, |wall| (wall - STEP).max(open))
 }
 
 fn body_hits(world: World, eye: [f64; 3]) -> bool {
@@ -253,6 +288,9 @@ impl Rig {
             lag: [0.0; 3],
             fall: 0.0,
             grounded: false,
+            room: f64::INFINITY,
+            widening: false,
+            indoors: false,
         }
     }
 
@@ -286,7 +324,12 @@ impl Rig {
             ..pose
         };
         self.now = self.goal;
+        self.room = f64::INFINITY;
         self.stand_still();
+    }
+
+    pub fn flying(&self) -> bool {
+        self.flight.is_some()
     }
 
     pub fn glide(&mut self, mode: CameraMode, pose: Pose) {
@@ -344,7 +387,7 @@ impl Rig {
             self.goal.yaw = ((self.goal.yaw - 45.0) / 90.0).round() * 90.0 + 45.0;
             self.goal.pitch = -0.5_f64.sqrt().atan().to_degrees();
         } else if mode.at_eye() && !self.mode.at_eye() {
-            let eye = self.now.along(-self.now.away);
+            let eye = self.now.along(-self.now.away.min(self.room));
             if mode == CameraMode::Walk {
                 self.now.pitch = self.now.pitch.max(-20.0);
                 self.now.at[1] += EYE_HEIGHT;
@@ -359,7 +402,7 @@ impl Rig {
 
     fn view_of(&self, pose: &Pose) -> Camera {
         let back = match self.mode {
-            CameraMode::Orbit => pose.away,
+            CameraMode::Orbit => pose.away.min(self.room),
             CameraMode::Map => 320.0 + pose.away * 4.0,
             CameraMode::Fly | CameraMode::Walk => 0.0,
         };
@@ -423,7 +466,16 @@ impl Rig {
             return;
         }
         self.hold();
-        let away = (self.goal.away * (-scroll * 0.004).exp()).clamp(NEAREST, FARTHEST);
+        if scroll > 0.0 {
+            self.goal.away = self.goal.away.min(self.room);
+            self.now.away = self.now.away.min(self.room);
+        }
+        let farthest = if self.indoors {
+            LONGEST_INDOORS
+        } else {
+            FARTHEST
+        };
+        let away = (self.goal.away * (-scroll * 0.004).exp()).clamp(NEAREST, farthest);
         let share = away / self.goal.away;
         self.goal.away = away;
         for (at, anchor) in self.goal.at.iter_mut().zip(anchor) {
@@ -434,6 +486,7 @@ impl Rig {
 
     pub fn settled(&self) -> bool {
         self.flight.is_none()
+            && !self.widening
             && self.now.near(&self.goal)
             && self.drift.iter().all(|value| value.abs() < 0.01)
             && (self.mode != CameraMode::Walk || self.grounded)
@@ -456,6 +509,44 @@ impl Rig {
             CameraMode::Orbit | CameraMode::Map => self.tick_around(keys, dt),
             CameraMode::Fly => self.tick_fly(keys, dt, world),
             CameraMode::Walk => self.tick_walk(keys, dt, world),
+        }
+    }
+
+    pub fn keep_clear(&mut self, indoors: bool, dt: f64, world: World) {
+        self.indoors = indoors && self.mode == CameraMode::Orbit;
+        let away = self.now.away;
+        let orbits = self.mode == CameraMode::Orbit && self.flight.is_none();
+        let shut = orbits && (indoors || buried(world, self.now.along(-away)));
+        let free = if shut {
+            free_way(world, &self.now)
+        } else {
+            away
+        };
+        let room = self.room.min(away);
+        let next = if free < room {
+            free
+        } else {
+            room + (free - room) * (1.0 - (-dt * 6.0).exp())
+        };
+        self.widening = next < free - 0.05;
+        self.room = if next < away - 0.05 {
+            next
+        } else {
+            f64::INFINITY
+        };
+    }
+
+    pub fn look_far(&mut self, world: World) {
+        let mut pose = self.goal;
+        let far = |turn: i32| {
+            let yaw = pose.yaw + f64::from(turn) * 30.0;
+            (yaw, free_way(world, &Pose { yaw, ..pose }))
+        };
+        let wide = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6].map(far);
+        let widest = wide.iter().map(|(_, free)| *free).fold(0.0, f64::max);
+        if let Some((yaw, _)) = wide.iter().find(|(_, free)| *free >= widest * 0.8) {
+            pose.yaw = *yaw;
+            self.place(self.mode, pose);
         }
     }
 
@@ -658,6 +749,51 @@ mod tests {
             run(&mut rig, AHEAD, 2.0, &world);
             assert_eq!(rig.now().at[2] > 21.0, no_clip);
         }
+    }
+
+    #[test]
+    fn the_orbit_eye_stops_at_walls_and_comes_back_outside() {
+        let cave = |x: i32, y: i32, z: i32| {
+            let open = y >= 64 || (0..8).contains(&(y - 20)) && x.abs().max(z.abs()) <= 9;
+            Some(if open { AIR } else { STONE })
+        };
+        let pose = |y: f64, away: f64| Pose {
+            at: [0.5, y, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            away,
+        };
+        let mut rig = Rig::new(70.0);
+        rig.place(CameraMode::Orbit, pose(22.5, 60.0));
+        rig.keep_clear(false, 0.01, &cave);
+        let eye = rig.camera().eye;
+        assert!((-8.8..-8.0).contains(&eye[2]), "{eye:?}");
+        rig.zoom(100.0, rig.now().at);
+        assert!(rig.goal().away < 9.0);
+        rig.place(CameraMode::Orbit, pose(70.0, 60.0));
+        rig.keep_clear(false, 0.01, &cave);
+        assert!((rig.camera().eye[2] + 59.5).abs() < 1e-6);
+        assert!(buried(&cave, [0.5, 22.0, 0.5]) && !buried(&cave, [0.5, 66.0, 0.5]));
+    }
+
+    #[test]
+    fn a_blocked_view_turns_to_the_open_side() {
+        let hall = |x: i32, y: i32, z: i32| {
+            let open = (20..28).contains(&y) && (-40..3).contains(&x) && z.abs() < 3;
+            Some(if open { AIR } else { STONE })
+        };
+        let mut rig = Rig::new(70.0);
+        let pose = Pose {
+            at: [0.5, 24.5, 0.5],
+            yaw: 0.0,
+            pitch: 0.0,
+            away: 30.0,
+        };
+        rig.place(CameraMode::Orbit, pose);
+        rig.look_far(&hall);
+        rig.keep_clear(true, 0.01, &hall);
+        let eye = rig.camera().eye;
+        assert!(eye[0] < -20.0, "{eye:?}");
     }
 
     #[test]

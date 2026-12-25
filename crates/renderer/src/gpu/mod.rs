@@ -2,6 +2,7 @@ mod actors;
 mod arena;
 mod chunks;
 mod frame;
+mod photo;
 mod pipelines;
 mod targets;
 mod textures;
@@ -12,6 +13,7 @@ pub use chunks::RenderChunk;
 pub use frame::{
     AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, Line, Motes, RainColumn,
 };
+pub use photo::Photo;
 pub use weather::RAIN_RADIUS;
 
 use crate::actors::ClipOf;
@@ -21,7 +23,7 @@ use frame::{CASCADES, Cascade, Frame, SHADOW_SIZE, Uniforms};
 use mcseedr_core::{AtlasImage, Dimension};
 use pipelines::{Layouts, Pipe, Pipelines, SHADER};
 use std::sync::{Arc, OnceLock};
-use targets::{DEPTH, Targets};
+use targets::{DEPTH, Targets, scene_size};
 use textures::{Textures, bind_all};
 use timing::Timing;
 use wgpu::util::DeviceExt;
@@ -342,12 +344,17 @@ impl VoxelRenderer {
         } else {
             0.0
         };
+        let size = if view.exact {
+            view.size
+        } else {
+            scene_size(view.size)
+        };
         if !self
             .targets
             .as_ref()
-            .is_some_and(|targets| targets.fits(view.size, reflections))
+            .is_some_and(|targets| targets.fits(size, reflections))
         {
-            let targets = Targets::new(device, &self.layouts, view.size, reflections);
+            let targets = Targets::new(device, &self.layouts, size, reflections);
             self.targets = Some(targets);
         }
         let Some(targets) = &self.targets else {
@@ -675,7 +682,7 @@ impl VoxelRenderer {
                     [globals, None, None, Some(source)],
                 );
             }
-            for index in (0..targets.bloom.len() - 1).rev() {
+            for index in (targets.bloom_from..targets.bloom.len() - 1).rev() {
                 screen_pass(
                     encoder,
                     timing,

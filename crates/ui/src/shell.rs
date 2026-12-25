@@ -11,7 +11,7 @@ pub(super) const TOP: f32 = MARGIN + BAR + GAP;
 const PANEL_LEFT: f32 = MARGIN + RAIL + GAP;
 const CARD: f32 = 228.0;
 const HINT_SECONDS: f32 = 6.0;
-const DAY_PARTS: [(&str, &str, f32); 4] = [
+pub(super) const DAY_PARTS: [(&str, &str, f32); 4] = [
     (icons::SUN_HORIZON, "Sunrise", 0.0),
     (icons::SUN, "Noon", 0.25),
     (icons::SUN_HORIZON, "Sunset", 0.5),
@@ -46,13 +46,16 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
     (
         "Application",
         &[
+            ("Ctrl+K /", "Find anything"),
             ("M", "Switch between 3D and map"),
             ("1 - 8", "Open a tool"),
             ("F2", "Take a picture"),
             ("F4 B", "Save this place"),
             ("V", "Next saved place"),
             ("N", "Show or hide the small map"),
+            ("L", "Night vision"),
             ("H", "Hide the interface"),
+            ("F11", "Full screen"),
             ("F3", "Show frame times"),
             ("Esc", "Close or let go"),
         ],
@@ -80,11 +83,11 @@ pub(super) enum Stage {
     Map,
 }
 
-struct ToolInfo {
-    tool: Tool,
-    icon: &'static str,
-    label: &'static str,
-    tabs: &'static [&'static str],
+pub(super) struct ToolInfo {
+    pub(super) tool: Tool,
+    pub(super) icon: &'static str,
+    pub(super) label: &'static str,
+    pub(super) tabs: &'static [&'static str],
 }
 
 const fn tool(
@@ -101,7 +104,7 @@ const fn tool(
     }
 }
 
-const TOOLS: [ToolInfo; 8] = [
+pub(super) const TOOLS: [ToolInfo; 8] = [
     tool(
         Tool::World,
         icons::GLOBE_HEMISPHERE_WEST,
@@ -190,6 +193,10 @@ impl Shell {
         self.exposed = std::mem::take(&mut self.shutter);
     }
 
+    pub(super) fn exposed(&self) -> bool {
+        self.exposed
+    }
+
     fn silent(&self) -> bool {
         self.clean || self.exposed
     }
@@ -209,6 +216,12 @@ impl Shell {
             error,
             then,
         });
+    }
+
+    pub(super) fn answer(&mut self, text: impl Into<String>) {
+        self.toasts
+            .retain(|toast| toast.error || !matches!(toast.then, Then::Nothing));
+        self.say(text);
     }
 
     pub(super) fn say(&mut self, text: impl Into<String>) {
@@ -233,7 +246,16 @@ pub(super) fn clock(time_of_day: f32) -> String {
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
-fn mode_icon(mode: CameraMode) -> &'static str {
+pub(super) fn mode_key(mode: CameraMode) -> &'static str {
+    match mode {
+        CameraMode::Orbit => "",
+        CameraMode::Map => "O",
+        CameraMode::Fly => "F",
+        CameraMode::Walk => "G",
+    }
+}
+
+pub(super) fn mode_icon(mode: CameraMode) -> &'static str {
     match mode {
         CameraMode::Orbit => icons::CAMERA_ROTATE,
         CameraMode::Map => icons::CUBE_FOCUS,
@@ -282,7 +304,18 @@ impl McseedrApp {
         }
     }
 
+    pub(super) fn dock_height(&self) -> f32 {
+        if self.shell.hidden() {
+            0.0
+        } else {
+            self.studio.dock
+        }
+    }
+
     pub(super) fn free_rect(&self, window: Rect) -> Rect {
+        if self.shell.hidden() {
+            return window;
+        }
         let left = if self.shell.tool.is_some() {
             PANEL_LEFT + PANEL + GAP
         } else {
@@ -302,6 +335,12 @@ impl McseedrApp {
 
     pub(super) fn global_keys(&mut self, ctx: &egui::Context) {
         use egui::Key;
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::K)) {
+            self.open_palette();
+        }
+        if self.palette_open() {
+            return;
+        }
         let pressed =
             |key: Key| ctx.input(|input| input.key_pressed(key) && !input.modifiers.any());
         if pressed(Key::F1) {
@@ -315,6 +354,9 @@ impl McseedrApp {
         }
         if pressed(Key::F4) {
             self.save_place();
+        }
+        if pressed(Key::F11) {
+            full_screen(ctx);
         }
         if pressed(Key::Escape) {
             if self.shell.keys_open {
@@ -333,17 +375,20 @@ impl McseedrApp {
         if self.shell.tool == Some(Tool::Mobs) {
             self.mob_keys(ctx);
         }
+        if pressed(Key::Slash) {
+            self.open_palette();
+        }
         if pressed(Key::H) {
             self.shell.hide(self.shell.bare.is_none());
         }
-        if pressed(Key::M) && self.has_terrain() {
-            self.set_stage(match self.shell.stage {
-                Stage::World => Stage::Map,
-                Stage::Map => Stage::World,
-            });
+        if pressed(Key::M) {
+            self.flip_stage();
         }
         if pressed(Key::N) {
             self.prefs.minimap = !self.prefs.minimap;
+        }
+        if pressed(Key::L) {
+            self.prefs.night_vision = !self.prefs.night_vision;
         }
         if pressed(Key::B) {
             self.save_place();
@@ -365,6 +410,15 @@ impl McseedrApp {
             if pressed(key) {
                 self.toggle_tool(info.tool);
             }
+        }
+    }
+
+    pub(super) fn flip_stage(&mut self) {
+        if self.has_terrain() {
+            self.set_stage(match self.shell.stage {
+                Stage::World => Stage::Map,
+                Stage::Map => Stage::World,
+            });
         }
     }
 
@@ -463,9 +517,7 @@ impl McseedrApp {
                     let entered =
                         edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                     if width >= 860.0 && icon_btn(icons::DICE_FIVE, "Random seed").clicked(ui) {
-                        self.seed_text = random_seed().to_string();
-                        self.go_home();
-                        self.load(ctx, true);
+                        self.random_world(ctx);
                     }
                     let fresh = self.seed_text.trim() != self.loaded_seed || !self.world_ready();
                     let load = btn("Load").enabled(!self.seed_text.trim().is_empty());
@@ -567,6 +619,14 @@ impl McseedrApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let subject = self.in_studio();
+                    if width >= 900.0 {
+                        let long = if width >= 1360.0 { "Find anything" } else { "" };
+                        let find = btn(long).icon(icons::MAGNIFYING_GLASS);
+                        let tip = "Commands, places, structures, biomes, mobs, seeds and coordinates (Ctrl+K)";
+                        if find.tip(tip).clicked(ui) {
+                            self.open_palette();
+                        }
+                    }
                     if self.has_terrain() && !subject {
                         let mut stage = self.shell.stage;
                         let options = [
@@ -612,7 +672,10 @@ impl McseedrApp {
             _ => icons::MOON,
         };
         let text = if long { clock(time) } else { String::new() };
-        let button = btn(&text).icon(icon).tip("Time and weather").show(ui);
+        let button = btn(&text)
+            .icon(icon)
+            .tip("Time, weather and light")
+            .show(ui);
         Popup::from_toggle_button_response(&button)
             .frame(float_frame(12))
             .gap(8.0)
@@ -620,6 +683,7 @@ impl McseedrApp {
             .show(|ui| {
                 ui.set_width(268.0);
                 self.time_menu(ui);
+                light_controls(ui, &mut self.prefs);
             });
     }
 
@@ -722,14 +786,8 @@ impl McseedrApp {
                 ui.set_width(248.0);
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for mode in CameraMode::ALL {
-                    let key = match mode {
-                        CameraMode::Orbit => "",
-                        CameraMode::Map => "O",
-                        CameraMode::Fly => "F",
-                        CameraMode::Walk => "G",
-                    };
                     let on = self.rig.mode() == mode;
-                    if menu_item(ui, mode_icon(mode), mode.label(), key, on) {
+                    if menu_item(ui, mode_icon(mode), mode.label(), mode_key(mode), on) {
                         self.set_camera_mode(mode);
                     }
                 }
@@ -1061,7 +1119,10 @@ impl McseedrApp {
         Area::new(Id::unique("toasts"))
             .order(Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(pos2(window.center().x, window.bottom() - MARGIN))
+            .fixed_pos(pos2(
+                window.center().x,
+                window.bottom() - MARGIN - self.dock_height(),
+            ))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.spacing_mut().item_spacing.y = 6.0;
@@ -1119,12 +1180,12 @@ impl McseedrApp {
         let next = self.shell.toasts.iter().map(Toast::left);
         let next = next.fold(f32::INFINITY, f32::min) - 0.3;
         if next.is_finite() {
-            ctx.request_repaint_after(std::time::Duration::from_secs_f32(next.max(0.0)));
+            ctx.request_repaint_after(Duration::from_secs_f32(next.max(0.0)));
         }
     }
 }
 
-fn random_seed() -> i64 {
+pub(super) fn random_seed() -> i64 {
     use std::hash::{BuildHasher, Hasher};
     let hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.finish() as i64

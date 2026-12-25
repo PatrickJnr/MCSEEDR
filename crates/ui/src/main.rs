@@ -2,6 +2,7 @@
 
 mod camera;
 mod chart;
+mod commands;
 mod export;
 mod famous;
 mod gallery;
@@ -26,14 +27,15 @@ mod viewport;
 mod widgets;
 mod world;
 
-use camera::{CameraMode, FARTHEST, Keys, Pose, Rig, SPEED_RANGE};
+use camera::{CameraMode, FARTHEST, Keys, Pose, Rig, SPEED_RANGE, buried};
 use chart::*;
+use commands::{Palette, full_screen};
 use export::Exports;
 use helpers::*;
 use jobs::Job;
 use places::{Pin, Places};
 use search::Search;
-use settings::DataPage;
+use settings::{DataPage, QUALITIES, light_controls};
 use shell::*;
 use theme::*;
 use widgets::*;
@@ -64,17 +66,17 @@ use mcseedr_java::{
     BlockTextures, CHUNK_CACHE_REVISION, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
     EnvironmentColors, Java263Data, StructureCacheRequest, jar_fingerprint, structure_cache_key,
 };
-use mcseedr_renderer::{FrameGlobals, WaterQuality};
+use mcseedr_renderer::{FrameGlobals, Photo, WaterQuality};
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, PoisonError, mpsc};
 use std::thread;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use stream::{HoverHit, LOD_RANGE_MAX, StreamStatus, StreamView, Streamer, WorldSpec};
-use viewport::{Lens, SharedStats, ViewportCallback};
+use viewport::{Lens, PhotoOrder, PhotoSlot, SharedStats, ViewportCallback, photo_size};
 
 #[derive(Clone)]
 struct StructureRow {
@@ -87,6 +89,13 @@ struct StructureRow {
     status: &'static str,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Landing {
+    Done,
+    Surface,
+    Here,
+}
+
 struct McseedrApp {
     tour: Option<tour::Tour>,
     started: bool,
@@ -94,6 +103,7 @@ struct McseedrApp {
     kept: UiSettings,
     kept_at: Instant,
     shell: Shell,
+    palette: Palette,
     chart: Chart,
     search: Search,
     places: Places,
@@ -120,7 +130,7 @@ struct McseedrApp {
     world_active: bool,
     load_error: Option<String>,
     pending_load: bool,
-    pending_auto_y: bool,
+    landing: Landing,
     assets: Job<(), VersionAssets>,
     download: Job<String, ()>,
     update: Job<(), UpdateInfo>,
@@ -170,6 +180,7 @@ impl McseedrApp {
             prefs,
             kept_at: Instant::now(),
             shell: Shell::default(),
+            palette: Palette::default(),
             chart: Chart::new(ui_stream_threads(), wake(ctx)),
             search: Search::default(),
             places: Places::load(),
@@ -194,7 +205,7 @@ impl McseedrApp {
             world_active: false,
             load_error: None,
             pending_load: false,
-            pending_auto_y: false,
+            landing: Landing::Done,
             assets: Job::default(),
             download: Job::default(),
             update: Job::default(),
@@ -254,11 +265,12 @@ impl eframe::App for McseedrApp {
         if !self.shell.hidden() {
             self.show_shell(&ctx);
         }
+        self.show_palette(&ctx);
         self.show_notices(&ctx);
         let moving = self.prefs.continuous
             || !self.stream_status.settled()
             || !self.rig.settled()
-            || self.pending_auto_y;
+            || self.landing != Landing::Done;
         if self.world_active && self.stage() == Stage::World && !self.in_studio() && moving {
             ctx.request_repaint();
         }
@@ -267,6 +279,7 @@ impl eframe::App for McseedrApp {
     fn on_exit(&mut self) {
         self.keep_settings();
         self.keep_session();
+        self.exports.finish_picture();
     }
 }
 

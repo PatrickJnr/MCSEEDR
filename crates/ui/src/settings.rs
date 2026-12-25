@@ -20,8 +20,8 @@ const CREDITS: [(&str, &str); 4] = [
     ),
 ];
 
-struct Quality {
-    name: &'static str,
+pub(super) struct Quality {
+    pub(super) name: &'static str,
     tip: &'static str,
     view_distance: i32,
     lod_range: i32,
@@ -33,7 +33,7 @@ struct Quality {
     water: &'static str,
 }
 
-const QUALITIES: [Quality; 4] = [
+pub(super) const QUALITIES: [Quality; 4] = [
     Quality {
         name: "Low",
         tip: "For laptops and older graphics cards",
@@ -93,7 +93,7 @@ pub(super) struct DataPage {
 }
 
 impl Quality {
-    fn apply(&self, prefs: &mut UiSettings) {
+    pub(super) fn apply(&self, prefs: &mut UiSettings) {
         prefs.view_distance = self.view_distance;
         prefs.lod_enabled = true;
         prefs.lod_range = self.lod_range;
@@ -159,6 +159,27 @@ fn theme_card(ui: &mut egui::Ui, theme: Theme, on: bool, width: f32) -> egui::Re
         colors.text,
     );
     with_focus_ring(response, RADIUS).on_hover_text(theme.description())
+}
+
+pub(super) fn light_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
+    toggle(
+        ui,
+        &mut prefs.night_vision,
+        "Night vision",
+        "See in caves and in the dark (L)",
+    );
+    slider(
+        ui,
+        "Brightness",
+        &mut prefs.brightness,
+        0.0..=1.0,
+        0.01,
+        |part| match (part * 100.0).round() as i32 {
+            0 => "Moody".to_string(),
+            100 => "Bright".to_string(),
+            part => format!("{part}%"),
+        },
+    );
 }
 
 impl McseedrApp {
@@ -244,6 +265,7 @@ impl McseedrApp {
                 toggle(ui, value, label, tip);
             }
         });
+        light_controls(ui, prefs);
         toggle(
             ui,
             &mut prefs.smooth_lighting,

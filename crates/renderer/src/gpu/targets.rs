@@ -11,7 +11,6 @@ const BLOOM_LEVELS: u32 = 6;
 const MIRROR_LEVELS: u32 = 5;
 
 pub(super) struct Targets {
-    asked: [u32; 2],
     reflections: f32,
     pub(super) size: [u32; 2],
     pub(super) mirror_size: [u32; 2],
@@ -27,6 +26,7 @@ pub(super) struct Targets {
     pub(super) soft: [TextureView; 2],
     pub(super) resolved: TextureView,
     pub(super) bloom: Vec<TextureView>,
+    pub(super) bloom_from: usize,
     pub(super) output: wgpu::Texture,
     pub(super) output_view: TextureView,
     pub(super) samples: wgpu::BindGroup,
@@ -39,7 +39,7 @@ pub(super) struct Targets {
     pub(super) blit: wgpu::BindGroup,
 }
 
-fn scene_size(asked: [u32; 2]) -> [u32; 2] {
+pub(super) fn scene_size(asked: [u32; 2]) -> [u32; 2] {
     let pixels = f64::from(asked[0]) * f64::from(asked[1]);
     let scale = (PIXEL_LIMIT / pixels.max(1.0)).sqrt().min(1.0);
     asked.map(|side| ((f64::from(side) * scale).round() as u32).max(1))
@@ -73,10 +73,9 @@ impl Targets {
     pub(super) fn new(
         device: &wgpu::Device,
         layouts: &Layouts,
-        asked: [u32; 2],
+        size: [u32; 2],
         reflections: f32,
     ) -> Self {
-        let size = scene_size(asked);
         let view = |label: &str, size: [u32; 2], format: TextureFormat, samples: u32| {
             attachment(
                 device,
@@ -118,7 +117,8 @@ impl Targets {
         let far = view("scene depth", size, TextureFormat::R32Float, 1);
         let soft = ["soft light", "soft light blurred"].map(|label| view(label, half, SCENE, 1));
         let resolved = view("scene", size, SCENE, 1);
-        let bloom: Vec<TextureView> = (1..=BLOOM_LEVELS)
+        let bloom_from = (size[1].max(1).ilog2() as usize).clamp(10, 12) - 10;
+        let bloom: Vec<TextureView> = (1..=BLOOM_LEVELS + bloom_from as u32)
             .map(|level| {
                 let size = size.map(|side| (side >> level).max(1));
                 view("bloom", size, SCENE, 1)
@@ -147,7 +147,6 @@ impl Targets {
             bind("scene", &layouts.scene, &views)
         };
         Self {
-            asked,
             reflections,
             samples: bind("samples", &layouts.samples, &[&depth, &color]),
             mirror_samples: bind("samples", &layouts.samples, &[&mirror_depth, &mirror_color]),
@@ -157,7 +156,7 @@ impl Targets {
             from_soft: source(&soft[0], &blank),
             from_resolved: source(&resolved, &blank),
             from_bloom: bloom.iter().map(|view| source(view, &blank)).collect(),
-            present: source(&resolved, &bloom[0]),
+            present: source(&resolved, &bloom[bloom_from]),
             blit: source(&output_view, &blank),
             size,
             mirror_size,
@@ -171,13 +170,14 @@ impl Targets {
             soft,
             resolved,
             bloom,
+            bloom_from,
             output,
             output_view,
         }
     }
 
-    pub(super) fn fits(&self, asked: [u32; 2], reflections: f32) -> bool {
-        self.asked == asked && self.reflections == reflections
+    pub(super) fn fits(&self, size: [u32; 2], reflections: f32) -> bool {
+        self.size == size && self.reflections == reflections
     }
 }
 

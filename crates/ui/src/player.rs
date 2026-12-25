@@ -7,7 +7,6 @@ use mcseedr_renderer::{
     write_png_rgba,
 };
 use std::io::Read;
-use std::time::Duration;
 use studio::{FACING, Home, START, Subject};
 
 const SHEET: [u32; 2] = [64, 96];

@@ -2039,6 +2039,7 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
             ambient: sky.ambient_light,
             sky: sky.sky_light,
             block_tint: sky.block_light_tint,
+            ..Lightmap::default()
         },
     };
     let drawing_started = Instant::now();

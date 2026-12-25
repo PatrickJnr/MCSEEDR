@@ -2,7 +2,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use mcseedr_core::ActorClip;
 use mcseedr_java::BlockTextures;
-use mcseedr_renderer::{Camera, FrameGlobals, FrameStats, RenderChunk, VoxelRenderer};
+use mcseedr_renderer::{Camera, FrameGlobals, FrameStats, Photo, RenderChunk, VoxelRenderer};
 use std::sync::{Arc, Mutex, PoisonError};
 
 #[derive(Clone, Default)]
@@ -21,6 +21,22 @@ impl SharedStats {
     }
 }
 
+const LARGEST_SIDE: f32 = 8192.0;
+
+pub struct PhotoOrder {
+    pub lines: u32,
+    pub done: Box<dyn FnOnce(Result<Photo, String>) + Send>,
+}
+
+pub type PhotoSlot = Arc<Mutex<Option<PhotoOrder>>>;
+
+pub fn photo_size(view: [u32; 2], lines: u32) -> [u32; 2] {
+    let [width, height] = view.map(|side| side.max(1) as f32);
+    let lines = if lines == 0 { height } else { lines as f32 };
+    let scale = (lines / height).min(LARGEST_SIDE / width.max(height));
+    [width, height].map(|side| (side * scale).round() as u32)
+}
+
 pub struct ViewportCallback {
     pub ctx: egui::Context,
     pub globals: FrameGlobals,
@@ -28,6 +44,7 @@ pub struct ViewportCallback {
     pub textures: Option<Arc<BlockTextures>>,
     pub player: Option<Arc<ActorClip>>,
     pub stats: SharedStats,
+    pub photo: Option<PhotoSlot>,
 }
 
 impl egui_wgpu::CallbackTrait for ViewportCallback {
@@ -47,6 +64,16 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 _ => textures?.clip(look),
             };
             let (globals, chunks) = (&self.globals, &self.chunks);
+            let slot = self.photo.as_ref();
+            let slot = slot.map(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner));
+            if let Some(order) = slot.and_then(|mut slot| slot.take()) {
+                let view = FrameGlobals {
+                    size: photo_size(globals.size, order.lines),
+                    exact: true,
+                    ..globals.clone()
+                };
+                (order.done)(renderer.photograph(device, queue, &view, chunks, atlas, &clip_of));
+            }
             let stats = renderer.render(device, queue, encoder, globals, chunks, atlas, &clip_of);
             self.stats.write(stats);
             if textures.is_some_and(|textures| textures.clips_pending()) {
@@ -157,6 +184,14 @@ impl Lens {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photos_keep_the_shape_of_the_view() {
+        assert_eq!(photo_size([1600, 1000], 0), [1600, 1000]);
+        assert_eq!(photo_size([1600, 1000], 2160), [3456, 2160]);
+        assert_eq!(photo_size([1600, 900], 4320), [7680, 4320]);
+        assert_eq!(photo_size([2400, 1000], 4320), [8192, 3413]);
+    }
 
     #[test]
     fn a_screen_point_and_its_ray_agree() {

@@ -2,7 +2,6 @@ use mcseedr_core::{Cell, TRAIT_FULL_BRIGHT, VoxelSource};
 use std::collections::HashMap;
 
 const BLOCK_FACTOR: f32 = 1.4;
-const GAMMA: f32 = 0.5;
 const GRID: usize = 48;
 const LAYER: usize = GRID * GRID;
 
@@ -20,6 +19,7 @@ pub struct Lightmap {
     pub ambient: [f32; 3],
     pub sky: [f32; 3],
     pub block_tint: [f32; 3],
+    pub brightness: f32,
 }
 
 impl Default for Lightmap {
@@ -28,6 +28,7 @@ impl Default for Lightmap {
             ambient: [10.0 / 255.0; 3],
             sky: [1.0; 3],
             block_tint: [1.0, 216.0 / 255.0, 140.0 / 255.0],
+            brightness: 0.5,
         }
     }
 }
@@ -46,7 +47,7 @@ impl Lightmap {
         });
         let peak = raw.into_iter().fold(1e-4, f32::max);
         let lifted = (1.0 - (1.0 - peak).powi(4)) / peak;
-        raw.map(|value| value * (1.0 + (lifted - 1.0) * GAMMA))
+        raw.map(|value| value * (1.0 + (lifted - 1.0) * self.brightness))
     }
 }
 

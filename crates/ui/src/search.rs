@@ -6,6 +6,7 @@ use mcseedr_java::ChunkArea;
 use rayon::prelude::*;
 
 const MARKED: usize = 24;
+const REACHES: [f64; 5] = [1024.0, 2048.0, 4096.0, 8192.0, 16_384.0];
 const KEPT: usize = 48;
 const SEEDS_KEPT: usize = 200;
 const BIOME_SIDE: i32 = 64;
@@ -31,6 +32,7 @@ pub(super) struct Search {
     rows: Vec<StructureRow>,
     searched: bool,
     error: Option<String>,
+    fly: bool,
 
     biome: Option<BiomeTone>,
     biome_text: String,
@@ -66,6 +68,7 @@ impl Default for Search {
             rows: Vec::new(),
             searched: false,
             error: None,
+            fly: false,
             biome: None,
             biome_text: String::new(),
             tones: Vec::new(),
@@ -192,7 +195,26 @@ fn find_biome(source: &Source, name: &str, center: [f64; 2]) -> Result<Vec<Biome
     Ok(hits)
 }
 
+fn row_mark(row: &StructureRow) -> Mark {
+    Mark {
+        look: Look::Kind(row.kind),
+        name: row.kind.label().to_string(),
+        x: row.x as f64 + 0.5,
+        y: row.y.map(|y| y as f64),
+        z: row.z as f64 + 0.5,
+        found: true,
+    }
+}
+
 impl Search {
+    pub(super) fn flying(&self) -> bool {
+        self.fly && (self.job.busy() || self.hits_job.busy())
+    }
+
+    pub(super) fn tones(&self) -> &[BiomeTone] {
+        &self.tones
+    }
+
     pub(super) fn clear(&mut self) {
         self.job.stop();
         self.hits_job.stop();
@@ -204,6 +226,7 @@ impl Search {
         self.error = None;
         self.compared = None;
         self.around = None;
+        self.fly = false;
         self.stop_scan();
     }
 
@@ -218,14 +241,7 @@ impl Search {
             .rows
             .iter()
             .filter(move |row| row.dimension == dimension);
-        let rows = rows.take(MARKED).map(|row| Mark {
-            look: Look::Kind(row.kind),
-            name: row.kind.label().to_string(),
-            x: row.x as f64 + 0.5,
-            y: row.y.map(|y| y as f64),
-            z: row.z as f64 + 0.5,
-            found: true,
-        });
+        let rows = rows.take(MARKED).map(row_mark);
         let tone = self.biome.as_ref();
         let hits = self.hits.iter().filter_map(move |hit| {
             let tone = tone?;
@@ -332,7 +348,12 @@ impl McseedrApp {
             return;
         };
         let center = self.search_center();
-        let radius = self.search.radius;
+        let radius = [self.search.radius];
+        let reaches = if self.search.fly {
+            REACHES.to_vec()
+        } else {
+            radius.to_vec()
+        };
         let world = self.streamer.world().filter(|_| self.world_active).cloned();
         let kinds: Vec<StructureKind> = match kind {
             Some(kind) => vec![kind],
@@ -349,17 +370,21 @@ impl McseedrApp {
             let own = |world: &Arc<World>| {
                 kind.is_none_or(|kind| kind.default_dimension() == world.dimension())
             };
-            let mut rows = match world.filter(own) {
-                Some(world) => near_sites(&world, kind, center, radius)?,
-                None => {
-                    let mut rows = Vec::new();
-                    for kind in kinds {
+            let world = world.filter(own);
+            let mut rows = Vec::new();
+            for radius in reaches {
+                if let Some(world) = &world {
+                    rows = near_sites(world, kind, center, radius)?;
+                } else {
+                    for &kind in &kinds {
                         let found = search_structures(entry, seed, kind, center, radius, 0.0, KEPT);
                         rows.extend(found?.1);
                     }
-                    rows
                 }
-            };
+                if !rows.is_empty() {
+                    break;
+                }
+            }
             rows.sort_by(|a, b| a.distance.total_cmp(&b.distance));
             if kind.is_none() {
                 rows.retain(|row| row.kind != StructureKind::Mineshaft);
@@ -369,7 +394,50 @@ impl McseedrApp {
         });
     }
 
-    pub(super) fn poll_search(&mut self) {
+    pub(super) fn fly_to_structure(&mut self, kind: StructureKind, ctx: &egui::Context) {
+        self.fly_out(kind.label());
+        self.search_for(Some(kind), ctx);
+    }
+
+    pub(super) fn fly_to_biome(&mut self, tone: BiomeTone, ctx: &egui::Context) {
+        self.fly_out(&pretty(&tone.name));
+        self.search.biome = Some(tone);
+        self.search_biome(ctx);
+    }
+
+    fn fly_out(&mut self, name: &str) {
+        self.search.from_origin = false;
+        self.search.around = None;
+        self.search.rows.clear();
+        self.search.hits.clear();
+        self.search.fly = true;
+        self.shell.say(format!("Looking for the nearest {name}"));
+    }
+
+    fn arrive(&mut self, ctx: &egui::Context) {
+        let search = &mut self.search;
+        if !search.fly || search.job.busy() || search.hits_job.busy() {
+            return;
+        }
+        search.fly = false;
+        if let Some(row) = search.rows.first().cloned() {
+            let away = blocks_text(row.distance);
+            self.visit(&row_mark(&row), row.dimension, ctx);
+            self.shell
+                .answer(format!("{}, {away} away", row.kind.label()));
+        } else if let (Some(hit), Some(tone)) = (search.hits.first(), &search.biome) {
+            let [x, z] = [hit.x, hit.z].map(|at| at as f64 + 0.5);
+            let text = format!("{}, {} away", pretty(&tone.name), blocks_text(hit.distance));
+            self.go_to(self.dimension, x, None, z, ctx);
+            self.shell.answer(text);
+        } else {
+            let error = search.error.clone();
+            self.shell
+                .warn(error.unwrap_or_else(|| "There is none within 16 km".to_string()));
+        }
+    }
+
+    pub(super) fn poll_search(&mut self, ctx: &egui::Context) {
         let search = &mut self.search;
         if let Some(result) = search.job.poll() {
             search.searched = true;
@@ -400,6 +468,12 @@ impl McseedrApp {
                 Err(error) => search.error = Some(error),
             }
         }
+        self.poll_scan();
+        self.arrive(ctx);
+    }
+
+    fn poll_scan(&mut self) {
+        let search = &mut self.search;
         let Some(scan) = &search.scan else {
             return;
         };
@@ -492,7 +566,7 @@ impl McseedrApp {
         let mut go = None;
         let mut save = None;
         ui.spacing_mut().item_spacing.y = 4.0;
-        for (row, mark) in self.search.rows.iter().zip(self.row_marks()) {
+        for row in &self.search.rows {
             let picture = self.chart.pictures.get(&row.kind);
             let detail = format!("{}  ·  X {}  Z {}", blocks_text(row.distance), row.x, row.z);
             let line = Row {
@@ -506,7 +580,7 @@ impl McseedrApp {
                     .small()
                     .clicked(ui)
                 {
-                    save = Some((mark.clone(), row.dimension));
+                    save = Some((row_mark(row), row.dimension));
                 }
                 if icon_btn(icons::COPY, "Copy the coordinates")
                     .small()
@@ -518,7 +592,7 @@ impl McseedrApp {
                 }
             });
             if response.clicked() {
-                go = Some((mark, row.dimension));
+                go = Some((row_mark(row), row.dimension));
             }
         }
         if let Some((mark, dimension)) = save {
@@ -527,19 +601,6 @@ impl McseedrApp {
         if let Some((mark, dimension)) = go {
             self.visit(&mark, dimension, ctx);
         }
-    }
-
-    fn row_marks(&self) -> Vec<Mark> {
-        let rows = self.search.rows.iter();
-        rows.map(|row| Mark {
-            look: Look::Kind(row.kind),
-            name: row.kind.label().to_string(),
-            x: row.x as f64 + 0.5,
-            y: row.y.map(|y| y as f64),
-            z: row.z as f64 + 0.5,
-            found: true,
-        })
-        .collect()
     }
 
     fn write_rows(&mut self, format: &str) {
@@ -562,25 +623,45 @@ impl McseedrApp {
         }
     }
 
-    pub(super) fn biome_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    pub(super) fn learn_biomes(&mut self, ctx: &egui::Context) {
         let Some(source) = self.chart.atlas.source().cloned() else {
-            empty_state(ui, icons::TREE, "Open a world first.");
             return;
         };
         let key = (self.version_key.clone(), self.dimension);
-        if self.search.tones_for.as_ref() != Some(&key) {
-            self.search.tones_for = Some(key);
-            self.search.tones.clear();
-            self.search.biome = None;
-            self.search.hits.clear();
-            self.search.hits_done = false;
-            let source = source.clone();
-            self.search.tones_job.run(ctx, move |_| {
-                let mut tones = source.biome_names()?;
-                tones.sort_by_key(|tone| pretty(&tone.name));
-                Ok(tones)
-            });
+        if self.search.tones_for.as_ref() == Some(&key) {
+            return;
         }
+        self.search.tones_for = Some(key);
+        self.search.tones.clear();
+        self.search.biome = None;
+        self.search.hits.clear();
+        self.search.hits_done = false;
+        self.search.tones_job.run(ctx, move |_| {
+            let mut tones = source.biome_names()?;
+            tones.sort_by_key(|tone| pretty(&tone.name));
+            Ok(tones)
+        });
+    }
+
+    fn search_biome(&mut self, ctx: &egui::Context) {
+        let source = self.chart.atlas.source().cloned();
+        let (Some(source), Some(tone)) = (source, self.search.biome.clone()) else {
+            return;
+        };
+        let center = self.search_center();
+        self.search.error = None;
+        self.search.hits_done = false;
+        self.search
+            .hits_job
+            .run(ctx, move |_| find_biome(&source, &tone.name, center));
+    }
+
+    pub(super) fn biome_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.chart.atlas.source().is_none() {
+            empty_state(ui, icons::TREE, "Open a world first.");
+            return;
+        }
+        self.learn_biomes(ctx);
         let mut start = false;
         if let Some(tone) = self.search.biome.clone() {
             let [r, g, b] = tone.color;
@@ -623,20 +704,15 @@ impl McseedrApp {
                     continue;
                 }
                 let [r, g, b] = tone.color;
-                let color = egui::Color32::from_rgb(r, g, b);
-                if swatch_item(ui, color, &name) {
+                let color = Glyph::Swatch(egui::Color32::from_rgb(r, g, b));
+                if line(ui, color, &name, "", false).clicked() {
                     self.search.biome = Some(tone.clone());
                     start = true;
                 }
             }
         }
-        if start && let Some(tone) = self.search.biome.clone() {
-            let center = self.search_center();
-            self.search.error = None;
-            self.search.hits_done = false;
-            self.search
-                .hits_job
-                .run(ctx, move |_| find_biome(&source, &tone.name, center));
+        if start {
+            self.search_biome(ctx);
         }
         self.search_error(ui);
         if self.search.hits_done && self.search.hits.is_empty() {

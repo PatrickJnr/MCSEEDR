@@ -76,6 +76,12 @@ impl<P, D> Job<P, D> {
         self.steps.is_some()
     }
 
+    pub(super) fn wait(&mut self, longest: Duration) {
+        if let Some(steps) = self.steps.take() {
+            let _ = steps.recv_timeout(longest);
+        }
+    }
+
     pub(super) fn stop(&mut self) {
         self.steps = None;
         self.progress = None;

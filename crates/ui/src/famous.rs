@@ -1,4 +1,4 @@
-use mcseedr_core::Dimension;
+use super::*;
 
 pub(super) struct FamousPlace {
     pub name: &'static str,
@@ -17,6 +17,19 @@ pub(super) struct FamousSeed {
     pub note: &'static str,
     pub approximate: &'static str,
     pub places: &'static [FamousPlace],
+}
+
+impl FamousSeed {
+    pub(super) fn open_at(&self, place: &FamousPlace) -> SavedSeed {
+        SavedSeed {
+            name: self.name.to_string(),
+            seed: self.seed.to_string(),
+            edition: Edition::Java,
+            version: self.driven_version.to_string(),
+            dimension: place.dimension,
+            position: Some([place.x, place.y.unwrap_or(80.0) + 2.0, place.z]),
+        }
+    }
 }
 
 pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[

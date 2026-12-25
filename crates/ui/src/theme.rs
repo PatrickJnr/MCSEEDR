@@ -298,6 +298,8 @@ pub struct UiSettings {
     pub chunk_animation: bool,
     #[serde(alias = "lighting_full")]
     pub smooth_lighting: bool,
+    pub brightness: f32,
+    pub night_vision: bool,
     pub time_of_day: f32,
     pub time_cycle: bool,
     pub weather: bool,
@@ -328,6 +330,7 @@ pub struct UiSettings {
     pub water_wave_intensity: f32,
     pub water_surface_detail: f32,
     pub water_foam: f32,
+    pub picture_lines: u32,
     pub turntable: bool,
     pub player_slim: bool,
     pub player_idle: bool,
@@ -349,6 +352,8 @@ impl Default for UiSettings {
             animations: true,
             chunk_animation: true,
             smooth_lighting: true,
+            brightness: 0.5,
+            night_vision: false,
             time_of_day: 0.25,
             time_cycle: false,
             weather: false,
@@ -379,6 +384,7 @@ impl Default for UiSettings {
             water_wave_intensity: 1.0,
             water_surface_detail: 1.0,
             water_foam: 1.0,
+            picture_lines: 0,
             turntable: true,
             player_slim: false,
             player_idle: true,
@@ -431,6 +437,7 @@ impl UiSettings {
         self.lod_range = self
             .lod_range
             .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
+        self.brightness = self.brightness.clamp(0.0, 1.0);
         self.water_reflections = self.water_reflections.clamp(0.0, 1.0);
         self.water_wave_intensity = self.water_wave_intensity.clamp(0.0, 1.5);
         self.water_surface_detail = self.water_surface_detail.clamp(0.0, 1.5);

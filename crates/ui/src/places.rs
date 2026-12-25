@@ -69,9 +69,14 @@ fn first_places() -> Vec<Pin> {
     ]
 }
 
-fn is_buried(kind: StructureKind) -> bool {
-    use StructureKind::{AncientCity, Mineshaft, Stronghold, TrialChambers};
-    matches!(kind, AncientCity | Mineshaft | Stronghold | TrialChambers)
+fn cut_above(kind: StructureKind) -> Option<f64> {
+    use StructureKind::{AncientCity, Bastion, Fortress, Mineshaft, Stronghold, TrialChambers};
+    match kind {
+        AncientCity | Mineshaft | Stronghold | TrialChambers => Some(CUT_ABOVE),
+        Fortress => Some(6.0),
+        Bastion => Some(40.0),
+        _ => None,
+    }
 }
 
 fn remember(history: &mut Vec<Visit>, visit: Visit) {
@@ -177,7 +182,7 @@ impl McseedrApp {
     }
 
     pub(super) fn save_mark(&mut self, mark: &Mark, dimension: Dimension) {
-        let buried = matches!(mark.look, Look::Kind(kind) if is_buried(kind));
+        let buried = matches!(mark.look, Look::Kind(kind) if cut_above(kind).is_some());
         self.add_place(Pin {
             name: mark.name.clone(),
             seed: self.loaded_seed.clone(),
@@ -196,7 +201,7 @@ impl McseedrApp {
         });
     }
 
-    fn open_place(&mut self, place: &Pin, ctx: &egui::Context) {
+    pub(super) fn open_place(&mut self, place: &Pin, ctx: &egui::Context) {
         let same = place.seed.eq_ignore_ascii_case(&self.loaded_seed)
             && place.version == self.version_key
             && place.dimension == self.dimension;
@@ -219,7 +224,7 @@ impl McseedrApp {
         } else {
             self.rig.place(place.camera_mode, place.pose());
         }
-        self.pending_auto_y = false;
+        self.landing = Landing::Done;
         self.chart.center_on([place.x, place.z]);
         ctx.request_repaint();
     }
@@ -250,9 +255,7 @@ impl McseedrApp {
             self.dimension = dimension;
             self.load(ctx, false);
         }
-        if self.applied_cut.take().is_some() && y.is_none() {
-            self.pending_auto_y = true;
-        }
+        self.applied_cut = None;
         let mode = match self.rig.mode() {
             CameraMode::Map => CameraMode::Map,
             _ => CameraMode::Orbit,
@@ -264,8 +267,15 @@ impl McseedrApp {
             pitch: goal.pitch.clamp(-62.0, -20.0),
             away: 96.0,
         };
-        self.rig.glide(mode, pose);
-        self.pending_auto_y = y.is_none();
+        if dimension == Dimension::Nether {
+            self.rig.place(mode, pose);
+        } else {
+            self.rig.glide(mode, pose);
+        }
+        self.landing = match y {
+            Some(_) => Landing::Here,
+            None => Landing::Surface,
+        };
         self.chart.center_on([x, z]);
         ctx.request_repaint();
     }
@@ -273,9 +283,9 @@ impl McseedrApp {
     pub(super) fn visit(&mut self, mark: &Mark, dimension: Dimension, ctx: &egui::Context) {
         self.go_to(dimension, mark.x, mark.y, mark.z, ctx);
         if let (Look::Kind(kind), Some(y)) = (mark.look, mark.y)
-            && is_buried(kind)
+            && let Some(above) = cut_above(kind)
         {
-            self.y_slider = (y + CUT_ABOVE).round() as i32;
+            self.y_slider = (y + above).round() as i32;
             self.applied_cut = Some(self.y_slider);
             self.shell
                 .say("Cut open to show the inside. The slider on the right moves the cut.");

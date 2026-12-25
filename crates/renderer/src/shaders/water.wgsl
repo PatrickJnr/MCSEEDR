@@ -230,7 +230,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let beam = globals.light_color.rgb * sun_seen;
     let dome = globals.ambient_up.rgb * sky_gate;
     let torch = torch_light(in.light.y);
-    let faint = floor_light();
+    let faint = floor_light(dome);
     var under = scene * exp(-sigma * (path + drop * 0.7 + select(0.0, 0.9, top)));
     if (raw > 0.0 && top) {
         let web = caustics(bed) - 0.12;

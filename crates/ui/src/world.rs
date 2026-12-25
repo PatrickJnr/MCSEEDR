@@ -94,7 +94,7 @@ impl McseedrApp {
     }
 
     pub(super) fn streaming(&self) -> Option<Option<f32>> {
-        if self.assets.busy() || self.download.busy() {
+        if self.assets.busy() || self.download.busy() || self.search.flying() {
             return Some(None);
         }
         let building = self.world_active
@@ -134,7 +134,7 @@ impl McseedrApp {
             && pose.at.iter().all(|value| value.is_finite())
         {
             self.rig.place(mode, pose);
-            self.pending_auto_y = false;
+            self.landing = Landing::Done;
             self.chart.center_on([pose.at[0], pose.at[2]]);
         }
         self.shell.hint();
@@ -228,7 +228,7 @@ impl McseedrApp {
         self.load(ctx, true);
         if let Some(at) = world.position {
             self.rig.place(CameraMode::Orbit, Rig::home(at));
-            self.pending_auto_y = false;
+            self.landing = Landing::Here;
             self.chart.center_on([at[0], at[2]]);
         }
     }
@@ -242,7 +242,7 @@ impl McseedrApp {
         self.rig
             .place(CameraMode::Orbit, Rig::home([0.5, height, 0.5]));
         self.applied_cut = None;
-        self.pending_auto_y = true;
+        self.landing = Landing::Surface;
         self.chart.center_on([0.0, 0.0]);
     }
 
@@ -548,7 +548,8 @@ impl McseedrApp {
                     .warn("Drop a skin picture or a saved worlds file here"),
             }
         }
-        self.poll_search();
+        self.poll_search(ctx);
+        self.poll_mobs(ctx);
         self.poll_places(ctx);
         self.poll_exports();
         self.poll_data(ctx);
@@ -637,16 +638,25 @@ impl McseedrApp {
                 }
             });
         }
-        let Some((edition, id)) = picked else {
-            return false;
-        };
+        if let Some((edition, id)) = picked {
+            self.choose_version(edition, id, ctx);
+        }
+        picked.is_some()
+    }
+
+    pub(super) fn choose_version(&mut self, edition: Edition, id: &str, ctx: &egui::Context) {
         if (edition, id) != (self.edition, self.version_key.as_str()) {
             self.edition = edition;
             self.version_key = id.to_string();
-            self.pending_auto_y = !self.rig.mode().at_eye();
+            self.land();
             self.load(ctx, false);
         }
-        true
+    }
+
+    pub(super) fn random_world(&mut self, ctx: &egui::Context) {
+        self.seed_text = random_seed().to_string();
+        self.go_home();
+        self.load(ctx, true);
     }
 
     pub(super) fn version_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -804,16 +814,7 @@ impl McseedrApp {
                     }
                 });
             }
-            if let Some(place) = place {
-                open = Some(SavedSeed {
-                    name: world.name.to_string(),
-                    seed: world.seed.to_string(),
-                    edition: Edition::Java,
-                    version: world.driven_version.to_string(),
-                    dimension: place.dimension,
-                    position: Some([place.x, place.y.unwrap_or(80.0) + 2.0, place.z]),
-                });
-            }
+            open = place.map(|place| world.open_at(place)).or(open);
         }
         if let Some(world) = open {
             self.open_world(&world, ctx);

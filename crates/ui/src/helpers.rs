@@ -474,12 +474,7 @@ pub(super) fn median_ms(mut samples: Vec<f32>) -> f32 {
     }
 }
 
-pub(super) fn save_color_image_png(
-    image: &egui::ColorImage,
-    dir: &Path,
-    seed: &str,
-    version: &str,
-) -> Result<PathBuf, String> {
+pub(super) fn picture_path(dir: &Path, seed: &str, version: &str) -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
@@ -489,34 +484,38 @@ pub(super) fn save_color_image_png(
         sanitize_file_part(seed),
         sanitize_file_part(version)
     );
-    let path = dir.join(file_name);
-    write_color_image_png(image, &path)?;
-    Ok(path)
+    dir.join(file_name)
 }
 
 pub(super) fn write_color_image_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
+    let rgba: Vec<u8> = image
+        .pixels()
+        .iter()
+        .flat_map(|pixel| pixel.to_array())
+        .collect();
+    write_picture(image.resolution().map(|side| side as u32), &rgba, path)
+}
+
+pub(super) fn write_picture(size: [u32; 2], rgba: &[u8], path: &Path) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|err| format!("creating {}: {err}", dir.display()))?;
     }
-    let size = image.resolution();
-    let mut rgba = Vec::with_capacity(size[0] * size[1] * 4);
-    for pixel in image.pixels() {
-        rgba.extend_from_slice(&pixel.to_array());
-    }
     let file =
         std::fs::File::create(path).map_err(|err| format!("creating {}: {err}", path.display()))?;
-    let mut encoder = png::Encoder::new(
-        std::io::BufWriter::new(file),
-        size[0] as u32,
-        size[1] as u32,
-    );
-    encoder.set_color(png::ColorType::Rgba);
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), size[0], size[1]);
+    encoder.set_color(png::ColorType::Rgb);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder
         .write_header()
         .map_err(|err| format!("writing PNG header: {err}"))?;
+    let rgb: Vec<u8> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+        .collect();
     writer
-        .write_image_data(&rgba)
+        .write_image_data(&rgb)
         .map_err(|err| format!("writing PNG data: {err}"))
 }
 

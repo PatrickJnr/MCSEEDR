@@ -82,14 +82,17 @@ fn torch_light(level: f32) -> vec3<f32> {
 }
 
 fn ambient_light(normal: vec3<f32>, sky: f32) -> vec3<f32> {
-    let dome = mix(globals.ambient_down.rgb, globals.ambient_up.rgb, normal.y * 0.5 + 0.5);
-    return dome * light_level(sky) + floor_light();
+    let dome = mix(globals.ambient_down.rgb, globals.ambient_up.rgb, normal.y * 0.5 + 0.5) * light_level(sky);
+    return dome + floor_light(dome);
 }
 
-fn floor_light() -> vec3<f32> {
+fn floor_light(dome: vec3<f32>) -> vec3<f32> {
     let light = to_linear(lift(globals.map_ambient.rgb));
-    let gain = select(select(1.5, 2.4, globals.sky_top.w == NETHER), 1.35, globals.sky_top.w == END);
-    return mix(light, vec3<f32>(luma(light)), 0.45) * gain;
+    let gray = mix(light, vec3<f32>(luma(light)), 0.45);
+    if (globals.map_ambient.g > 0.55) {
+        return gray * (0.9 * clamp(1.0 - luma(dome) * 1.8, 0.0, 1.0));
+    }
+    return gray * select(select(1.5, 2.4, globals.sky_top.w == NETHER), 1.35, globals.sky_top.w == END);
 }
 
 fn caustics(rel: vec3<f32>) -> f32 {
