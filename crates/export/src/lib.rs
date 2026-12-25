@@ -462,8 +462,14 @@ fn ensure_jars<F: FnMut(ExportProgress)>(
         .client_jar
         .clone()
         .unwrap_or_else(|| version_dir.join(format!("client-{version_id}.jar")));
-    let server_ready = jar_file_ready(&server_path);
-    let client_ready = jar_file_ready(&client_path);
+    let server_ready = match config.server_jar {
+        Some(_) => jar_file_ready(&server_path),
+        None => stored_jar_ready(&server_path, version_id),
+    };
+    let client_ready = match config.client_jar {
+        Some(_) => jar_file_ready(&client_path),
+        None => stored_jar_ready(&client_path, version_id),
+    };
     if server_ready && client_ready {
         return Ok(JarPaths {
             server: server_path,
@@ -568,7 +574,7 @@ fn format_missing_jar(version_id: &str, label: &str, path: &Path, explicit: bool
     }
     if path.exists() {
         format!(
-            "the official {version_id} {label} at {} is broken or incomplete; delete it to redownload",
+            "the official {version_id} {label} at {} is broken, incomplete or from another version; delete it to redownload",
             path.display()
         )
     } else {
@@ -606,6 +612,20 @@ pub fn jar_file_ready(path: &Path) -> bool {
         return false;
     };
     !archive.is_empty()
+}
+
+pub fn stored_jar_ready(path: &Path, version_id: &str) -> bool {
+    jar_file_ready(path)
+        && match (jar_release(path), manifest_id(version_id)) {
+            (Some(found), Some(wanted)) => found.eq_ignore_ascii_case(&wanted),
+            _ => true,
+        }
+}
+
+fn jar_release(path: &Path) -> Option<String> {
+    let mut archive = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
+    let about: Value = serde_json::from_reader(archive.by_name("version.json").ok()?).ok()?;
+    about["id"].as_str().map(str::to_string)
 }
 
 #[derive(Clone, Debug)]
@@ -817,7 +837,9 @@ pub fn download_all_java_jars<F: FnMut(JarDownloadProgress)>(
                 "client",
             ),
         ];
-        let missing = wanted.iter().any(|(_, path, _)| !jar_file_ready(path));
+        let missing = wanted
+            .iter()
+            .any(|(_, path, _)| !stored_jar_ready(path, version_id));
         if !missing {
             for (_, path, _) in &wanted {
                 summary.existing += 1;
@@ -881,7 +903,7 @@ pub fn download_all_java_jars<F: FnMut(JarDownloadProgress)>(
             }
         };
         for (label, path, key) in &wanted {
-            if jar_file_ready(path) {
+            if stored_jar_ready(path, version_id) {
                 summary.existing += 1;
                 summary.files.push(path.clone());
                 continue;
@@ -1946,6 +1968,16 @@ mod tests {
             .unwrap();
         writer.finish().unwrap();
         assert!(jar_file_ready(&valid));
+        assert!(stored_jar_ready(&valid, "1.19"));
+        let named = dir.join("named.jar");
+        let mut writer = zip::ZipWriter::new(File::create(&named).unwrap());
+        writer
+            .start_file("version.json", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"{\"id\": \"1.19.4\"}").unwrap();
+        writer.finish().unwrap();
+        assert!(stored_jar_ready(&named, "1.19.4"));
+        assert!(!stored_jar_ready(&named, "1.19"));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1974,7 +2006,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(broken.contains("server jar"));
-        assert!(broken.contains("broken or incomplete"));
+        assert!(broken.contains("broken, incomplete or from another version"));
         let explicit = ExportConfig {
             server_jar: Some(version_dir.join("custom.jar")),
             ..config

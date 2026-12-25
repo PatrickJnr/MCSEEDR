@@ -298,3 +298,18 @@ fn ui_settings_defaults_max_graphics() {
     high.sanitize();
     assert_eq!(high.view_distance, 2);
 }
+
+#[test]
+fn crashes_are_written_down_and_the_log_stays_small() {
+    let folder = std::env::temp_dir().join(format!("mcseedr-crash-{}", std::process::id()));
+    let log = folder.join("crash.log");
+    log_crash(&log, "main", "first trouble").unwrap();
+    log_crash(&log, "worker", "second trouble").unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("main: first trouble") && text.contains("worker: second trouble"));
+    std::fs::write(&log, vec![b'x'; CRASH_LOG_LIMIT as usize + 1]).unwrap();
+    log_crash(&log, "main", "after the limit").unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.contains("after the limit") && text.len() < 200);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

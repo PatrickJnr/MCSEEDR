@@ -1,4 +1,4 @@
-use crate::{default_jars_dir, jar_file_ready};
+use crate::{default_jars_dir, stored_jar_ready};
 use chunker_data::McVersion;
 use mcseedr_core::{
     Aspect, Dimension, Edition, Seed, StructureKind, VersionEntry, default_cache_dir, find,
@@ -60,7 +60,7 @@ pub fn structure_rows_for_saved_seed(
         let cache = default_cache_dir();
         let jar = server_jar_candidates(version.id)
             .into_iter()
-            .find(|path| jar_file_ready(path))
+            .find(|path| stored_jar_ready(path, version.id))
             .ok_or_else(|| {
                 format!(
                     "No usable official {} server jar in {} or {}.",

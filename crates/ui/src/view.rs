@@ -445,7 +445,6 @@ impl McseedrApp {
                 shadows: self.prefs.shadows,
                 ambient_occlusion: self.prefs.ambient_occlusion,
                 light_shafts: self.prefs.light_shafts,
-                ray_tracing: false,
             },
             water: self.water_params(),
             water_tint,

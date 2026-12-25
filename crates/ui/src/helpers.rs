@@ -1,4 +1,8 @@
 use super::*;
+use std::fs;
+use std::io::Write;
+
+pub(super) const CRASH_LOG_LIMIT: u64 = 256 * 1024;
 
 fn logical_threads() -> usize {
     thread::available_parallelism().map_or(4, |value| value.get())
@@ -35,7 +39,7 @@ pub(super) fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
 pub(super) fn server_jar_ready(version_id: &str) -> Option<PathBuf> {
     server_jar_candidates(version_id)
         .into_iter()
-        .find(|path| jar_file_ready(path))
+        .find(|path| stored_jar_ready(path, version_id))
 }
 
 pub(super) fn client_jar_candidates(version_id: &str) -> Vec<PathBuf> {
@@ -52,11 +56,68 @@ pub(super) fn client_jar_candidates(version_id: &str) -> Vec<PathBuf> {
 pub(super) fn client_jar_ready(version_id: &str) -> Option<PathBuf> {
     client_jar_candidates(version_id)
         .into_iter()
-        .find(|path| jar_file_ready(path))
+        .find(|path| stored_jar_ready(path, version_id))
 }
 
 pub(super) fn strip_ns(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+fn tell_trouble(trouble: &str, details: &str) {
+    if std::env::var_os("MCSEEDR_TOUR").is_some() {
+        return;
+    }
+    let log = crash_log_path();
+    let text = format!("{trouble}\n\n{details}\n\nLog: {}", log.display());
+    let dialog = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("MCSEEDR")
+        .set_description(text);
+    let _ = thread::spawn(move || dialog.show()).join();
+}
+
+fn crash_log_path() -> PathBuf {
+    saved_seeds::default_user_dir().join("crash.log")
+}
+
+pub(super) fn log_crash(path: &Path, thread: &str, details: &str) -> std::io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    if fs::metadata(path).is_ok_and(|file| file.len() > CRASH_LOG_LIMIT) {
+        fs::remove_file(path)?;
+    }
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs());
+    let version = env!("CARGO_PKG_VERSION");
+    writeln!(file, "[{seconds}] MCSEEDR {version}, {thread}: {details}\n")
+}
+
+pub(super) fn watch_for_crashes() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        print(panic);
+        let thread = thread::current();
+        let name = thread.name().unwrap_or("worker");
+        let details = panic.to_string();
+        let _ = log_crash(&crash_log_path(), name, &details);
+        match name {
+            "main" => tell_trouble("MCSEEDR has to close.", &details),
+            SETUP_THREAD => tell_trouble("The 3D view could not start.", &details),
+            _ => {}
+        }
+    }));
+}
+
+pub(super) fn report_failed_start(error: &eframe::Error) {
+    let details = error.to_string();
+    let _ = log_crash(&crash_log_path(), "start", &details);
+    tell_trouble("MCSEEDR could not start.", &details);
 }
 
 pub(super) fn open_folder(path: &Path) {

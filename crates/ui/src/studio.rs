@@ -409,7 +409,6 @@ impl McseedrApp {
                 shadows: self.prefs.shadows,
                 ambient_occlusion: self.prefs.ambient_occlusion,
                 light_shafts: false,
-                ray_tracing: false,
             },
             water: self.water_params(),
             sky_color: sky.sky_color,

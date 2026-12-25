@@ -26,7 +26,6 @@ pub struct Effects {
     pub shadows: bool,
     pub ambient_occlusion: bool,
     pub light_shafts: bool,
-    pub ray_tracing: bool,
 }
 
 impl Default for Effects {
@@ -37,7 +36,6 @@ impl Default for Effects {
             shadows: true,
             ambient_occlusion: true,
             light_shafts: true,
-            ray_tracing: false,
         }
     }
 }
@@ -674,7 +672,7 @@ impl Frame {
                     effects.light_shafts && casts,
                     if submerged { 1.1 } else { 0.20 },
                 ),
-                flag(effects.ray_tracing, 1.0),
+                0.0,
             ],
             mote_color: with(motes.color, motes.size),
             mote_place: with(motes.drift, 14.0),

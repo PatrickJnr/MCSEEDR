@@ -538,8 +538,10 @@ impl Builder {
         let mut layout = frame_layout(&meta, sheet.width, sheet.height);
         let sheet_side = cleaned.starts_with("entity/");
         let fits = |side: usize| matches!(side, 16 | 32 | 48 | 64) || side == 256 && sheet_side;
-        if !layout.size.into_iter().all(fits) {
-            sheet = shrink_frames(&sheet, &mut layout);
+        let side = if cleaned.ends_with("_flow") { 32 } else { 16 };
+        let fluid = cleaned.starts_with("water_") || cleaned.starts_with("lava_");
+        if fluid && layout.size != [side; 2] || !layout.size.into_iter().all(fits) {
+            sheet = shrink_frames(&sheet, &mut layout, side);
         }
         let mip = meta.get("texture");
         let strategy = mip
@@ -555,7 +557,7 @@ impl Builder {
         let sprite = match self.place_sprite(&frame_chain(&chain, &layout, 0)) {
             Some(sprite) => sprite,
             None => {
-                let small = shrink_frames(&chain[0], &mut layout);
+                let small = shrink_frames(&chain[0], &mut layout, 16);
                 chain = mip_chain(small, strategy, bias, levels);
                 self.place_sprite(&frame_chain(&chain, &layout, 0))?
             }
@@ -974,8 +976,7 @@ fn frame_chain(chain: &[Image], layout: &FrameLayout, frame: usize) -> Vec<Image
         .collect()
 }
 
-fn shrink_frames(sheet: &Image, layout: &mut FrameLayout) -> Image {
-    let side = TILE_SIZE as usize;
+fn shrink_frames(sheet: &Image, layout: &mut FrameLayout, side: usize) -> Image {
     let [width, height] = layout.size;
     let columns = (sheet.width / width).max(1);
     let count = columns * (sheet.height / height).max(1);
@@ -996,4 +997,28 @@ fn shrink_frames(sheet: &Image, layout: &mut FrameLayout) -> Image {
     }
     layout.size = [side, side];
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_flow_frames_are_scaled_to_the_size_the_mesher_expects() {
+        let sheet = Image {
+            width: 64,
+            height: 128,
+            rgba: [10, 20, 30, 255].repeat(64 * 128),
+        };
+        let mut layout = FrameLayout {
+            size: [64, 64],
+            sequence: vec![(0, 100), (1, 100)],
+            interpolate: false,
+        };
+        let small = shrink_frames(&sheet, &mut layout, 32);
+        assert_eq!((small.width, small.height), (32, 64));
+        let frame = &frame_chain(&[small], &layout, 1)[0];
+        assert_eq!((frame.width, frame.height), (32, 32));
+        assert_eq!(frame.pixel(31, 31), [10, 20, 30, 255]);
+    }
 }

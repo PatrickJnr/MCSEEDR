@@ -11,7 +11,9 @@ use mcseedr_cubiomes::{
     biome_color, biome_name, is_structure_supported, shaded_relief_color, start_seed_search,
     structure_config, structure_pos, supported_structures,
 };
-use mcseedr_export::{ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready};
+use mcseedr_export::{
+    ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready, stored_jar_ready,
+};
 use mcseedr_java::{
     BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, EnvironmentColors,
     FluidKind, Java263Data, Motion, Picture, jar_pictures, top_visible_y,
@@ -1921,7 +1923,7 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
     let client_jar = client_jar.map(Path::to_path_buf).or_else(|| {
         client_jar_candidates(&args.version, &jars_dir)
             .into_iter()
-            .find(|path| jar_file_ready(path))
+            .find(|path| stored_jar_ready(path, &args.version))
     });
     let textures = client_jar
         .as_deref()
@@ -2006,7 +2008,7 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
     let server_jar = args.data.server_jar.clone().or_else(|| {
         server_jar_candidates(&args.version)
             .into_iter()
-            .find(|path| jar_file_ready(path))
+            .find(|path| stored_jar_ready(path, &args.version))
     });
     let environment =
         EnvironmentColors::open(version, server_jar.as_deref(), client_jar.as_deref());
@@ -2139,7 +2141,11 @@ fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
 fn open_chunker_data(entry: &'static VersionEntry) -> Result<std::sync::Arc<Java263Data>> {
     let cache = default_cache_dir();
     let candidates = server_jar_candidates(entry.id);
-    let Some(jar) = candidates.iter().find(|path| jar_file_ready(path)).cloned() else {
+    let Some(jar) = candidates
+        .iter()
+        .find(|path| stored_jar_ready(path, entry.id))
+        .cloned()
+    else {
         let checked = candidates
             .iter()
             .map(|path| path.display().to_string())
@@ -2890,7 +2896,10 @@ fn resolve_client_jar(
                 .map(Path::to_path_buf)
                 .unwrap_or_else(default_jars_dir);
             let candidates = client_jar_candidates(entry.id, &dir);
-            if let Some(ready) = candidates.iter().find(|path| jar_file_ready(path)) {
+            if let Some(ready) = candidates
+                .iter()
+                .find(|path| stored_jar_ready(path, entry.id))
+            {
                 ready.clone()
             } else {
                 let checked = candidates
@@ -2901,7 +2910,7 @@ fn resolve_client_jar(
                 let broken = candidates.iter().any(|path| path.exists());
                 if broken {
                     bail!(
-                        "the official {} client jar is broken or incomplete; checked {checked}. Delete it and download jars again in the UI",
+                        "the official {} client jar is broken, incomplete or from another version; checked {checked}. Delete it and download jars again in the UI",
                         entry.id
                     );
                 }

@@ -59,14 +59,14 @@ use mcseedr_cubiomes::{
 use mcseedr_export::{
     ExportConfig, ExportProgress, ExportSummary, JarDownloadProgress, JarDownloadSummary,
     UpdateInfo, check_for_updates, default_export_dir, default_jars_dir, download_all_java_jars,
-    download_version_jars, export, jar_file_ready, structure_rows_for_saved_seed,
+    download_version_jars, export, stored_jar_ready, structure_rows_for_saved_seed,
     structure_rows_json as batch_structure_rows_json, update_result_text,
 };
 use mcseedr_java::{
     BlockTextures, CHUNK_CACHE_REVISION, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
     EnvironmentColors, Java263Data, StructureCacheRequest, jar_fingerprint, structure_cache_key,
 };
-use mcseedr_renderer::{FrameGlobals, Photo, WaterQuality};
+use mcseedr_renderer::{FrameGlobals, Photo, SETUP_THREAD, WaterQuality};
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -293,6 +293,7 @@ fn window_size() -> Option<[f32; 2]> {
 }
 
 fn main() -> eframe::Result {
+    watch_for_crashes();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MCSEEDR · World Explorer")
         .with_inner_size(window_size().unwrap_or([1440.0, 900.0]))
@@ -324,7 +325,7 @@ fn main() -> eframe::Result {
         wgpu_options,
         ..Default::default()
     };
-    eframe::run_native(
+    let ended = eframe::run_native(
         "MCSEEDR",
         options,
         Box::new(move |cc| {
@@ -335,5 +336,9 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(McseedrApp::new(&cc.egui_ctx, prefs)))
         }),
-    )
+    );
+    if let Err(error) = &ended {
+        report_failed_start(error);
+    }
+    ended
 }

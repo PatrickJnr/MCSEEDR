@@ -34,6 +34,7 @@ pub const GPU_FEATURES: wgpu::Features =
 const CASCADE_STRIDE: u32 = 256;
 const LINE_LIFT: f32 = 0.0006;
 const MOB_CASCADES: usize = 3;
+pub const SETUP_THREAD: &str = "mcseedr-graphics";
 const OPAQUE: [(Layer, Option<bool>); 3] = [
     (Layer::Solid, Some(true)),
     (Layer::Solid, Some(false)),
@@ -252,12 +253,16 @@ impl VoxelRenderer {
         let blit = pipelines::blit(device, &module, &layouts, target_format);
         let pipelines: [Arc<OnceLock<Pipelines>>; 2] = std::array::from_fn(|_| Arc::default());
         let (slots, device_handle, shared) = (pipelines.clone(), device.clone(), layouts.clone());
-        std::thread::spawn(move || {
+        let build = move || {
             for effects in [true, false] {
                 slots[usize::from(effects)]
                     .get_or_init(|| Pipelines::new(&device_handle, &module, &shared, effects));
             }
-        });
+        };
+        std::thread::Builder::new()
+            .name(SETUP_THREAD.to_string())
+            .spawn(build)
+            .expect("the graphics setup needs a thread");
         let textures = Textures::new(device, queue);
         let globals = ["frame", "mirrored frame"].map(|label| {
             device.create_buffer(&wgpu::BufferDescriptor {
