@@ -42,7 +42,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Mobs and items**
 
-- Displays, dropped items, falling blocks and lightning have no picture. [MOBS.md](MOBS.md) lists the details.
+- [MOBS.md](MOBS.md) lists what the mob pictures leave out.
 - Trial spawners stand still and do not show their mob.
 
 **Particles**

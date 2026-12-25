@@ -51,6 +51,7 @@ pub struct ActorLayer {
     pub finish: ActorFinish,
     pub tints: Vec<[u8; 4]>,
     pub bright: bool,
+    pub flat: bool,
     pub scroll: [f32; 2],
 }
 

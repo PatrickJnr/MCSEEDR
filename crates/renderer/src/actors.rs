@@ -88,7 +88,7 @@ impl GpuChunkMesh {
                     continue;
                 }
                 let corners = face.corners.map(|corner| stand(place_point(&bone, corner)));
-                let shade = if glows {
+                let shade = if glows || layer.flat {
                     1.0
                 } else {
                     lamp_shade(normal_of(corners))
@@ -145,6 +145,7 @@ mod tests {
             finish,
             tints: vec![[255; 4]],
             bright: false,
+            flat: false,
             scroll: [0.0; 2],
         };
         ActorClip::new(vec![layer], frames, frames as f32 / 20.0)

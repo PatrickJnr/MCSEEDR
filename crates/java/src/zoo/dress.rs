@@ -55,6 +55,27 @@ const CARRIED: [&str; 10] = [
     "poppy",
 ];
 
+const FALLING: [&str; 8] = [
+    "sand",
+    "red_sand",
+    "gravel",
+    "anvil",
+    "pointed_dripstone",
+    "white_concrete_powder",
+    "scaffolding",
+    "dragon_egg",
+];
+
+const TEXTS: [&str; 4] = ["Hello", "Home", "Shop", "Keep out"];
+
+const SAMPLED: [&str; 5] = [
+    "ItemEntity.DATA_ITEM",
+    "OminousItemSpawner.DATA_ITEM",
+    "Display$ItemDisplay.DATA_ITEM_STACK_ID",
+    "Display$BlockDisplay.DATA_BLOCK_STATE_ID",
+    "Display$TextDisplay.DATA_TEXT_ID",
+];
+
 const FRAMED: [&str; 8] = [
     "diamond",
     "compass",
@@ -80,6 +101,7 @@ enum Way {
     Bits(i32),
     Number { shift: u32, mask: i32, first: i32 },
     Held,
+    Item,
     Own(fn(&mut Vm, Value, usize, &str)),
 }
 
@@ -134,6 +156,15 @@ const fn held(key: &'static str, name: &'static str, kind: &'static str) -> Trai
         name,
         pick: Pick::Kind(kind),
         way: Way::Held,
+    }
+}
+
+const fn item(key: &'static str) -> Trait {
+    Trait {
+        key,
+        name: "item",
+        pick: Pick::Of(&FRAMED),
+        way: Way::Item,
     }
 }
 
@@ -608,13 +639,40 @@ const TRAITS: &[Trait] = &[
             vm.store(entity, "Painting.motive", picture);
         },
     ),
+    item("ItemFrame.DATA_ITEM"),
+    item("ItemEntity.DATA_ITEM"),
+    item("OminousItemSpawner.DATA_ITEM"),
+    item("Display$ItemDisplay.DATA_ITEM_STACK_ID"),
     own(
-        "ItemFrame.DATA_ITEM",
-        "item",
-        Pick::Of(&FRAMED),
+        "Display$BlockDisplay.DATA_BLOCK_STATE_ID",
+        "block",
+        Pick::Of(&CARRIED),
         |vm, entity, _, name| {
-            let stack = stack(vm, name);
-            set(vm, entity, "ItemFrame.DATA_ITEM", stack);
+            let block = token(vm, "block", name);
+            set(
+                vm,
+                entity,
+                "Display$BlockDisplay.DATA_BLOCK_STATE_ID",
+                block,
+            );
+        },
+    ),
+    own(
+        "Display$TextDisplay.DATA_TEXT_ID",
+        "text",
+        Pick::Of(&TEXTS),
+        |vm, entity, _, text| {
+            let text = token(vm, "text", text);
+            set(vm, entity, "Display$TextDisplay.DATA_TEXT_ID", text);
+        },
+    ),
+    own(
+        "FallingBlockEntity.blockState",
+        "block",
+        Pick::Of(&FALLING),
+        |vm, entity, _, name| {
+            let block = token(vm, "block", name);
+            vm.store(entity, "FallingBlockEntity.blockState", block);
         },
     ),
     own(
@@ -880,6 +938,7 @@ fn usual(vm: &mut Vm, one: &Trait) -> Option<String> {
         Pick::Kind("VillagerProfession") => Some("none".to_string()),
         Pick::Kind(_) => choices(vm, one.pick).first().cloned(),
         Pick::Flag if one.name == "hanging" => Some("false".to_string()),
+        _ if SAMPLED.contains(&one.key) => choices(vm, one.pick).first().cloned(),
         _ => None,
     }
 }
@@ -936,6 +995,10 @@ pub(super) fn wear(vm: &mut Vm, entity: Value, look: &[(&str, &str)]) -> Vec<(Ar
                         }
                     }
                 }
+                Way::Item => {
+                    let stack = stack(vm, choice);
+                    set(vm, entity, one.key, stack);
+                }
                 Way::Own(way) if on || !matches!(one.pick, Pick::Flag) => {
                     way(vm, entity, at.unwrap_or(0), choice);
                 }
@@ -951,6 +1014,12 @@ pub(super) fn wear(vm: &mut Vm, entity: Value, look: &[(&str, &str)]) -> Vec<(Ar
             };
             worn.push((slot, stack));
         }
+    }
+    if vm.belongs(entity, "Display") {
+        let fresh = vm.ask(entity, "Display.createFreshRenderState", &[]);
+        vm.store(entity, "Display.renderState", fresh.unwrap_or(Value::NULL));
+        let now = [Value::Int(0), Value::Float(0.0)];
+        let _ = vm.ask(entity, "Display.updateRenderSubState", &now);
     }
     worn
 }
@@ -983,6 +1052,8 @@ fn motors(vm: &mut Vm, entity: Value, ticks: f32) {
         vm.store(entity, key, Value::Float(value));
     }
     vm.store(entity, "EndCrystal.time", Value::Int(ticks as i32));
+    vm.store(entity, "ItemEntity.age", Value::Int(ticks as i32));
+    vm.store(entity, "ItemEntity.bobOffs", Value::Float(5.9));
     vm.store(entity, "EvokerFangs.clientSideAttackStarted", Value::Int(1));
     vm.store(
         entity,
@@ -1005,7 +1076,9 @@ fn motors(vm: &mut Vm, entity: Value, ticks: f32) {
 }
 
 pub(super) fn wind(vm: &mut Vm, entity: Value, moment: &Moment) {
-    vm.store(entity, "Entity.tickCount", Value::Int(moment.ticks as i32));
+    let grown = vm.belongs(entity, "OminousItemSpawner");
+    let lived = moment.ticks as i32 + if grown { 48 } else { 0 };
+    vm.store(entity, "Entity.tickCount", Value::Int(lived));
     motors(vm, entity, moment.ticks);
     for key in ["LivingEntity.yHeadRot", "LivingEntity.yHeadRotO"] {
         vm.store(entity, key, Value::Float(moment.turn[0]));

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 static NEXT_ATLAS_ID: AtomicU64 = AtomicU64::new(1);
 use zip::ZipArchive;
 
+pub(crate) const FONT: &str = "textures/font/ascii.png";
 const TILE_SIZE: u32 = 16;
 const DEFAULT_GRASS_TINT: [u8; 3] = [145, 189, 89];
 const DEFAULT_FOLIAGE_TINT: [u8; 3] = [119, 171, 47];
@@ -38,6 +39,8 @@ use mip::*;
 use model::*;
 pub(crate) use props::Prop;
 use props::*;
+
+pub(crate) use assets::decode_png_raw;
 
 use crate::mobs::Mobs;
 

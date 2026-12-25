@@ -54,6 +54,25 @@ pub(crate) fn place(grid: &Grid, [x, y, z]: [f32; 3]) -> [f32; 3] {
     })
 }
 
+fn flipped(grid: &Grid) -> Grid {
+    std::array::from_fn(|at| grid[at % 4 * 4 + at / 4])
+}
+
+fn inverse(grid: &Grid) -> Grid {
+    let [x, y, z, from] = [0, 4, 8, 12].map(|at| [grid[at], grid[at + 1], grid[at + 2]]);
+    let cross =
+        |[a, b, c]: [f32; 3], [d, e, f]: [f32; 3]| [b * f - c * e, c * d - a * f, a * e - b * d];
+    let rows = [cross(y, z), cross(z, x), cross(x, y)];
+    let size: f32 = (0..3).map(|axis| x[axis] * rows[0][axis]).sum();
+    let mut next = UNIT;
+    for (row, cells) in rows.into_iter().enumerate() {
+        for (column, cell) in cells.into_iter().enumerate() {
+            next[column * 4 + row] = cell / size;
+        }
+    }
+    product(&next, &moved(from.map(|part| -part)))
+}
+
 fn chained([ax, ay, az, aw]: [f32; 4], [bx, by, bz, bw]: [f32; 4]) -> [f32; 4] {
     [
         aw * bx + ax * bw + ay * bz - az * by,
@@ -124,7 +143,9 @@ impl Vm {
             "org/joml/Quaternionf" | "org/joml/Vector4f" => {
                 Object::Spin(four([0.0, 0.0, 0.0, 1.0]))
             }
-            "org/joml/Matrix4f" => Object::Matrix(Box::new(numbers.try_into().unwrap_or(UNIT))),
+            "org/joml/Matrix4f" | "org/joml/Matrix3f" => {
+                Object::Matrix(Box::new(numbers.try_into().unwrap_or(UNIT)))
+            }
             _ => return None,
         })
     }
@@ -264,6 +285,8 @@ impl Vm {
         let spin = || std::array::from_fn(other);
         let next = match called {
             "identity" => UNIT,
+            "invert" => inverse(grid),
+            "transpose" => flipped(grid),
             "set" => whole(),
             "mul" | "mulAffine" | "mulLocal" if numbers.len() >= 16 => {
                 if called == "mulLocal" {
@@ -318,5 +341,24 @@ impl Vm {
         let target = self.target(kind, given, id);
         self.heap[target as usize] = Object::Matrix(Box::new(next));
         Ok(Value::Ref(target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_inverse_undoes_turning_scaling_and_moving() {
+        let turn = turned(around(1.1, [1.0, 2.0, -0.5]));
+        let grid = product(
+            &moved([3.0, -7.0, 11.0]),
+            &product(&turn, &sized([2.0, 0.5, -1.5])),
+        );
+        let whole = product(&grid, &inverse(&grid));
+        assert!(whole.iter().zip(UNIT).all(|(a, b)| (a - b).abs() < 1e-5));
+        assert_eq!(flipped(&flipped(&grid)), grid);
+        assert_eq!(flipped(&grid)[12], 0.0);
+        assert_eq!(flipped(&grid)[3], 3.0);
     }
 }

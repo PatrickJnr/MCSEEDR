@@ -606,6 +606,7 @@ impl Vm {
             }
             Object::Lambda(_) | Object::Collector(..) => self.note("lambda", name, kind),
             Object::Tag(..) => match self.shape(kind).result {
+                b'L' if self.gives(kind, "RenderShape") => Ok(self.member("RenderShape", "MODEL")),
                 b'L' => Ok(own),
                 result => Ok(Value::zero(result)),
             },
@@ -623,6 +624,14 @@ impl Vm {
                 self.note(&owner, name, kind)
             }
         }
+    }
+
+    fn gives(&mut self, kind: Sym, short: &str) -> bool {
+        let class = self.home(short).map(|class| self.classes[class].name);
+        class.is_some_and(|class| {
+            let ending = format!(")L{};", self.name(class));
+            self.name(kind).ends_with(&ending)
+        })
     }
 
     fn on_text(

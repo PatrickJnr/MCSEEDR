@@ -82,6 +82,7 @@ pub(crate) struct Look {
     finish: Finish,
     tint: u32,
     bright: bool,
+    flat: bool,
     scroll: [f32; 2],
     order: i32,
 }
@@ -137,6 +138,7 @@ pub(crate) struct Stage {
     sprites: Vec<Arc<str>>,
     tools: FxHashMap<&'static str, Value>,
     shots: Vec<Shot>,
+    glyphs: Vec<f32>,
     gear: Option<Look>,
     stack: ClassId,
     order: i32,
@@ -223,6 +225,11 @@ impl Zoo {
         vm.freeze("BuiltinRegistries", "registry");
         hooks::install(&mut vm);
         vm.stage.stack = vm.home("PoseStack")?;
+        let eye = vm.build("Camera.<init>", &[]);
+        let north = [180.0, 0.0].map(Value::Float);
+        let _ = vm.ask(eye, "Camera.setRotation", &north);
+        let facing = vm.fetch(eye, "Camera.rotation");
+        vm.stage.tools.insert("Quaternionf", facing);
         let roots = vm.run_static("LayerDefinitions.createRoots", &[]).ok()?;
         let models = vm.make("EntityModelSet");
         vm.store(models, "EntityModelSet.roots", roots);

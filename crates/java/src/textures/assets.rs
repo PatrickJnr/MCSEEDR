@@ -32,7 +32,7 @@ pub(super) fn sample_colormap(
     map.get(index).copied()
 }
 
-pub(super) fn decode_png_raw(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+pub(crate) fn decode_png_raw(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,

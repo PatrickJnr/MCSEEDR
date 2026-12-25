@@ -117,6 +117,7 @@ fn statue() -> Arc<ActorClip> {
         finish,
         tints: vec![tint],
         bright: false,
+        flat: false,
         scroll: [0.0; 2],
     };
     let bones: Arc<[_]> = [bone(0.0), bone(3.5), bone(0.0), bone(4.5)].into();

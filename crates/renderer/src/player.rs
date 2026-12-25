@@ -293,6 +293,7 @@ pub fn player_clip(legacy: bool, cape: bool, pose: PlayerPose, corner: [u32; 2])
             finish,
             tints: vec![[255; 4]],
             bright: false,
+            flat: false,
             scroll: [0.0; 2],
         }
     };

@@ -20,6 +20,7 @@ const CLEARING: f32 = 3.2;
 const SPIN: f64 = 14.0;
 const BREATHING_ROOM: f64 = 1.3;
 const CALM: f64 = 0.15;
+const TALLEST: f64 = 24.0;
 pub(super) const FACING: f32 = -52.0;
 pub(super) const START: (f64, f64) = (30.0, 14.0);
 const ROOM_LIGHT: f32 = 0.45;
@@ -275,7 +276,11 @@ impl Studio {
 
     fn frame(&mut self, clip: &ActorClip, lift: f32) {
         let (sin, cos) = f64::from(-FACING).to_radians().sin_cos();
-        let [low, high] = [clip.low, clip.high].map(|at| at.map(f64::from));
+        let [mut low, mut high] = [clip.low, clip.high].map(|at| at.map(f64::from));
+        if high[1] - low[1] > TALLEST {
+            let side = TALLEST * 0.5;
+            (low, high) = ([-side, low[1], -side], [side, low[1] + TALLEST, side]);
+        }
         let [x, y, z] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
         let center = [
             MIDDLE + x * cos + z * sin,

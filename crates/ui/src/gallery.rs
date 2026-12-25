@@ -422,14 +422,21 @@ impl Gallery {
         if let Some(chosen) = self.chosen.get(name) {
             return Some(chosen);
         }
-        let bare = matches!(name, "mainhand" | "body" | "collar" | "item" | "carried")
-            || self.kind == "shulker" && name == "color";
         let default = ["none", "plains"];
         let default = choices.iter().find(|way| default.contains(&way.as_str()));
         default
             .or(choices.first())
-            .filter(|_| !bare)
+            .filter(|_| !self.may_lack(name))
             .map(|way| way.as_str())
+    }
+
+    fn may_lack(&self, name: &str) -> bool {
+        match name {
+            "mainhand" | "body" | "carried" | "collar" => true,
+            "item" => self.kind.ends_with("item_frame"),
+            "color" => self.kind == "shulker",
+            _ => false,
+        }
     }
 
     fn armour(&self) -> Option<&str> {
@@ -713,7 +720,7 @@ impl McseedrApp {
                     continue;
                 }
                 let shown = gallery.shown_choice(name, choices).map(str::to_string);
-                let bare = matches!(*name, "mainhand" | "body" | "item" | "carried");
+                let bare = gallery.may_lack(name);
                 if choices.len() <= FEW && !bare && *name != "level" {
                     ui.add_space(6.0);
                     for choice in choices {
@@ -756,8 +763,7 @@ impl McseedrApp {
                     let label = egui::Label::new(egui::RichText::new(sentence(name)).size(12.0));
                     ui.add_sized(vec2(58.0, 26.0), label);
                 }
-                let bare = *name == "collar" || gallery.kind == "shulker";
-                if bare && swatch(ui, None, "None", shown.is_none()) {
+                if gallery.may_lack(name) && swatch(ui, None, "None", shown.is_none()) {
                     gallery.pick(name, None);
                 }
                 for (choice, [r, g, b]) in choices.iter().zip(DYE_COLORS) {

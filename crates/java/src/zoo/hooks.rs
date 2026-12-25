@@ -1,7 +1,8 @@
 use super::{Look, Shape, Shot, Thing, dress};
-use crate::jvm::space::{Grid, UNIT};
+use crate::jvm::space::{Grid, UNIT, place};
 use crate::jvm::{Call, Hook, Id, Outcome, Value, Vm};
-use mcseedr_core::ActorFinish as Finish;
+use crate::textures::{FONT, decode_png_raw};
+use mcseedr_core::{ActorFace, ActorFinish as Finish, ActorMesh};
 use std::sync::Arc;
 
 const FINISHES: &[(&str, Finish)] = &[
@@ -23,6 +24,8 @@ const FINISHES: &[(&str, Finish)] = &[
     ("RenderTypes.breezeWind", Finish::Blend),
     ("RenderTypes.energySwirl", Finish::Swirl),
     ("RenderTypes.endCrystalBeam", Finish::Cutout),
+    ("RenderTypes.lightning", Finish::Glow),
+    ("RenderTypes.textBackground", Finish::Blend),
 ];
 
 const TOOLS: &[(&str, &str)] = &[
@@ -55,6 +58,13 @@ const TOOLS: &[(&str, &str)] = &[
         "EntityRendererProvider$Context.getModelManager",
         "ModelManager",
     ),
+    ("EntityRendererProvider$Context.getFont", "Font"),
+    (
+        "EntityRendererProvider$Context.getEntityRenderDispatcher",
+        "EntityRenderDispatcher",
+    ),
+    ("EntityRenderDispatcher.cameraOrientation", "Quaternionf"),
+    ("FishingHook.getPlayerOwner", "Player"),
     (
         "BlockRenderDispatcher.getModelRenderer",
         "ModelBlockRenderer",
@@ -68,6 +78,7 @@ const TOOLS: &[(&str, &str)] = &[
     ("ItemModelShaper.getModelManager", "ModelManager"),
     ("ItemRenderer.resolveItemModel", "BakedModel"),
     ("ItemRenderer.getModel", "BakedModel"),
+    ("BakedModel.getTransforms", "ItemTransforms"),
     ("Minecraft.getInstance", "Minecraft"),
     ("Minecraft.getItemInHandRenderer", "ItemInHandRenderer"),
     ("Minecraft.getItemRenderer", "ItemRenderer"),
@@ -107,7 +118,13 @@ const HOOKS: &[(&str, &str, Hook)] = &[
         "",
         block_drawn,
     ),
+    (
+        "OrderedSubmitNodeCollector.submitMovingBlock",
+        "",
+        moving_block,
+    ),
     ("ModelBlockRenderer.renderModel", "", block_drawn),
+    ("ModelBlockRenderer.tesselateBlock", "", block_drawn),
     ("BlockModelShaper.getBlockModel", "", given),
     ("BlockRenderDispatcher.getBlockModel", "", given),
     (
@@ -124,7 +141,7 @@ const HOOKS: &[(&str, &str, Hook)] = &[
     ("VertexConsumer.setUv2", "", itself),
     ("VertexConsumer.setLight", "", itself),
     ("VertexConsumer.setOverlay", "", itself),
-    ("VertexConsumer.setNormal", "", itself),
+    ("VertexConsumer.setNormal", "normal", point),
     ("VertexConsumer.setLineWidth", "", itself),
     ("VertexConsumer.endVertex", "", nothing),
     ("BlockModelRenderState.isEmpty", "", hides),
@@ -134,7 +151,16 @@ const HOOKS: &[(&str, &str, Hook)] = &[
     ("BlockModelResolver.update", "", shows_block),
     ("BlockModelResolver.updateForItemFrame", "", shows_frame),
     ("BlockRenderDispatcher.renderSingleBlock", "", block_drawn),
+    ("OrderedSubmitNodeCollector.submitText", "2", written),
+    ("OrderedSubmitNodeCollector.submitTextBackground", "", plate),
+    ("Font.drawInBatch", "0", written),
+    ("Font.split", "", lines),
+    ("Font.width", "", width),
     ("ItemStackRenderState.isEmpty", "", hides),
+    ("ItemStackRenderState.getModelBoundingBox", "", lying),
+    ("ItemEntityRenderer.calculateModelBoundingBox", "", lying),
+    ("ItemStackRenderState.transform", "", halved),
+    ("ItemTransforms.getTransform", "", halved),
     ("ItemStackRenderState.submit", "", item_drawn),
     ("ItemStackRenderState.render", "", item_drawn),
     ("ItemModelResolver.updateForLiving", "", shows_item),
@@ -187,6 +213,17 @@ pub(super) fn install(vm: &mut Vm) {
 
 fn nothing(_: &mut Vm, _: Call, _: &[Value]) -> Outcome {
     Ok(Value::NULL)
+}
+
+fn lying(vm: &mut Vm, _: Call, _: &[Value]) -> Outcome {
+    let sides = [-0.25, -0.125, -0.015625, 0.25, 0.375, 0.015625];
+    Ok(vm.build("AABB.<init>", &sides.map(Value::Double)))
+}
+
+fn halved(vm: &mut Vm, _: Call, _: &[Value]) -> Outcome {
+    let (transform, half) = (vm.make("ItemTransform"), vm.vector([0.5; 3]));
+    vm.store(transform, "ItemTransform.scale", half);
+    Ok(transform)
 }
 
 fn wet(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
@@ -343,7 +380,8 @@ fn top(vm: &mut Vm, args: &[Value]) -> Grid {
 fn look(vm: &mut Vm, kind: Value, args: &[Value]) -> Option<Look> {
     let (label, given) = vm.tagged(kind)?;
     let (_, finish) = FINISHES.iter().find(|(key, _)| *key == label)?;
-    let (picture, rest) = (*given.first()?, given[1..].to_vec());
+    let picture = given.first().copied();
+    let rest: Vec<Value> = given.iter().skip(1).copied().collect();
     let floats = |values: &[Value]| -> Vec<f32> {
         let floats = values
             .iter()
@@ -368,10 +406,11 @@ fn look(vm: &mut Vm, kind: Value, args: &[Value]) -> Option<Look> {
     let light = ints.first().copied().unwrap_or(0);
     let glows = matches!(finish, Finish::Glow | Finish::Swirl);
     Some(Look {
-        sheet: path(vm, picture),
+        sheet: picture.map_or_else(|| "white".into(), |picture| path(vm, picture)),
         finish: *finish,
         tint,
         bright: light & 0xff >= 0xf0 || glows,
+        flat: false,
         scroll,
         order: vm.stage.order,
     })
@@ -440,7 +479,8 @@ fn buffer(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
 fn shape_of(vm: &mut Vm, id: Id) -> Option<&mut Shape> {
     if vm.stage.shapes.iter().all(|shape| shape.owner != id) {
         let kind = vm.stage.consumers.get(&id).copied()?;
-        let look = look(vm, kind, &[])?;
+        let mut look = look(vm, kind, &[])?;
+        look.flat = true;
         vm.stage.shapes.push(Shape {
             owner: id,
             look,
@@ -454,11 +494,15 @@ fn point(vm: &mut Vm, call: Call, args: &[Value]) -> Outcome {
     let numbers: Vec<f32> = args[1..].iter().map(|arg| arg.float()).collect();
     if let Some(shape) = shape_of(vm, args[0].id()) {
         match (call.label, &numbers[..]) {
-            ("vertex", [x, y, z]) => shape.points.push(([*x, *y, *z], [0.0; 2])),
+            ("vertex", [x, y, z]) => shape.points.push(([*x, *y, *z], [0.5; 2])),
             ("uv", [u, v]) => {
                 if let Some((_, uv)) = shape.points.last_mut() {
                     *uv = [*u, *v];
                 }
+            }
+            ("normal", [_, up, _]) => shape.look.flat &= *up > 0.99,
+            ("color", [_]) if shape.points.len() == 1 => {
+                shape.look.tint = args[1].int() as u32;
             }
             ("color", [red, green, blue, alpha]) if shape.points.len() == 1 => {
                 let color = [*alpha, *red, *green, *blue].map(|part| part as u8);
@@ -477,6 +521,111 @@ fn shape_drawn(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
     let consumer = consumer(vm, *kind);
     let pose = vm.ask(*stack, "PoseStack.last", &[])?;
     vm.apply(shape.id(), &[pose, consumer])?;
+    Ok(Value::NULL)
+}
+
+fn glyphs(vm: &mut Vm, text: &str) -> Vec<(usize, f32)> {
+    if vm.stage.glyphs.is_empty() {
+        let file = vm.file(&format!("assets/minecraft/{FONT}"));
+        let font = file.and_then(|data| decode_png_raw(&data));
+        let (side, pixels) = font.map_or((0, Vec::new()), |(width, _, rgba)| (width, rgba));
+        let cell = side / 16;
+        let filled = |glyph: usize, column: usize| {
+            let (left, top) = (glyph % 16 * cell + column, glyph / 16 * cell);
+            (top..top + cell).any(|row| pixels[(row * side + left) * 4 + 3] > 0)
+        };
+        let wide = |glyph: usize| {
+            let last = (0..cell).rev().find(|column| filled(glyph, *column));
+            last.map_or(4.0, |last| (last + 1) as f32 * 8.0 / cell as f32 + 1.0)
+        };
+        vm.stage.glyphs = (0..128).map(wide).collect();
+    }
+    let known = text.bytes().filter(u8::is_ascii).map(usize::from);
+    known.map(|glyph| (glyph, vm.stage.glyphs[glyph])).collect()
+}
+
+fn lines(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
+    Ok(vm.series(vec![args[1]]))
+}
+
+fn width(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
+    let text = named(vm, args, "text").unwrap_or_default();
+    let wide: f32 = glyphs(vm, &text).into_iter().map(|(_, wide)| wide).sum();
+    Ok(Value::Int(wide as i32))
+}
+
+fn flat(vm: &mut Vm, args: &[Value], sheet: &str, tint: Value, faces: Vec<ActorFace>) {
+    let grid = args.iter().find_map(|arg| vm.matrix(*arg));
+    let grid = grid.unwrap_or_else(|| top(vm, args));
+    let place = |face: ActorFace| ActorFace {
+        corners: face.corners.map(|corner| place(&grid, corner)),
+        ..face
+    };
+    let faces = faces.into_iter().map(place).collect();
+    let finish = match sheet {
+        FONT => Finish::Cutout,
+        _ => Finish::Blend,
+    };
+    let look = Look {
+        sheet: sheet.into(),
+        finish,
+        tint: tint.int() as u32,
+        bright: false,
+        flat: true,
+        scroll: [0.0; 2],
+        order: 0,
+    };
+    let mesh = Arc::new(ActorMesh { parts: 1, faces });
+    vm.stage.shots.push(Shot::Shape { mesh, look });
+}
+
+fn panel([left, top, right, bottom]: [f32; 4], [u, v, u1, v1]: [f32; 4], lift: f32) -> ActorFace {
+    ActorFace {
+        part: 0,
+        corners: [
+            [left, top, lift],
+            [left, bottom, lift],
+            [right, bottom, lift],
+            [right, top, lift],
+        ],
+        uv: [[u, v], [u, v1], [u1, v1], [u1, v]],
+    }
+}
+
+fn kinds(args: &[Value]) -> (Vec<f32>, Vec<Value>) {
+    let floats = args.iter().filter(|arg| matches!(arg, Value::Float(_)));
+    let ints = args.iter().filter(|arg| matches!(arg, Value::Int(_)));
+    (
+        floats.map(|arg| arg.float()).collect(),
+        ints.copied().collect(),
+    )
+}
+
+fn written(vm: &mut Vm, call: Call, args: &[Value]) -> Outcome {
+    let text = named(vm, args, "text").unwrap_or_default();
+    let (floats, ints) = kinds(args);
+    let tint = ints[call.label.parse::<usize>().unwrap_or(0)];
+    let (mut left, top) = (floats[0], floats[1]);
+    let mut faces = Vec::new();
+    for (glyph, wide) in glyphs(vm, &text) {
+        let ink = wide - 1.0;
+        let (u, v) = ((glyph % 16) as f32 / 16.0, (glyph / 16) as f32 / 16.0);
+        if glyph != usize::from(b' ') {
+            let side = [left, top, left + ink, top + 8.0];
+            faces.push(panel(side, [u, v, u + ink / 128.0, v + 1.0 / 16.0], 0.02));
+        }
+        left += wide;
+    }
+    flat(vm, args, FONT, tint, faces);
+    Ok(Value::NULL)
+}
+
+fn plate(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
+    let (floats, ints) = kinds(args);
+    if let [left, top, right, bottom] = floats[..] {
+        let face = panel([left, top, right, bottom], [0.5; 4], 0.0);
+        flat(vm, args, "white", ints[0], vec![face]);
+    }
     Ok(Value::NULL)
 }
 
@@ -551,6 +700,11 @@ fn block_drawn(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
         vm.stage.shots.push(Shot::Block { block, grid });
     }
     Ok(Value::NULL)
+}
+
+fn moving_block(vm: &mut Vm, call: Call, args: &[Value]) -> Outcome {
+    let block = vm.fetch(args[2], "MovingBlockRenderState.blockState");
+    block_drawn(vm, call, &[args[0], args[1], block])
 }
 
 fn item_of(vm: &mut Vm, stack: Value) -> Option<Arc<str>> {
@@ -663,6 +817,7 @@ fn gear_look(layer: &str, asset: &str) -> Look {
         finish: Finish::Cutout,
         tint: u32::MAX,
         bright: false,
+        flat: false,
         scroll: [0.0; 2],
         order: 1,
     }

@@ -3166,29 +3166,28 @@ fn cmd_entities(args: &EntityArgs) -> Result<()> {
     } else {
         args.look.clone()
     };
-    let clips: Vec<_> = looks
-        .iter()
-        .map(|look| textures.mob_clip(look, Motion::Still))
-        .map(|clip| clip.filter(|clip| !clip.layers.is_empty()))
-        .collect();
-    let shown = looks.iter().zip(&clips);
-    let empty: Vec<&String> = shown
-        .filter_map(|(look, clip)| clip.is_none().then_some(look))
-        .collect();
-    if empty.len() == looks.len() {
+    let (mut drawn, mut empty) = (Vec::new(), Vec::new());
+    for look in &looks {
+        let clip = textures.mob_clip(look, Motion::Still);
+        match clip.filter(|clip| !clip.layers.is_empty()) {
+            Some(clip) => drawn.push((look, clip)),
+            None => empty.push(look),
+        }
+    }
+    if drawn.is_empty() {
         bail!("no mob models could be read from {}", jar.display());
     }
-    let columns = ((looks.len() as f64).sqrt().ceil() as usize).max(4);
-    let (tall, rows) = (cell + LABEL_HEIGHT, looks.len().div_ceil(columns));
+    let columns = ((drawn.len() as f64).sqrt().ceil() as usize).max(4);
+    let (tall, rows) = (cell + LABEL_HEIGHT, drawn.len().div_ceil(columns));
     let (width, height) = (columns * cell, rows * tall);
     if let Some(out) = &args.out {
-        let faces: Vec<_> = clips
+        let faces: Vec<_> = drawn
             .par_iter()
-            .map(|clip| render_mob(&textures.atlas, clip.as_ref()?, cell))
+            .map(|(_, clip)| render_mob(&textures.atlas, clip, cell))
             .collect();
         let mut sheet = SHEET_COLOR.repeat(width * height);
         let font = jar_pictures(&jar, &[&["font/ascii"]]).pop().flatten();
-        for (index, (look, face)) in looks.iter().zip(&faces).enumerate() {
+        for (index, ((look, _), face)) in drawn.iter().zip(&faces).enumerate() {
             let (left, top) = (index % columns * cell, index / columns * tall);
             let pixels = face.iter().flat_map(|face| face.as_chunks::<4>().0);
             for (at, [r, g, b, a]) in pixels.enumerate() {
@@ -3210,11 +3209,9 @@ fn cmd_entities(args: &EntityArgs) -> Result<()> {
         write_png(out, width as u32, height as u32, &sheet)?;
     }
     if args.json {
-        let shown = looks.iter().zip(&clips).enumerate();
-        let entries = shown.filter_map(|(index, (look, clip))| {
-            let clip = clip.as_ref()?;
+        let entries = drawn.iter().enumerate().map(|(index, (look, clip))| {
             let faces: usize = clip.layers.iter().map(|layer| layer.mesh.faces.len()).sum();
-            Some(serde_json::json!({
+            serde_json::json!({
                 "look": look,
                 "row": index / columns,
                 "column": index % columns,
@@ -3222,7 +3219,7 @@ fn cmd_entities(args: &EntityArgs) -> Result<()> {
                 "faces": faces,
                 "low": clip.low,
                 "high": clip.high,
-            }))
+            })
         });
         let info = serde_json::json!({
             "version": entry.id,
@@ -3238,7 +3235,7 @@ fn cmd_entities(args: &EntityArgs) -> Result<()> {
     println!(
         "Java {} mobs: {} looks drawn from {}",
         entry.id,
-        looks.len() - empty.len(),
+        drawn.len(),
         jar.display()
     );
     for look in empty {

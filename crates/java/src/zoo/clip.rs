@@ -13,6 +13,7 @@ const TICKS: f32 = 20.0;
 const ROOM: usize = 200_000;
 const LEATHER: u32 = 0xffa0_6540;
 const ROUND: usize = 24;
+const TURN: usize = 126;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Motion {
@@ -27,6 +28,7 @@ pub(super) struct Piece {
     sheet: [u32; 4],
     finish: ActorFinish,
     bright: bool,
+    flat: bool,
     scroll: [f32; 2],
     order: i32,
     loose: bool,
@@ -103,7 +105,8 @@ pub(super) fn moment(motion: Motion, frame: usize) -> Moment {
 impl Track {
     fn takes(&self, piece: &Piece) -> bool {
         let first = &self.first;
-        (first.sheet, first.finish, first.bright) == (piece.sheet, piece.finish, piece.bright)
+        let kind = |one: &Piece| (one.sheet, one.finish, one.bright, one.flat);
+        kind(first) == kind(piece)
             && (Arc::ptr_eq(&first.mesh, &piece.mesh) || first.loose && piece.loose)
     }
 
@@ -169,6 +172,7 @@ impl Track {
             finish: self.first.finish,
             tints,
             bright: self.first.bright,
+            flat: self.first.flat,
             scroll: [speed(0), speed(1)],
         }
     }
@@ -197,6 +201,7 @@ impl Zoo {
         let ends = match motion {
             Motion::Still => 1..2,
             _ if cage.is_some() => ROUND..ROUND + 1,
+            _ if look.split('[').next() == Some("item") => TURN..TURN + 1,
             Motion::Idle => 150..190,
             Motion::Walk => 60..100,
         };
@@ -282,6 +287,7 @@ impl Zoo {
                 sheet: textures.sheet(path)?,
                 finish: look.finish,
                 bright: look.bright,
+                flat: look.flat,
                 scroll: look.scroll,
                 order: look.order,
                 loose: false,
@@ -323,6 +329,7 @@ impl Zoo {
             sheet: prop.sheet,
             finish: prop.finish,
             bright: false,
+            flat: false,
             scroll: [0.0; 2],
             order: 0,
             loose: false,
@@ -423,6 +430,7 @@ impl Zoo {
             finish: ActorFinish::Cutout,
             tint: u32::MAX,
             bright: false,
+            flat: false,
             scroll: [0.0; 2],
             order: 0,
         };
@@ -505,6 +513,7 @@ pub(crate) fn banner(look: &str, textures: &BlockTextures) -> Option<ActorClip> 
         finish,
         tints: vec![tint],
         bright: false,
+        flat: false,
         scroll: [0.0; 2],
     };
     let wood = sheet(&["banner/banner_base", "banner_base"])?;

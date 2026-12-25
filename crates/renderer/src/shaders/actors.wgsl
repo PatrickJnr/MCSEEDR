@@ -3,6 +3,7 @@ const ACTOR_CULLED: u32 = 1u;
 const ACTOR_BRIGHT: u32 = 2u;
 const ACTOR_GLOWS: u32 = 4u;
 const ACTOR_WRAPS: u32 = 8u;
+const ACTOR_FLAT: u32 = 16u;
 
 @group(3) @binding(0) var<storage, read> bones: array<vec4<f32>>;
 
@@ -93,7 +94,8 @@ fn vs_actor(in: ActorVertex) -> ActorSurface {
     let flags = in.pose.w;
     let glows = (flags & ACTOR_GLOWS) != 0u;
     let bright = (flags & ACTOR_BRIGHT) != 0u;
-    let shade = vec4<f32>(select(lamp_shade(at.normal), 1.0, glows), 1.0, 0.0, select(0.0, 0.6, bright));
+    let even = glows || (flags & ACTOR_FLAT) != 0u;
+    let shade = vec4<f32>(select(lamp_shade(at.normal), 1.0, even), 1.0, 0.0, select(0.0, 0.6, bright));
     let light = vec2<f32>(in.turn.z, select(in.turn.w, 1.0, bright && !EFFECTS));
     let seen = emit_surface(at.rel, at.texel, unpack4x8unorm(in.pose.z), shade, light, KIND_PLAIN, in.place.w);
     var out: ActorSurface;
@@ -148,7 +150,9 @@ fn fs_actor_blend(in: ActorSurface) -> @location(0) vec4<f32> {
     if (alpha < 0.1) {
         discard;
     }
-    return vec4<f32>(terrain_colour(actor_surface(in), texel).rgb, alpha * in.fade);
+    let shade = luma(texel.rgb * in.color.rgb);
+    let cover = select(alpha, mix(1.0 - pow(1.0 - alpha, 2.2), alpha, shade), EFFECTS);
+    return vec4<f32>(terrain_colour(actor_surface(in), texel).rgb, cover * in.fade);
 }
 
 @fragment

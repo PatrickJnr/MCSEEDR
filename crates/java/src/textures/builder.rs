@@ -754,6 +754,8 @@ impl Builder {
                 found.extend(data.map(|data| (path, data)));
             }
         }
+        let font = self.read_asset_rel(&[format!("assets/minecraft/{FONT}"), FONT.to_string()]);
+        found.extend(font.map(|data| (FONT.to_string(), data)));
         let decode = |files: &[(String, Vec<u8>)]| -> Vec<(String, Image)> {
             let images = files.iter().filter_map(|(path, data)| {
                 let (width, height, rgba) = decode_png_raw(data)?;
@@ -775,6 +777,12 @@ impl Builder {
             let done = jobs.into_iter().filter_map(|job| job.join().ok());
             done.flatten().collect()
         });
+        let white = Image {
+            width: 16,
+            height: 16,
+            rgba: vec![255; 16 * 16 * 4],
+        };
+        images.push(("white".to_string(), white));
         let places = loop {
             let sizes: Vec<_> = images
                 .iter()

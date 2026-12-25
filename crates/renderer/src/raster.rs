@@ -362,11 +362,14 @@ fn blend_over(under: &mut [u8], color: [f32; 4]) {
 }
 
 fn add_glow(under: &mut [u8], [r, g, b, alpha]: [f32; 4]) {
-    let light = [r, g, b].map(|value| (value * alpha * 255.0) as u8);
-    for (channel, light) in under.iter_mut().zip(light) {
-        *channel = channel.saturating_add(light);
+    let seen = f32::from(under[3]) / 255.0;
+    let light = [r, g, b].map(|value| value * alpha * 255.0);
+    let lit: [f32; 3] = std::array::from_fn(|at| f32::from(under[at]) * seen + light[at]);
+    let total = lit.into_iter().fold(seen * 255.0, f32::max).min(255.0);
+    for (channel, lit) in under.iter_mut().zip(lit) {
+        *channel = (lit * 255.0 / total.max(1.0)).min(255.0) as u8;
     }
-    under[3] = under[3].max(light.into_iter().fold(0, u8::max));
+    under[3] = total as u8;
 }
 
 struct Canvas {

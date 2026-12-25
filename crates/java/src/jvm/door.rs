@@ -232,6 +232,14 @@ impl Vm {
         Value::Ref(self.literal(text))
     }
 
+    pub(crate) fn series(&mut self, items: Vec<Value>) -> Value {
+        Value::Ref(self.put(Object::List(items)))
+    }
+
+    pub(crate) fn vector(&mut self, parts: [f32; 3]) -> Value {
+        Value::Ref(self.put(Object::Vector(parts)))
+    }
+
     pub(crate) fn boxed(&mut self, value: Value) -> Value {
         self.fit(value, b'L')
     }

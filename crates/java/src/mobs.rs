@@ -356,6 +356,7 @@ pub(crate) fn spawner_look(block: &str, tag: &Compound) -> Option<String> {
 mod tests {
     use super::*;
     use chunker_nbt::List;
+    use mcseedr_core::place_point;
 
     #[test]
     fn saved_mobs_become_look_names() {
@@ -411,14 +412,21 @@ mod tests {
             };
             let kinds = textures.mob_kinds();
             assert!(kinds.len() > 100, "{version} {}", kinds.len());
-            let empty: Vec<&String> = kinds
-                .iter()
-                .filter(|kind| {
-                    let clip = textures.mob_clip(kind, Motion::Still);
-                    clip.is_none_or(|clip| clip.layers.is_empty() || clip.high[1] <= clip.low[1])
-                })
-                .collect();
-            eprintln!("{version} {} kinds, empty {empty:?}", kinds.len());
+            for kind in &kinds {
+                let bare = ["area_effect_cloud", "interaction", "marker"].contains(&&**kind);
+                let clip = textures.mob_clip(kind, Motion::Still);
+                let seen =
+                    clip.is_some_and(|clip| !clip.layers.is_empty() && clip.high[1] > clip.low[1]);
+                assert_eq!(seen, !bare, "{version} {kind}");
+            }
+            let bobber = textures.mob_clip("fishing_bobber", Motion::Still).unwrap();
+            let [face] = bobber.layers[0].mesh.faces[..] else {
+                panic!("{version} bobber");
+            };
+            let bone = &bobber.layers[0].bones[0];
+            let [a, b, c, _] = face.corners.map(|corner| place_point(bone, corner));
+            let across = (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]);
+            assert!(across > 0.0 && bobber.layers[0].flat, "{version} {face:?}");
             let cow = textures.mob_clip("cow", Motion::Idle).unwrap();
             assert!((150..190).contains(&cow.frames), "{version} {}", cow.frames);
             assert!(

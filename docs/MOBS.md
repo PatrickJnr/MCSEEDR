@@ -2,7 +2,7 @@
 
 MCSEEDR ships no mob models, textures or animations. Everything comes from the Minecraft client jar of the selected version: a small Java interpreter runs the game's own renderer classes and the app records what they draw. A cow in Java 1.18 therefore looks like a cow in 1.18, and a cold cow in 26.3 looks like the cold cow of 26.3.
 
-![Every entity of Java 26.3 as the game draws it](images/all-mobs.png)
+![Every entity of Java 26.3 as the game draws it](images/all-mobs.jpg)
 
 ## How a mob is read
 
@@ -21,7 +21,8 @@ A look is the entity name with choices in brackets, for example `cow[variant=col
 |---|---|
 | Kind and colour | `variant`, `color`, `markings`, `pattern`, `size`, `biome`, `job`, `level`, `wood` |
 | State | `baby`, `sitting`, `sleeping`, `angry`, `sheared`, `tame`, `charged`, `open`, `rolled_up`, `cracks`, `walking` |
-| Gear | `mainhand`, `head`, `chest`, `legs`, `feet`, `body`, `saddle`, `collar`, `carried`, `item` |
+| Gear | `mainhand`, `head`, `chest`, `legs`, `feet`, `body`, `saddle`, `collar`, `carried` |
+| Contents | `item`, `block`, `text` for dropped items, frames, falling blocks and displays |
 
 Mobs in generated chunks get their look from the entity data that the terrain generator writes: villager type, cat and horse variants, item frame contents, saddles and passengers. Two more looks exist for blocks that show something from the entity renderers: `banner/...` for banners and `spawner/<mob>` for the small spinning mob inside a spawner.
 
@@ -53,8 +54,9 @@ python tools/names.py --check
 
 ## Limits
 
-- Some types have no picture: area effect cloud, interaction and marker have no model in the game, item, block and text display, dropped item, falling block and ominous item spawner only show another item, block or text, and lightning bolts are not drawn. None of them appears in freshly generated chunks.
-- A fishing bobber needs a player in 1.21.1 and older and stays empty there.
+- Area effect cloud, interaction and marker have no model in the game, so they have no picture. The command names them, the app leaves them out.
+- A fishing bobber is shown without its line, because the line needs a player at the other end.
+- Text displays show one of four sample words. The game takes the text from the entity data, which only commands create.
 - Bows and crossbows are shown at rest, not drawn.
 - Item frames and paintings that hang on a floor or a ceiling are drawn upright.
 - Resource packs change the textures of mobs, not their models.

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 const CULLED: u32 = 1;
 const BRIGHT: u32 = 2;
+const FLAT: u32 = 16;
 const GLOWS: u32 = 4;
 const WRAPS: u32 = 8;
 const LEAST_PIXELS: f64 = 1.5;
@@ -259,7 +260,7 @@ fn entry(layer: &ActorLayer, rank: usize, clip: &ActorClip, time: f64) -> ActorP
             pose(first),
             pose(second),
             u32::from_le_bytes(tint),
-            flags | if layer.bright { BRIGHT } else { 0 },
+            flags | if layer.bright { BRIGHT } else { 0 } | if layer.flat { FLAT } else { 0 },
         ],
         sheet: layer.sheet.map(|side| side as f32),
         motion: [part, u, v, rank as f32],
@@ -496,11 +497,15 @@ mod tests {
             finish: ActorFinish::Swirl,
             tints: vec![[1, 2, 3, 4]],
             bright: true,
+            flat: true,
             scroll: [0.2, 0.0],
         };
         let clip = ActorClip::new(vec![layer], 4, 0.4);
         let place = entry(&clip.layers[0], 3, &clip, 0.75);
-        assert_eq!(place.pose, [6, 0, 0x0403_0201, GLOWS | WRAPS | BRIGHT]);
+        assert_eq!(
+            place.pose,
+            [6, 0, 0x0403_0201, GLOWS | WRAPS | BRIGHT | FLAT]
+        );
         assert!((place.motion[0] - 0.5).abs() < 1e-4, "{:?}", place.motion);
         assert!((place.motion[1] - 0.15).abs() < 1e-6 && place.motion[3] == 3.0);
         let phases = [phase_of([1.5, 64.0, 2.5]), phase_of([1.5, 64.0, 3.5])];
