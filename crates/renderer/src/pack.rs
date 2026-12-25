@@ -18,6 +18,16 @@ pub(crate) const KIND_CULLED: u8 = 16;
 pub(crate) const KIND_GLOW: u8 = 17;
 pub(crate) const LEAF_SWAY: u8 = 30;
 pub(crate) const WATER_DEPTH_SPAN: f32 = 16.0;
+pub(crate) const MOST_SECTIONS: usize = 64;
+pub(crate) const FACINGS: [(usize, f32); 7] = [
+    (0, 1.0),
+    (2, 1.0),
+    (0, -1.0),
+    (2, -1.0),
+    (1, 1.0),
+    (1, 0.0),
+    (1, -1.0),
+];
 const SECTION_HEIGHT: f32 = 16.0;
 
 #[repr(C)]
@@ -36,8 +46,6 @@ pub struct Section {
     pub low: [f32; 3],
     pub high: [f32; 3],
     pub hidden_by: u64,
-    pub solid: [u32; 2],
-    pub cutout: [u32; 2],
     pub water: [u32; 2],
 }
 
@@ -65,6 +73,8 @@ pub struct PackedMesh {
     pub mobs: Vec<MobSpot>,
     pub sprays: Vec<SpraySpot>,
     pub sections: Vec<Section>,
+    pub solid: Vec<u32>,
+    pub cutout: Vec<u32>,
     pub blend: [u32; 2],
     pub water_level: [f32; 2],
 }
@@ -172,6 +182,21 @@ fn quads(mesh: &GpuMesh) -> impl Iterator<Item = [Vertex; 4]> + '_ {
     })
 }
 
+fn facing(corners: &[BlockVertex; 4]) -> usize {
+    let [a, b, c, d] = corners.map(|vertex| vertex.position);
+    let across: [f32; 3] = std::array::from_fn(|axis| c[axis] - a[axis]);
+    let other: [f32; 3] = std::array::from_fn(|axis| d[axis] - b[axis]);
+    let normal: [f32; 3] = std::array::from_fn(|axis| {
+        let (next, last) = ((axis + 1) % 3, (axis + 2) % 3);
+        across[next] * other[last] - across[last] * other[next]
+    });
+    let length = normal.iter().map(|part| part * part).sum::<f32>().sqrt();
+    let toward = |(axis, sign): &(usize, f32)| normal[*axis] * sign > 0.9999 * length;
+    let slanted = FACINGS.iter().position(|(_, sign)| *sign == 0.0);
+    let found = FACINGS.iter().position(toward).or(slanted);
+    found.unwrap_or_default()
+}
+
 impl PackedMesh {
     pub fn new(mesh: &GpuChunkMesh, solid: &SolidTiles) -> Self {
         let mut found: Vec<LayeredQuad> =
@@ -206,7 +231,10 @@ impl PackedMesh {
     }
 
     pub(crate) fn grouped(mut quads: Vec<LayeredQuad>, hidden_by: impl Fn(i32) -> u64) -> Self {
-        quads.sort_by_key(|(layer, section, _)| (*layer, *section));
+        quads.sort_by_cached_key(|(layer, section, corners)| {
+            let turned = matches!(layer, Layer::Solid | Layer::Cutout);
+            (*layer, if turned { facing(corners) } else { 0 }, *section)
+        });
         let mut blend = [quads.len() as u32, 0];
         let mut found: Vec<(i32, Section)> = Vec::new();
         for (index, (layer, id, corners)) in quads.iter().enumerate() {
@@ -232,17 +260,29 @@ impl PackedMesh {
                     section.high[axis] = section.high[axis].max(vertex.position[axis]);
                 }
             }
-            let range = match layer {
-                Layer::Solid => &mut section.solid,
-                Layer::Cutout => &mut section.cutout,
-                _ => &mut section.water,
-            };
-            if range[1] == 0 {
-                range[0] = index as u32;
+            if *layer == Layer::Water {
+                if section.water[1] == 0 {
+                    section.water[0] = index as u32;
+                }
+                section.water[1] += 1;
             }
-            range[1] += 1;
         }
+        debug_assert!(found.len() <= MOST_SECTIONS);
+        let table = |wanted: Layer| {
+            let mut ends = vec![0; FACINGS.len() * found.len() + 1];
+            ends[0] = quads.partition_point(|(layer, ..)| *layer < wanted) as u32;
+            for (_, id, corners) in quads.iter().filter(|(layer, ..)| *layer == wanted) {
+                let section = found.partition_point(|(known, _)| known < id);
+                ends[facing(corners) * found.len() + section + 1] += 1;
+            }
+            for index in 1..ends.len() {
+                ends[index] += ends[index - 1];
+            }
+            ends
+        };
         Self {
+            solid: table(Layer::Solid),
+            cutout: table(Layer::Cutout),
             water_level: widest_level(&quads),
             sections: found.into_iter().map(|(_, section)| section).collect(),
             blocks: quads
@@ -270,6 +310,7 @@ impl PackedMesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voxel::FACES;
 
     fn square(y: f32, uv: f32, kind: u8) -> [Vertex; 4] {
         [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, z]| Vertex {
@@ -278,6 +319,24 @@ mod tests {
             kind,
             ..Vertex::default()
         })
+    }
+
+    #[test]
+    fn quads_know_which_way_they_face() {
+        for (direction, face) in FACES.iter().enumerate() {
+            let corners = face.corners.map(|position| BlockVertex {
+                position,
+                ..BlockVertex::default()
+            });
+            let sign = if direction % 2 == 0 { 1.0 } else { -1.0 };
+            assert_eq!(FACINGS[facing(&corners)], (direction / 2, sign));
+        }
+        let slope = [[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+        let slope = slope.map(|position| BlockVertex {
+            position,
+            ..BlockVertex::default()
+        });
+        assert_eq!(FACINGS[facing(&slope)].1, 0.0);
     }
 
     #[test]
@@ -304,9 +363,15 @@ mod tests {
         let [low, high] = packed.sections[..] else {
             panic!("expected two sections");
         };
-        assert_eq!((low.solid, low.cutout), ([0, 1], [2, 1]));
+        let filled = |table: &[u32]| -> Vec<(usize, u32)> {
+            let sizes = table.windows(2).map(|pair| pair[1] - pair[0]);
+            sizes.enumerate().filter(|(_, size)| *size > 0).collect()
+        };
+        assert_eq!(high.water[1], 0);
+        assert_eq!(filled(&packed.solid), [(2 * 6, 1), (2 * 6 + 1, 1)]);
+        assert_eq!(filled(&packed.cutout), [(2 * 6, 1)]);
+        assert_eq!((packed.solid[0], packed.cutout[0]), (0, 2));
         assert_eq!((low.low, low.high), ([0.0, 2.0, 0.0], [1.0, 8.0, 1.0]));
-        assert_eq!((high.solid, high.cutout[1]), ([1, 1], 0));
         assert_eq!((low.water, packed.blend), ([3, 1], [4, 1]));
         assert_eq!(packed.water_level, [8.0, 1.0]);
         let flipped = &packed.blocks[4..8];

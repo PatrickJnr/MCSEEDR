@@ -413,8 +413,11 @@ mod tests {
         let real = [(-2, 1), (-1, 1), (-2, 2), (-1, 2)].map(|(x, z)| mesh_id(0, x, z));
         assert_eq!(ids, real);
         assert!(mesh.sections.iter().all(|part| part.water[1] == 1));
-        assert_eq!(mesh.sections[1].solid[1], 0);
-        assert_eq!(mesh.sections[0].solid[1], 1 + 4);
+        let solid = |section: usize| -> u32 {
+            let rows = mesh.solid.windows(2).skip(section).step_by(4);
+            rows.map(|pair| pair[1] - pair[0]).sum()
+        };
+        assert_eq!([solid(0), solid(1)], [1 + 4, 0]);
         assert!((mesh.water_level[1] - 1024.0).abs() < 4.0);
         assert_eq!(mesh.water_level[0], 62.0);
         assert_eq!(mesh.sections[1].low[1], 62.0);

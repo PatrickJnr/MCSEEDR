@@ -14,6 +14,7 @@ enum Act {
     Pull([f32; 4]),
     Wheel([f32; 3]),
     Key(String),
+    Hold(String, u32),
     Text(String),
     Wait(u32),
 }
@@ -58,7 +59,8 @@ impl Act {
                     modifiers: egui::Modifiers::NONE,
                 }],
             ],
-            Self::Key(name) => {
+            Self::Key(name) => Self::Hold(name.clone(), 0).frames(),
+            Self::Hold(name, frames) => {
                 let (modifiers, name) = match name.strip_prefix("Ctrl+") {
                     Some(name) => (egui::Modifiers::COMMAND | egui::Modifiers::CTRL, name),
                     None => (egui::Modifiers::NONE, name.as_str()),
@@ -74,10 +76,13 @@ impl Act {
                     repeat: false,
                     modifiers,
                 };
-                vec![
-                    vec![Event::ModifiersChanged(modifiers), event(true)],
-                    vec![event(false), Event::ModifiersChanged(egui::Modifiers::NONE)],
-                ]
+                let mut script = vec![vec![Event::ModifiersChanged(modifiers), event(true)]];
+                script.resize(1 + *frames as usize, Vec::new());
+                script.push(vec![
+                    event(false),
+                    Event::ModifiersChanged(egui::Modifiers::NONE),
+                ]);
+                script
             }
             Self::Text(text) => vec![vec![Event::Text(text.clone())]],
             Self::Wait(frames) => vec![Vec::new(); *frames as usize],

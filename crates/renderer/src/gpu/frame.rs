@@ -1,5 +1,6 @@
 use crate::camera::{Camera, normalize};
 use crate::light::Lightmap;
+use crate::pack::FACINGS;
 use crate::water::WaterParams;
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::Dimension;
@@ -205,7 +206,28 @@ pub(super) struct Cascade {
     radius: f64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Viewer {
+    At([f64; 3]),
+    Toward([f64; 3]),
+}
+
+impl Viewer {
+    pub(super) fn facings(self, low: [f64; 3], high: [f64; 3]) -> u8 {
+        let seen = |(axis, sign): (usize, f32)| match self {
+            _ if sign == 0.0 => true,
+            Self::At(eye) if sign > 0.0 => eye[axis] > low[axis],
+            Self::At(eye) => eye[axis] < high[axis],
+            Self::Toward(way) => way[axis] * f64::from(sign) > 0.0,
+        };
+        (0..).zip(FACINGS).fold(0, |mask, (index, facing)| {
+            mask | u8::from(seen(facing)) << index
+        })
+    }
+}
+
 pub(super) struct Frame {
+    pub(super) viewer: Viewer,
     pub(super) uniforms: Uniforms,
     pub(super) cascades: Option<[Cascade; CASCADES]>,
     pub(super) anchor: [f64; 3],
@@ -365,6 +387,10 @@ impl Cascade {
             1.0,
         ];
         single(&rows)
+    }
+
+    pub(super) fn viewer(&self) -> Viewer {
+        Viewer::Toward(self.axes[2])
     }
 
     pub(super) fn touches(&self, low: [f64; 3], high: [f64; 3]) -> bool {
@@ -653,7 +679,12 @@ impl Frame {
             mote_color: with(motes.color, motes.size),
             mote_place: with(motes.drift, 14.0),
         };
+        let viewer = match view.ortho_half_height {
+            Some(_) => Viewer::Toward(basis.forward.map(|part| -part)),
+            None => Viewer::At(std::array::from_fn(|axis| eye[axis] + anchor[axis])),
+        };
         Self {
+            viewer,
             uniforms,
             cascades,
             anchor,

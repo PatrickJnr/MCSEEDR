@@ -34,6 +34,11 @@ pub const GPU_FEATURES: wgpu::Features =
 const CASCADE_STRIDE: u32 = 256;
 const LINE_LIFT: f32 = 0.0006;
 const MOB_CASCADES: usize = 3;
+const OPAQUE: [(Layer, Option<bool>); 3] = [
+    (Layer::Solid, Some(true)),
+    (Layer::Solid, Some(false)),
+    (Layer::Cutout, None),
+];
 
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
@@ -111,15 +116,6 @@ fn depth_target(
         }),
         stencil_ops: None,
     })
-}
-
-fn opaque_batches(chunks: &mut Chunks, frame: &Frame, in_view: bool) -> [Batch; 3] {
-    let layers = [
-        (Layer::Solid, Some(true)),
-        (Layer::Solid, Some(false)),
-        (Layer::Cutout, None),
-    ];
-    chunks.lists(layers, in_view, |low, high| frame.sees(low, high))
 }
 
 fn screen_pass(
@@ -412,22 +408,25 @@ impl VoxelRenderer {
                     } else {
                         Herd::default()
                     };
-                    (index, self.chunks.lists(layers, false, touches), herd)
+                    let viewer = cascades[index].viewer();
+                    let lists = self.chunks.lists(layers, false, viewer, touches);
+                    (index, lists, herd)
                 })
                 .collect(),
             None => Vec::new(),
         };
         let reflected = mirror.as_ref().map(|mirror| {
             let herd = self.actors.list(|low, high| mirror.sees(low, high));
-            (opaque_batches(&mut self.chunks, mirror, false), herd)
+            let sees = |low, high| mirror.sees(low, high);
+            let batches = self.chunks.lists(OPAQUE, false, mirror.viewer, sees);
+            (batches, herd)
         });
         let herd = self.actors.list(|low, high| frame.sees(low, high));
-        let opaque = (opaque_batches(&mut self.chunks, &frame, true), herd);
-        let [water] = self
-            .chunks
-            .lists([(Layer::Water, None)], true, |low, high| {
-                frame.sees(low, high)
-            });
+        let [settled, fading, cutout] = OPAQUE;
+        let layers = [settled, fading, cutout, (Layer::Water, None)];
+        let sees = |low, high| frame.sees(low, high);
+        let [settled, fading, cutout, water] = self.chunks.lists(layers, true, frame.viewer, sees);
+        let opaque = ([settled, fading, cutout], herd);
         self.chunks.upload_commands(device, queue);
         self.actors.upload(device, queue);
 

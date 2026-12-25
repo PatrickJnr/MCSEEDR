@@ -1,6 +1,6 @@
 use super::arena::{Arena, Spot};
-use super::frame::{Frame, FrameGlobals};
-use crate::pack::{BlockVertex, PackedMesh};
+use super::frame::{Frame, FrameGlobals, Viewer};
+use crate::pack::{BlockVertex, FACINGS, MOST_SECTIONS, PackedMesh};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -142,6 +142,15 @@ fn world_box(mesh: &PackedMesh, low: [f32; 3], high: [f32; 3]) -> ([f64; 3], [f6
 
 fn is_hidden(hidden: u64, section: usize) -> bool {
     hidden.checked_shr(section as u32).unwrap_or(0) & 1 != 0
+}
+
+fn runs(mut mask: u64) -> impl Iterator<Item = Range<usize>> {
+    std::iter::from_fn(move || {
+        let start = mask.trailing_zeros();
+        let length = mask.checked_shr(start)?.trailing_ones();
+        mask &= !(u64::MAX >> (64 - length) << start);
+        Some(start as usize..(start + length) as usize)
+    })
 }
 
 fn distance_to_box(point: [f64; 3], (min, max): ([f64; 3], [f64; 3])) -> f64 {
@@ -473,6 +482,7 @@ impl Chunks {
         &mut self,
         wanted: [(Layer, Option<bool>); N],
         in_view: bool,
+        viewer: Viewer,
         accept: impl Fn([f64; 3], [f64; 3]) -> bool,
     ) -> [Batch; N] {
         let mut lists = wanted.map(|_| Commands::default());
@@ -489,22 +499,35 @@ impl Chunks {
             if !active.contains(&true) {
                 continue;
             }
-            for (index, section) in mesh.sections.iter().enumerate() {
-                if is_hidden(placed.hidden, index) {
-                    continue;
-                }
-                let ranges: [[u32; 2]; N] = std::array::from_fn(|at| match wanted[at].0 {
-                    _ if !active[at] => [0; 2],
-                    Layer::Solid => section.solid,
-                    Layer::Cutout => section.cutout,
-                    _ => section.water,
-                });
+            let (mut shown, mut turned) = (0u64, [0u64; FACINGS.len()]);
+            for (index, section) in mesh.sections.iter().take(MOST_SECTIONS).enumerate() {
                 let (low, high) = world_box(mesh, section.low, section.high);
-                if ranges.iter().all(|[_, count]| *count == 0) || !accept(low, high) {
+                if is_hidden(placed.hidden, index) || !accept(low, high) {
                     continue;
                 }
-                for (list, range) in lists.iter_mut().zip(ranges) {
-                    list.add(chunk.blocks.as_ref(), placed.slot, range);
+                shown |= 1 << index;
+                let facings = viewer.facings(low, high);
+                for (facing, mask) in turned.iter_mut().enumerate() {
+                    *mask |= u64::from(facings >> facing & 1) << index;
+                }
+            }
+            for at in (0..N).filter(|at| active[*at]) {
+                let mut add = |range| lists[at].add(chunk.blocks.as_ref(), placed.slot, range);
+                let table = match wanted[at].0 {
+                    Layer::Solid => &mesh.solid,
+                    Layer::Cutout => &mesh.cutout,
+                    Layer::Water => {
+                        let sections = runs(shown).flatten().map(|index| &mesh.sections[index]);
+                        sections.for_each(|section| add(section.water));
+                        continue;
+                    }
+                };
+                for (facing, mask) in turned.iter().enumerate() {
+                    for run in runs(*mask) {
+                        let row = facing * mesh.sections.len();
+                        let [start, end] = [run.start, run.end].map(|at| table[row + at]);
+                        add([start, end - start]);
+                    }
                 }
             }
         }
