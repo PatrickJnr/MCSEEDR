@@ -532,6 +532,32 @@ fn ensure_jars<F: FnMut(ExportProgress)>(
     })
 }
 
+pub fn download_version_jars(
+    version_id: &str,
+    server_jar: Option<PathBuf>,
+    client_jar: Option<PathBuf>,
+    mut progress: impl FnMut(ExportProgress),
+) -> Result<()> {
+    let config = ExportConfig {
+        seed_text: String::new(),
+        version: version_id.to_string(),
+        dimension: Dimension::Overworld,
+        chunksize: 1,
+        pos: (0, 0),
+        out: None,
+        scale: None,
+        cache_dir: None,
+        jars_dir: None,
+        server_jar,
+        client_jar,
+        allow_download: true,
+        threads: None,
+        time: 0.0,
+        animate: false,
+    };
+    ensure_jars(version_id, &config, &mut progress).map(|_| ())
+}
+
 fn format_missing_jar(version_id: &str, label: &str, path: &Path, explicit: bool) -> String {
     if explicit {
         return format!(

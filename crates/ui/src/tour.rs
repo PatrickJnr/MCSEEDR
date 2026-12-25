@@ -16,9 +16,9 @@ struct Shot {
     pitch: Option<f64>,
     fov: Option<f64>,
     time: Option<f32>,
+    clock: Option<f64>,
     day: Option<u32>,
     weather: Option<bool>,
-    ray: Option<bool>,
     effects: Option<bool>,
     lighting: Option<bool>,
     water: Option<String>,
@@ -100,22 +100,13 @@ impl McseedrApp {
     fn advance_shot(&mut self, ctx: &egui::Context, tour: &mut Tour, shot: &Shot) {
         let waited = tour.applied_at.elapsed().as_secs_f32();
         let needs_world = !matches!(shot.panel, Some(PanelKind::Gallery | PanelKind::Player));
-        let queued = self
-            .gpu_stats
-            .lock()
-            .map(|stats| stats.queued_uploads)
-            .unwrap_or(0);
+        let gpu = self.gpu_stats.read();
+        let queued = gpu.queued_uploads;
         let status = &self.stream_status;
-        let world_ready = self.world_active
-            && status.near_total > 0
-            && status.near_loaded >= status.near_total
-            && status.lod_loaded >= status.lod_total
-            && !status.busy
-            && queued == 0;
+        let world_ready = self.world_active && status.settled() && gpu.ready && queued == 0;
         let ready = waited > 0.3
-            && self.textures_ready()
-            && !self.pending_start_load
-            && self.pending_apply_world.is_none()
+            && self.assets_ready()
+            && !self.pending_load
             && (world_ready || !needs_world);
         if tour.settled_at.is_none() && (ready || waited > SETTLE_TIMEOUT_SECS) {
             tour.settled_at = Some(Instant::now());
@@ -125,14 +116,13 @@ impl McseedrApp {
             if waited as u32 / 5 > tour.reported {
                 tour.reported = waited as u32 / 5;
                 eprintln!(
-                    "TOUR waiting {} {waited:.0}s near={}/{} lod={}/{} busy={} jobs={} uploads={queued}",
+                    "TOUR waiting {} {waited:.0}s near={}/{} far={}/{} jobs={} uploads={queued}",
                     shot.name,
                     status.near_loaded,
                     status.near_total,
-                    status.lod_loaded,
-                    status.lod_total,
-                    status.busy,
-                    status.queued_jobs,
+                    status.far_loaded,
+                    status.far_total,
+                    status.queued,
                 );
             }
             return;
@@ -141,21 +131,23 @@ impl McseedrApp {
         if settled_at.elapsed().as_secs_f32() < shot.settle.unwrap_or(0.6) {
             return;
         }
-        let gpu = self
-            .gpu_stats
-            .lock()
-            .map(|stats| stats.clone())
-            .unwrap_or_default();
+        let passes: Vec<String> = gpu
+            .passes
+            .iter()
+            .map(|(name, millis)| format!("{name} {millis:.2}"))
+            .collect();
         eprintln!(
-            "TOUR {} ready={ready} wait={waited:.1}s frame_ms={:.2} tris={} near={}/{} lod={}/{} err={:?}",
+            "TOUR {} ready={ready} wait={waited:.1}s frame_ms={:.2} gpu_ms={:.2} tris={} near={}/{} far={}/{} err={:?} [{}]",
             shot.name,
             median_ms(std::mem::take(&mut tour.frames)),
-            gpu.triangles_drawn,
-            self.stream_status.near_loaded,
-            self.stream_status.near_total,
-            self.stream_status.lod_loaded,
-            self.stream_status.lod_total,
-            self.stream_status.last_error,
+            gpu.passes.iter().map(|(_, millis)| millis).sum::<f32>(),
+            gpu.triangles,
+            status.near_loaded,
+            status.near_total,
+            status.far_loaded,
+            status.far_total,
+            self.load_error,
+            passes.join(", "),
         );
         tour.current = None;
         tour.saving.store(true, Ordering::Release);
@@ -193,56 +185,44 @@ impl McseedrApp {
         if reload {
             self.apply_world_change(ctx, false);
         }
+        let look = |mode: CameraMode, at: [f64; 3], away: f64| {
+            let (yaw, pitch) = (shot.yaw.unwrap_or(35.0), shot.pitch.unwrap_or(30.0));
+            let (yaw, pitch) = if mode.at_eye() {
+                (yaw, pitch)
+            } else {
+                (yaw + 180.0, -pitch)
+            };
+            Pose {
+                at,
+                yaw,
+                pitch,
+                away,
+            }
+        };
+        self.rig.no_clip = true;
         if let Some(eye) = shot.eye {
-            self.iso_enabled = false;
-            self.camera_mode = CameraMode::Fly;
-            self.fly_no_clip = true;
-            self.fly_pos = eye;
+            self.rig
+                .place(CameraMode::Fly, look(CameraMode::Fly, eye, 48.0));
         }
-        if let Some([x, y, z, distance]) = shot.orbit {
-            self.iso_enabled = false;
-            self.camera_mode = CameraMode::Orbit;
-            self.orbit_target = [x, y, z];
-            self.orbit_distance = distance;
+        if let Some([x, y, z, away]) = shot.orbit {
+            self.rig
+                .place(CameraMode::Orbit, look(CameraMode::Orbit, [x, y, z], away));
         }
-        if let Some([x, y, z, scale]) = shot.iso {
-            self.iso_enabled = true;
-            self.iso_target = [x, y, z];
-            self.iso_scale = scale;
+        if let Some([x, y, z, away]) = shot.iso {
+            self.rig
+                .place(CameraMode::Map, look(CameraMode::Map, [x, y, z], away));
         }
-        if let Some(yaw) = shot.yaw {
-            self.fly_yaw = yaw;
-            self.orbit_yaw = yaw;
-            self.iso_yaw = yaw;
-        }
-        if let Some(pitch) = shot.pitch {
-            self.fly_pitch = pitch;
-            self.orbit_pitch = pitch;
-            self.iso_pitch = pitch;
-        }
-        self.orbit_goal_target = self.orbit_target;
-        self.orbit_goal_distance = self.orbit_distance;
-        self.orbit_goal_yaw = self.orbit_yaw;
-        self.orbit_goal_pitch = self.orbit_pitch;
-        self.iso_goal_target = self.iso_target;
-        self.iso_goal_scale = self.iso_scale;
-        self.iso_goal_yaw = self.iso_yaw;
-        self.iso_goal_pitch = self.iso_pitch;
-        self.fov = shot.fov.unwrap_or(self.fov);
+        self.rig.fov = shot.fov.unwrap_or(self.rig.fov);
+        self.scene_clock = Some(shot.clock.unwrap_or(100.0));
+        self.biomes.clear();
         self.time_of_day = shot.time.unwrap_or(self.time_of_day);
         self.day_counter = shot.day.unwrap_or(self.day_counter);
         self.weather = shot.weather.unwrap_or(self.weather);
-        self.raymarch = shot.ray.unwrap_or(self.raymarch);
+        self.rain = f32::from(u8::from(self.weather));
         self.visual_effects = shot.effects.unwrap_or(self.visual_effects);
         self.view_distance = shot.view_distance.unwrap_or(self.view_distance);
         self.export_clean = shot.clean.unwrap_or(self.export_clean);
-        if let Some(full) = shot.lighting {
-            self.lighting_mode = if full {
-                LightingMode::Full15
-            } else {
-                LightingMode::Simple
-            };
-        }
+        self.smooth_lighting = shot.lighting.unwrap_or(self.smooth_lighting);
         if let Some(water) = &shot.water {
             self.water_preset = water.clone();
         }

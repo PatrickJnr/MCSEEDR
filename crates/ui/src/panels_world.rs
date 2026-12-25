@@ -92,13 +92,12 @@ impl McseedrApp {
     fn seed_controls(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, field_width: f32) {
         ui.label(egui::RichText::new("Seed").size(11.5).color(c_muted()));
         let seed_response = text_field(ui, &mut self.seed_text, field_width, "Seed number or text");
-        self.seed_focused = seed_response.has_focus();
         let enter_pressed =
             seed_response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         if enter_pressed {
             self.start_load(ctx, true);
         }
-        let busy = self.downloading || self.textures_loading();
+        let busy = self.downloading || self.assets_loading();
         let load_label = if busy { "Loading..." } else { "Load" };
         if primary_button_sized(ui, load_label, !busy, 84.0)
             .on_hover_text("Load this seed with the selected version and dimension. Enter in the seed box does the same.")
@@ -356,7 +355,7 @@ impl McseedrApp {
                         .truncate(),
                 )
                 .on_hover_text(error);
-            } else if self.textures_loading() {
+            } else if self.assets_loading() {
                 ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
                 ui.label(
                     egui::RichText::new("Loading block textures and models...")
@@ -394,18 +393,16 @@ impl McseedrApp {
                 );
             }
             if self.world_active {
-                if self.stream_status.busy {
+                let status = &self.stream_status;
+                if !status.settled() {
                     ui.add(egui::Spinner::new().size(12.0).color(c_accent()));
-                    progress_bar(ui, self.load_progress_fraction(), 112.0, 8.0, false)
-                        .on_hover_text("Near chunks stream first, then far LOD chunks.");
+                    progress_bar(ui, status.progress(), 112.0, 8.0, false)
+                        .on_hover_text("Chunks near the camera stream first, then far terrain.");
                 }
                 ui.label(
                     egui::RichText::new(format!(
-                        "Near {}/{}  ·  LOD {}/{}",
-                        self.stream_status.near_loaded,
-                        self.stream_status.near_total,
-                        self.stream_status.lod_loaded,
-                        self.stream_status.lod_total
+                        "Chunks {}/{}  ·  Far terrain {}/{}",
+                        status.near_loaded, status.near_total, status.far_loaded, status.far_total
                     ))
                     .color(c_muted())
                     .size(11.5),
@@ -972,9 +969,11 @@ impl McseedrApp {
             ui.label(
                 egui::RichText::new(format!(
                     "Texture source: {}",
-                    self.texture_source
-                        .as_deref()
-                        .unwrap_or("none found, using registry map colours")
+                    self.textures
+                        .as_ref()
+                        .map_or("none found, using registry map colours", |textures| {
+                            &textures.source
+                        })
                 ))
                 .color(c_muted())
                 .size(12.0),
@@ -1007,92 +1006,36 @@ impl McseedrApp {
         }
         ui.add_space(8.0);
         section_label(ui, "Streaming and GPU");
-        let gpu = self
-            .gpu_stats
-            .lock()
-            .map(|stats| stats.clone())
-            .unwrap_or_default();
+        let gpu = self.gpu_stats.read();
         card(ui, |ui| {
             ui.label(format!(
                 "GPU chunks: {} · visible: {}",
                 gpu.gpu_chunks, gpu.visible_chunks
             ));
             ui.label(format!(
-                "Upload queue: {} · uploaded this frame: {}",
-                gpu.queued_uploads, gpu.uploaded_this_frame
+                "Upload queue: {} · uploaded in total: {}",
+                gpu.queued_uploads, gpu.uploaded_total
             ));
             ui.label(format!(
-                "Worker threads: {} · avg generate {:.1} ms · avg mesh {:.1} ms",
+                "Worker threads: {} · chunk {:.1} ms · mesh {:.1} ms · far tile {:.1} ms",
                 self.stream_status.workers,
-                self.stream_status.avg_gen_ms,
-                self.stream_status.avg_mesh_ms
+                self.stream_status.chunk_ms,
+                self.stream_status.mesh_ms,
+                self.stream_status.far_ms
             ));
-            ui.label(format!(
-                "Generated: {} · meshed: {}",
-                self.stream_status.generated, self.stream_status.meshed
-            ));
+            let passes: Vec<String> = gpu
+                .passes
+                .iter()
+                .map(|(name, millis)| format!("{name} {millis:.2}"))
+                .collect();
+            if !passes.is_empty() {
+                ui.label(
+                    egui::RichText::new(format!("GPU ms: {}", passes.join(" · ")))
+                        .color(c_muted())
+                        .size(11.5),
+                );
+            }
         });
-        ui.add_space(8.0);
-        section_label(ui, "Chunk cache");
-        card(ui, |ui| {
-            let stats = &self.chunk_cache_stats;
-            let mib = 1024.0 * 1024.0;
-            ui.label(format!(
-                "Disk cache: {} files · {:.1} MiB used · {:.0} MiB limit",
-                stats.files,
-                stats.bytes as f64 / mib,
-                DEFAULT_CHUNK_CACHE_BYTES as f64 / mib
-            ));
-            ui.label(
-                egui::RichText::new("Includes chunk data and cached near chunk meshes.")
-                    .color(c_muted())
-                    .size(11.5),
-            );
-            ui.horizontal(|ui| {
-                if secondary_button(ui, "Clear chunk cache")
-                    .on_hover_text("Delete cached chunks, meshes and structure results. Saved seeds, waypoints and jars are not touched.")
-                    .clicked()
-                {
-                    let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
-                    self.copy_message = match cache.clear() {
-                        Ok(()) => "Chunk cache cleared".to_string(),
-                        Err(error) => format!("Cache clear failed: {error}"),
-                    };
-                    self.chunk_cache_stats = cache.stats();
-                    self.chunk_cache_checked = Some(Instant::now());
-                }
-                if secondary_button(ui, "Trim to limit")
-                    .on_hover_text("Remove the oldest cached chunks until the cache is under its size limit.")
-                    .clicked()
-                {
-                    let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
-                    let _ = cache.prune_stale();
-                    let trimmed = cache.trim();
-                    self.copy_message = format!(
-                        "Chunk cache trimmed to {} files · {:.1} MiB",
-                        trimmed.files,
-                        trimmed.bytes as f64 / mib
-                    );
-                    self.chunk_cache_stats = cache.stats();
-                    self.chunk_cache_checked = Some(Instant::now());
-                }
-            });
-            ui.label(
-                egui::RichText::new("Chunks, structures and features are cached on disk per version, seed, dimension and jar fingerprint, and invalidated when generator changes. Cache files stay outside the repository.")
-                    .color(c_muted())
-                    .size(11.5),
-            );
-        });
-        if let Some(origin) = &self.data_origin {
-            ui.add_space(6.0);
-            section_label(ui, "Worldgen data source");
-            ui.label(egui::RichText::new(origin).color(c_muted()).size(11.5));
-            ui.label(
-                egui::RichText::new("The official selected-version jar is read at runtime from the local cache. No game assets are stored in the repository.")
-                    .color(c_muted())
-                    .size(11.5),
-            );
-        }
     }
 
     pub(super) fn biomes_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

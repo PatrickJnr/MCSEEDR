@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -138,6 +139,19 @@ impl BlockTextures {
         };
         let mut builder = Builder::new(store);
         builder.build()
+    }
+
+    pub fn fingerprint(&self) -> u64 {
+        let mut sprites: Vec<(&str, u16)> = self
+            .sprites
+            .iter()
+            .map(|(name, sprite)| (name.as_str(), sprite.tile))
+            .collect();
+        sprites.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        sprites.hash(&mut hasher);
+        crate::jar_fingerprint(Path::new(&self.source)).hash(&mut hasher);
+        hasher.finish()
     }
 
     pub fn appearance(&self, block_path: &str) -> BlockAppearance {

@@ -1,9 +1,5 @@
 use super::*;
 
-fn solid_ground(_x: i32, y: i32, _z: i32) -> Option<bool> {
-    Some(y < 10)
-}
-
 #[test]
 fn jar_candidates_include_entry_and_manifest_ids() {
     let has = |paths: &[PathBuf], id: &str, prefix: &str| {
@@ -154,48 +150,6 @@ fn bedrock_map_marks_fixed_slime_chunks() {
         .filter(|(a, b)| a != b)
         .count();
     assert!(changed > 0);
-}
-
-#[test]
-fn fly_collision_stops_before_solid_block() {
-    let solid =
-        |x: i32, y: i32, z: i32| Some((0..3).contains(&x) && y == 10 && (0..5).contains(&z));
-    let mut pos = [-0.5, 10.5, 2.5];
-    fly_move_axis_with(&mut pos, 0, 3.0, &solid);
-    assert!(pos[0] < 0.0);
-    assert!(pos[0] > -0.5);
-}
-
-#[test]
-fn walk_gravity_lands_and_stops() {
-    let mut pos = [2.5, 12.0, 2.5];
-    let mut vel_y = -5.0;
-    let mut on_ground = false;
-    walk_move_axis_with(&mut pos, &mut vel_y, &mut on_ground, 1, -5.0, &solid_ground);
-    assert!(on_ground);
-    assert_eq!(vel_y, 0.0);
-    assert!((pos[1] - 10.0).abs() < 0.11);
-}
-
-#[test]
-fn walk_horizontal_movement_stops_at_wall() {
-    let solid =
-        |x: i32, y: i32, z: i32| Some(y < 10 || (x == 2 && (10..13).contains(&y) && z == 2));
-    let mut pos = [1.5, 10.0, 2.5];
-    let mut vel_y = 0.0;
-    let mut on_ground = true;
-    walk_move_axis_with(&mut pos, &mut vel_y, &mut on_ground, 0, 3.0, &solid);
-    assert!(pos[0] < 2.0);
-    assert!(pos[0] >= 1.0);
-}
-
-#[test]
-fn walk_moves_on_open_floor() {
-    let mut pos = [0.5, 10.0, 0.5];
-    let mut vel_y = 0.0;
-    let mut on_ground = true;
-    walk_move_axis_with(&mut pos, &mut vel_y, &mut on_ground, 0, 1.5, &solid_ground);
-    assert!((pos[0] - 2.0).abs() < 0.01);
 }
 
 fn sample_rows() -> Vec<StructureRow> {
@@ -368,7 +322,7 @@ fn ui_settings_round_trip_and_sanitize() {
         fog_enabled: false,
         animations: false,
         chunk_animation: false,
-        lighting_full: false,
+        smooth_lighting: false,
         time_of_day: 0.5,
         time_cycle: true,
         weather: true,
@@ -376,14 +330,13 @@ fn ui_settings_round_trip_and_sanitize() {
         show_fps: false,
         show_player_marker: true,
         fov: 80.0,
-        iso_enabled: true,
+        camera_mode: CameraMode::Map,
         visual_effects: false,
         visual_effects_bloom: false,
         shadows: false,
         ambient_occlusion: false,
+        light_shafts: false,
         reflections: false,
-        raymarch: true,
-        ray_query: true,
         player_slim: true,
         player_turntable: true,
         player_idle: false,
@@ -405,33 +358,40 @@ fn ui_settings_round_trip_and_sanitize() {
     wild.fov = 900.0;
     wild.time_of_day = f32::NAN;
     wild.sanitize();
-    assert_eq!(wild.view_distance, 8);
+    assert_eq!(wild.view_distance, VIEW_DISTANCE_MAX);
     assert_eq!(wild.lod_range, crate::stream::LOD_RANGE_MAX);
     assert_eq!(wild.fov, 100.0);
     assert_eq!(wild.time_of_day, 0.25);
+    std::fs::write(
+        &path,
+        r#"{"theme":"Nether","view_distance":8,"lod_range":2048,"lighting_full":true}"#,
+    )
+    .expect("write old settings");
+    let upgraded = UiSettings::load(&path);
+    assert_eq!(upgraded.theme, Theme::Nether);
+    assert_eq!(upgraded.lod_range, crate::stream::LOD_RANGE_DEFAULT);
     let _ = std::fs::remove_file(path);
 }
 
 #[test]
 fn ui_settings_defaults_max_graphics() {
     let defaults = UiSettings::default();
-    assert_eq!(defaults.view_distance, 8);
+    assert_eq!(defaults.view_distance, 12);
     assert!(defaults.lod_enabled);
     assert_eq!(defaults.lod_range, crate::stream::LOD_RANGE_DEFAULT);
     assert!(defaults.fog_enabled);
     assert!(defaults.animations);
     assert!(defaults.chunk_animation);
-    assert!(defaults.lighting_full);
-    assert!(defaults.weather);
+    assert!(defaults.smooth_lighting);
+    assert!(defaults.light_shafts);
+    assert!(!defaults.weather);
     assert!(defaults.continuous);
     assert!(defaults.show_fps);
     assert_eq!(defaults.time_of_day, 0.25);
     assert!(!defaults.time_cycle);
     assert!(!defaults.show_player_marker);
-    assert_eq!(defaults.fov, 62.0);
-    assert!(!defaults.iso_enabled);
-    assert!(!defaults.raymarch);
-    assert!(defaults.ray_query);
+    assert_eq!(defaults.fov, 70.0);
+    assert_eq!(defaults.camera_mode, CameraMode::Orbit);
     let mut high = UiSettings {
         view_distance: 2,
         ..UiSettings::default()

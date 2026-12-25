@@ -686,7 +686,6 @@ pub(super) struct GalleryState {
     preview_shadow: Option<(f32, f32, f32)>,
     row: Vec<GalleryRowCell>,
     row_key: Option<String>,
-    frame_ready: bool,
 }
 
 impl GalleryState {
@@ -721,7 +720,6 @@ impl GalleryState {
             preview_shadow: None,
             row: Vec::new(),
             row_key: None,
-            frame_ready: false,
         }
     }
 
@@ -738,7 +736,6 @@ impl GalleryState {
         self.preview_key = None;
         self.preview_shadow = None;
         self.row_key = None;
-        self.frame_ready = false;
     }
 
     pub(super) fn select_kind(&mut self, index: usize) {
@@ -971,112 +968,6 @@ impl GalleryState {
                 _ => {}
             }
         }
-    }
-
-    pub(super) fn apply_stage(&mut self, stage: usize) {
-        self.search.clear();
-        self.dimension = GalleryDimension::All;
-        self.age = GalleryAge::All;
-        self.turntable = true;
-        self.paused = true;
-        self.gear_on = true;
-        self.gear_held = true;
-        self.gear_armor = true;
-        self.gear_decor = true;
-        self.yaw = 145.0;
-        self.spin_accum = 0.0;
-        self.reset_variant_fields();
-        match stage {
-            141 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "cow") {
-                    self.selected = index;
-                }
-            }
-            142 | 146 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "horse") {
-                    self.selected = index;
-                }
-                self.show_row = true;
-            }
-            143 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "wolf") {
-                    self.selected = index;
-                }
-                self.tame = true;
-                self.collar = 14;
-                self.baby = true;
-            }
-            154 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "zombie") {
-                    self.selected = index;
-                }
-            }
-            155 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "horse") {
-                    self.selected = index;
-                }
-                self.horse_marking = 2;
-                self.show_row = true;
-            }
-            156 => {
-                if let Some(index) = ENTITY_KINDS.iter().position(|kind| *kind == "horse") {
-                    self.selected = index;
-                }
-                self.show_row = true;
-                self.gear_on = false;
-            }
-            157 => {
-                let kind =
-                    std::env::var("MCSEEDR_GALLERY_KIND").unwrap_or_else(|_| "horse".to_string());
-                if let Some(index) = ENTITY_KINDS.iter().position(|name| *name == kind) {
-                    self.selected = index;
-                }
-                self.show_row = std::env::var("MCSEEDR_GALLERY_ROW")
-                    .map(|value| value != "0")
-                    .unwrap_or(true);
-                self.gear_on = std::env::var("MCSEEDR_GALLERY_GEAR")
-                    .map(|value| value != "0")
-                    .unwrap_or(true);
-                self.paused = std::env::var("MCSEEDR_GALLERY_SPIN")
-                    .map(|value| value == "0")
-                    .unwrap_or(true);
-            }
-            177 => {
-                let kind =
-                    std::env::var("MCSEEDR_GALLERY_KIND").unwrap_or_else(|_| "sheep".to_string());
-                if let Some(index) = ENTITY_KINDS.iter().position(|name| *name == kind) {
-                    self.selected = index;
-                }
-                self.baby = std::env::var("MCSEEDR_GALLERY_BABY")
-                    .map(|value| value != "0")
-                    .unwrap_or(false);
-                self.show_row = std::env::var("MCSEEDR_GALLERY_ROW")
-                    .map(|value| value != "0")
-                    .unwrap_or(false);
-                self.gear_on = std::env::var("MCSEEDR_GALLERY_GEAR")
-                    .map(|value| value != "0")
-                    .unwrap_or(true);
-                self.tame = std::env::var("MCSEEDR_GALLERY_TAME")
-                    .map(|value| value != "0")
-                    .unwrap_or(true);
-                self.collar = std::env::var("MCSEEDR_GALLERY_COLLAR")
-                    .ok()
-                    .and_then(|value| value.parse::<u8>().ok())
-                    .unwrap_or(14)
-                    .min(15);
-                self.paused = true;
-            }
-            _ => {}
-        }
-        self.preview_key = None;
-        self.preview_mesh_key = None;
-        self.preview_mesh = None;
-        self.row_key = None;
-        self.frame_ready = false;
-    }
-
-    pub(super) fn frame_ready(&self) -> bool {
-        self.frame_ready
     }
 }
 
@@ -1670,10 +1561,8 @@ fn gallery_alpha_bounds(rgba: &[u8], width: usize, height: usize) -> Option<(f32
 
 impl McseedrApp {
     pub(super) fn gallery_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.atlas.is_none() {
-            if !self.textures_tried {
-                self.begin_texture_load(ctx);
-            }
+        if self.textures.is_none() {
+            self.begin_asset_load(ctx);
             gallery_hint(
                 ui,
                 if self.textures_failed {
@@ -1897,7 +1786,6 @@ impl McseedrApp {
             if changed {
                 self.gallery.preview_key = None;
                 self.gallery.row_key = None;
-                self.gallery.frame_ready = false;
                 ctx.request_repaint();
             }
         });
@@ -1914,7 +1802,6 @@ impl McseedrApp {
                 self.gallery.paused = !self.gallery.paused;
                 if self.gallery.paused {
                     self.gallery.preview_key = None;
-                    self.gallery.frame_ready = false;
                 }
                 ctx.request_repaint();
             }
@@ -1923,7 +1810,6 @@ impl McseedrApp {
                 self.gallery.spin_accum = 0.0;
                 self.gallery.paused = true;
                 self.gallery.preview_key = None;
-                self.gallery.frame_ready = false;
                 ctx.request_repaint();
             }
         });
@@ -2019,10 +1905,8 @@ impl McseedrApp {
         let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, egui::CornerRadius::ZERO, c_bg());
-        if self.atlas.is_none() {
-            if !self.textures_tried {
-                self.begin_texture_load(ctx);
-            }
+        let Some(textures) = self.textures.clone() else {
+            self.begin_asset_load(ctx);
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
@@ -2034,12 +1918,9 @@ impl McseedrApp {
                 egui::FontId::proportional(G_TITLE),
                 c_text(),
             );
-            self.gallery.frame_ready = false;
-            return;
-        }
-        let Some(atlas) = self.atlas.clone() else {
             return;
         };
+        let atlas = &textures.atlas;
         let dt = ui.input(|input| input.stable_dt).clamp(0.0005, 0.1);
         self.gallery.anim_time += dt;
         if self.gallery.anim_time > 3600.0 {
@@ -2176,8 +2057,7 @@ impl McseedrApp {
             },
         };
         if self.gallery.preview_mesh_key.as_ref() != Some(&mesh_key) {
-            self.gallery.preview_mesh =
-                gallery_mob_mesh(atlas.as_ref(), &entity, self.gallery.anim_time);
+            self.gallery.preview_mesh = gallery_mob_mesh(atlas, &entity, self.gallery.anim_time);
             self.gallery.preview_mesh_key = Some(mesh_key);
         }
         let key = PreviewKey {
@@ -2200,11 +2080,10 @@ impl McseedrApp {
             height,
         };
         let atlas_pixels = atlas.mip_levels.first().map(|pixels| pixels.as_slice());
-        let mut rendered = false;
         if self.gallery.preview_key.as_ref() != Some(&key)
             && let Some(mesh) = self.gallery.preview_mesh.as_ref()
             && let Some(preview) = render_gallery_mesh(
-                atlas.as_ref(),
+                atlas,
                 mesh,
                 self.gallery.yaw as f64,
                 self.gallery.anim_time,
@@ -2230,7 +2109,6 @@ impl McseedrApp {
             }
             self.gallery.preview_key = Some(key);
             self.gallery.preview_shadow = shadow;
-            rendered = true;
         }
         gallery_paint_stage(&painter, stage_rect);
         if let Some(texture) = &self.gallery.preview {
@@ -2345,7 +2223,6 @@ impl McseedrApp {
         if gear_changed {
             self.gallery.preview_key = None;
             self.gallery.row_key = None;
-            self.gallery.frame_ready = false;
             ctx.request_repaint();
         }
         let mut clicked_row: Option<usize> = None;
@@ -2384,7 +2261,7 @@ impl McseedrApp {
                     .iter()
                     .map(|option| {
                         let cell_entity = self.gallery.entity_for_option(kind, option);
-                        gallery_mob_mesh(atlas.as_ref(), &cell_entity, self.gallery.anim_time)
+                        gallery_mob_mesh(atlas, &cell_entity, self.gallery.anim_time)
                     })
                     .collect::<Vec<_>>();
                 let jobs = meshes
@@ -2393,7 +2270,7 @@ impl McseedrApp {
                     .map(|mesh| (mesh, cw, ch))
                     .collect::<Vec<_>>();
                 let previews = render_gallery_batch(
-                    atlas.as_ref(),
+                    atlas,
                     &jobs,
                     self.gallery.yaw as f64,
                     self.gallery.anim_time,
@@ -2425,7 +2302,6 @@ impl McseedrApp {
                     });
                 }
                 self.gallery.row_key = Some(row_key);
-                rendered = true;
             } else {
                 let dirty_indices = self
                     .gallery
@@ -2441,7 +2317,7 @@ impl McseedrApp {
                         .map(|&index| (&self.gallery.row[index].mesh, cw, ch))
                         .collect::<Vec<_>>();
                     let previews = render_gallery_batch(
-                        atlas.as_ref(),
+                        atlas,
                         &jobs,
                         self.gallery.yaw as f64,
                         self.gallery.anim_time,
@@ -2459,7 +2335,6 @@ impl McseedrApp {
                             cell.draw_key = Some(target_key);
                         }
                     }
-                    rendered = true;
                 }
             }
             let count = self.gallery.row.len().max(1);
@@ -2691,6 +2566,5 @@ impl McseedrApp {
                 y += chip_row_gap;
             }
         }
-        self.gallery.frame_ready = rendered || self.gallery.preview_key.is_some();
     }
 }

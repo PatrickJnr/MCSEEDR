@@ -1,22 +1,22 @@
 use super::*;
 
-impl McseedrApp {
-    pub(super) fn jar_path_for(version_id: &str) -> PathBuf {
-        let candidates = server_jar_candidates(version_id);
-        candidates
-            .iter()
-            .find(|path| path.exists())
-            .cloned()
-            .or_else(|| candidates.into_iter().next())
-            .unwrap_or_else(|| {
-                default_cache_dir()
-                    .join(version_id)
-                    .join(format!("server-{version_id}.jar"))
-            })
-    }
+const GPU_SAMPLES: usize = 180;
 
+pub(super) struct VersionAssets {
+    textures: Option<Arc<BlockTextures>>,
+    environment: EnvironmentColors,
+}
+
+pub(super) enum DownloadMessage {
+    Progress(String),
+    Done(Result<(), String>),
+}
+
+impl McseedrApp {
     pub(super) fn jar_path(&self) -> PathBuf {
-        Self::jar_path_for(&self.version_key)
+        let candidates = server_jar_candidates(&self.version_key);
+        let found = candidates.iter().find(|path| path.exists());
+        found.unwrap_or(&candidates[0]).clone()
     }
 
     pub(super) fn current_entry(&self) -> Option<&'static VersionEntry> {
@@ -144,128 +144,62 @@ impl McseedrApp {
         result
     }
 
-    pub(super) fn textures_loading(&self) -> bool {
-        self.textures_rx.is_some()
+    pub(super) fn assets_loading(&self) -> bool {
+        self.assets_rx.is_some()
     }
 
-    pub(super) fn load_progress_fraction(&self) -> f32 {
-        let near = if self.stream_status.near_total > 0 {
-            self.stream_status.near_loaded as f32 / self.stream_status.near_total as f32
-        } else {
-            0.0
-        };
-        let lod = if self.stream_status.lod_total > 0 {
-            self.stream_status.lod_loaded as f32 / self.stream_status.lod_total as f32
-        } else {
-            near
-        };
-        (near * 0.65 + lod * 0.35).clamp(0.0, 1.0)
+    pub(super) fn assets_ready(&self) -> bool {
+        self.assets_rx.is_none() && self.textures_version.as_ref() == Some(&self.version_key)
     }
 
-    pub(super) fn textures_ready(&self) -> bool {
-        self.textures_tried
-            && !self.textures_failed
-            && self.textures_rx.is_none()
-            && self.textures_version.as_deref() == Some(self.version_key.as_str())
-    }
-
-    pub(super) fn client_jar_path_for(version_id: &str) -> Option<PathBuf> {
-        client_jar_ready(version_id)
-    }
-
-    pub(super) fn begin_texture_load(&mut self, ctx: &egui::Context) {
-        if self.textures_rx.is_some() {
+    pub(super) fn begin_asset_load(&mut self, ctx: &egui::Context) {
+        if self.assets_loading() || self.assets_ready() {
             return;
         }
-        let live_edition = self.edition;
-        let version_id = self.version_key.clone();
-        let client_jar = if live_edition == Edition::Java {
-            Self::client_jar_path_for(&version_id)
-        } else {
-            None
-        };
-        let retry = self.textures_failed
-            && self.textures_version.as_deref() == Some(version_id.as_str())
-            && (live_edition != Edition::Java || client_jar.is_some());
-        if self.textures_tried
-            && self.textures_version.as_deref() == Some(version_id.as_str())
-            && !retry
-        {
-            return;
-        }
-        self.textures_tried = true;
-        self.textures_failed = false;
-        self.textures_version = Some(version_id.clone());
-        let (tx, rx) = mpsc::channel();
-        self.textures_rx = Some(rx);
-        let _ = thread::Builder::new()
-            .name("mcseedr-textures".to_string())
-            .spawn(move || {
-                let loaded = client_jar
-                    .as_deref()
-                    .and_then(BlockTextures::load_from_client_jar)
-                    .or_else(BlockTextures::load);
-                if let Some(textures) = loaded.as_ref() {
-                    cache_data::store_atlas_cache(&version_id, &textures.atlas);
-                }
-                let _ = tx.send(loaded);
-            });
-        ctx.request_repaint();
-    }
-
-    pub(super) fn load_environment_colors(&mut self) {
         let version = self.version_key.clone();
-        let server = server_jar_ready(&version);
-        let mut colors = server
-            .as_deref()
-            .and_then(EnvironmentColors::load_server_jar)
-            .unwrap_or_default();
-        if let Some(mc_version) = McVersion::parse(&version) {
-            colors.load_generated_worldgen(mc_version);
-        }
-        let mut timeline = false;
-        if let Some(client) = Self::client_jar_path_for(&version) {
-            timeline = colors.load_timeline_from_client_jar(&client);
-        }
-        let base = if server.is_some() || !colors.source.starts_with("built-in") {
-            colors.source.clone()
-        } else {
-            format!("built-in defaults ({version} server jar not cached)")
-        };
-        self.environment_source = if timeline {
-            format!("{base} + day.json timeline")
-        } else {
-            format!("{base} (day.json timeline missing)")
-        };
-        self.environment = colors;
+        self.textures_version = Some(version.clone());
+        self.textures_failed = false;
+        let (tx, rx) = mpsc::channel();
+        self.assets_rx = Some(rx);
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            let server = server_jar_ready(&version);
+            let client = client_jar_ready(&version);
+            let textures = client
+                .as_deref()
+                .and_then(BlockTextures::load_from_client_jar)
+                .or_else(BlockTextures::load);
+            let environment = McVersion::parse(&version)
+                .map(|version| {
+                    EnvironmentColors::open(version, server.as_deref(), client.as_deref())
+                })
+                .unwrap_or_default();
+            let _ = tx.send(VersionAssets {
+                textures,
+                environment,
+            });
+            repaint.request_repaint();
+        });
     }
 
-    pub(super) fn apply_textures(&mut self, textures: Option<Arc<BlockTextures>>) {
-        match textures {
-            Some(textures) => {
-                let previous = self.atlas.as_ref().map(|atlas| atlas.id);
-                let next = Arc::new(textures.atlas.clone());
-                let changed = previous != Some(next.id);
-                self.atlas = Some(next);
-                self.texture_source = Some(textures.source.clone());
-                self.textures = Some(textures);
-                self.textures_failed = false;
-                if changed {
-                    self.streamer.invalidate_meshes();
-                }
-                self.load_environment_colors();
+    fn poll_assets(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.assets_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(assets) => {
+                self.textures_failed = assets.textures.is_none();
+                self.textures = assets.textures;
+                self.environment = assets.environment;
+                self.apply_default_player_skin();
             }
-            None => {
-                self.textures_failed = true;
-                if self.atlas.is_some() {
-                    self.atlas = None;
-                    self.textures = None;
-                    self.texture_source = None;
-                    self.streamer.invalidate_meshes();
-                }
-            }
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => self.textures_failed = true,
         }
-        self.apply_default_player_skin();
+        self.assets_rx = None;
+        if std::mem::take(&mut self.pending_load) {
+            self.load_world(ctx, false);
+        }
     }
 
     pub(super) fn request_view_screenshot(&mut self, ctx: &egui::Context) {
@@ -279,11 +213,7 @@ impl McseedrApp {
         }
         self.screenshot_busy = true;
         self.screenshot_message = Some("Saving screenshot...".to_string());
-        let dir = if self.autoplay.is_some() {
-            std::env::temp_dir().join("mcseedr-autoplay-screens")
-        } else {
-            default_export_dir().join("screenshots")
-        };
+        let dir = default_export_dir().join("screenshots");
         let seed = self.seed_text.trim().to_string();
         let version = self.version_key.clone();
         let repaint = ctx.clone();
@@ -291,28 +221,8 @@ impl McseedrApp {
         self.screenshot_rx = Some(rx);
         ctx.request_screenshot(move |image| {
             let message = match save_color_image_png(&image, &dir, &seed, &version) {
-                Ok(path) => {
-                    if let Ok(out) = std::env::var("MCSEEDR_SHOT_OUTPUT") {
-                        match std::fs::copy(&path, &out) {
-                            Ok(_) => {
-                                eprintln!("SHOT SAVED {out}");
-                                std::process::exit(0);
-                            }
-                            Err(err) => {
-                                eprintln!("SHOT FAILED copy {out}: {err}");
-                                std::process::exit(3);
-                            }
-                        }
-                    }
-                    format!("Screenshot saved: {}", path.display())
-                }
-                Err(err) => {
-                    if std::env::var_os("MCSEEDR_SHOT_OUTPUT").is_some() {
-                        eprintln!("SHOT FAILED save: {err}");
-                        std::process::exit(3);
-                    }
-                    format!("Screenshot failed: {err}")
-                }
+                Ok(path) => format!("Screenshot saved: {}", path.display()),
+                Err(err) => format!("Screenshot failed: {err}"),
             };
             let _ = tx.send(message);
             repaint.request_repaint();
@@ -339,136 +249,21 @@ impl McseedrApp {
         ctx.request_repaint();
     }
 
-    pub(super) fn cache_trace_tick(&mut self, ctx: &egui::Context) {
-        if !self.world_active || !self.streamer.trace_enabled() {
-            return;
-        }
-        let gpu = self
-            .gpu_stats
-            .lock()
-            .map(|stats| stats.clone())
-            .unwrap_or_default();
-        let uploaded_delta = gpu.uploaded_total.saturating_sub(self.trace_upload_base);
-        if !self.trace_draw_logged
-            && self.stream_status.near_loaded > 0
-            && uploaded_delta > 0
-            && gpu.gpu_chunks > 0
-        {
-            eprintln!(
-                "CACHE TRACE first_draw_ms={:.1} uploaded={} gpu_chunks={}",
-                self.streamer.load_elapsed_ms(),
-                uploaded_delta,
-                gpu.gpu_chunks
-            );
-            self.trace_draw_logged = true;
-        }
-        let settled = self.stream_status.near_total > 0
-            && self.stream_status.near_loaded >= self.stream_status.near_total
-            && self.stream_status.lod_loaded >= self.stream_status.lod_total
-            && !self.stream_status.busy;
-        if settled && !self.trace_full_logged && uploaded_delta > 0 && gpu.queued_uploads == 0 {
-            self.trace_full_logged = true;
-            eprintln!(
-                "CACHE TRACE full_render_ms={:.1} upload_ms_total={:.1} upload_ms_last={:.1} uploaded={} gpu_chunks={}",
-                self.streamer.load_elapsed_ms(),
-                gpu.upload_ms_total,
-                gpu.upload_ms_last,
-                uploaded_delta,
-                gpu.gpu_chunks
-            );
-            if self.bench_reloaded
-                && std::env::var_os("MCSEEDR_CACHE_WARM_SHOT").is_some()
-                && self.screenshot_rx.is_none()
-                && !self.screenshot_busy
-            {
-                self.request_view_screenshot(ctx);
-            }
-            if std::env::var_os("MCSEEDR_CACHE_RELOAD").is_some() && !self.bench_reloaded {
-                self.bench_reloaded = true;
-                self.start_load(ctx, false);
-                self.camera_mode = CameraMode::Fly;
-                self.fly_no_clip = true;
-                self.fly_pos = [-1272.5, 150.0, -1784.5];
-                self.fly_yaw = 35.0;
-                self.fly_pitch = -12.0;
-                self.pending_auto_y = false;
-                self.trace_draw_logged = false;
-                self.trace_full_logged = false;
-            }
-        }
-    }
-
     pub(super) fn startup(&mut self, ctx: &egui::Context) {
-        apply_theme(ctx, self.theme);
-        if let Ok(version) = std::env::var("MCSEEDR_VERSION")
-            && find(self.edition, &version).is_some()
-        {
-            self.version_key = version;
-        }
-        let panel_env = std::env::var("MCSEEDR_UI_PANEL")
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if std::env::var_os("MCSEEDR_SEED_SEARCH").is_some() {
-            self.panel = PanelKind::Find;
-            self.panel_open = true;
-            self.execute_seed_search();
-        } else if panel_env == "structures" {
-            self.execute_structure_search(false);
-        } else if panel_env == "find" {
-            self.execute_structure_search(true);
-        }
-        if self.chunk_cache_checked.is_none() {
+        thread::spawn(|| {
             let cache = ChunkDiskCache::new(&default_cache_dir(), DEFAULT_CHUNK_CACHE_BYTES);
             let _ = cache.prune_stale();
             let _ = cache.trim();
-            self.chunk_cache_stats = cache.stats();
-            self.chunk_cache_checked = Some(Instant::now());
+        });
+        if self.tour.is_some() {
+            return;
         }
         if self.update_on_launch {
             self.start_update_check(true, ctx);
         }
-        if std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() || self.tour.is_some() {
-        } else if self.is_terrain_version() && jar_file_ready(&self.jar_path()) {
-            if self.textures_ready() {
-                self.start_load(ctx, false);
-            } else {
-                self.pending_start_load = true;
-                self.begin_texture_load(ctx);
-            }
-        } else if self.is_terrain_version() {
-            self.load_error = Some(format!(
-                "No {} data at {}. Press Load to download the official server jar into the local cache.",
-                self.version_key,
-                self.jar_path().display()
-            ));
-        }
-        if std::env::var_os("MCSEEDR_START_WATER").is_some() && self.world_active {
-            self.camera_mode = CameraMode::Orbit;
-            self.orbit_target = [2068.0, 63.5, -2037.0];
-            self.orbit_goal_target = [2068.0, 63.5, -2037.0];
-            self.orbit_yaw = 35.0;
-            self.orbit_goal_yaw = 35.0;
-            self.orbit_pitch = 18.0;
-            self.orbit_goal_pitch = 18.0;
-            self.orbit_distance = 22.0;
-            self.orbit_goal_distance = 22.0;
-            self.time_of_day = 0.25;
-            self.time_cycle = false;
-            self.weather = false;
-            self.pending_auto_y = false;
-        }
-        self.refresh_map_key(ctx);
-    }
-
-    pub(super) fn saved_position(&self) -> [f64; 3] {
-        if self.iso_enabled {
-            return self.iso_target;
-        }
-        match self.camera_mode {
-            CameraMode::Orbit => self.orbit_goal_target,
-            CameraMode::Fly => self.fly_pos,
-            CameraMode::Walk => self.walk_pos,
-        }
+        let mode = self.rig.mode();
+        self.start_load(ctx, false);
+        self.rig.set_mode(mode, None);
     }
 
     pub(super) fn start_saved_batch_export(&mut self, ctx: &egui::Context) {
@@ -516,34 +311,27 @@ impl McseedrApp {
             fog_enabled: self.fog_enabled,
             animations: self.animations,
             chunk_animation: self.chunk_animation,
-            lighting_full: self.lighting_mode == LightingMode::Full15,
+            smooth_lighting: self.smooth_lighting,
             time_of_day: self.time_of_day,
             time_cycle: self.time_cycle,
             weather: self.weather,
             continuous: self.continuous,
             show_fps: self.show_fps,
             show_player_marker: self.show_player_marker,
-            fov: self.fov,
-            iso_enabled: self.iso_enabled,
+            fov: self.rig.fov,
+            camera_mode: self.rig.mode(),
             visual_effects: self.visual_effects,
             visual_effects_bloom: self.visual_effects_bloom,
             shadows: self.shadows,
             ambient_occlusion: self.ambient_occlusion,
+            light_shafts: self.light_shafts,
             reflections: self.reflections,
             water_preset: self.water_preset.clone(),
             water_resolved: self.water_resolved.label().to_string(),
-            water_reflection_steps: self.water_reflection_steps,
-            water_reflection_rays: self.water_reflection_rays,
-            water_refraction_taps: self.water_refraction_taps,
-            water_wave_layers: self.water_wave_layers,
+            water_reflections: self.water_reflections,
             water_wave_intensity: self.water_wave_intensity,
             water_surface_detail: self.water_surface_detail,
             water_foam: self.water_foam,
-            water_underwater: self.water_underwater,
-            water_distance: self.water_distance,
-            water_roughness: self.water_roughness,
-            raymarch: self.raymarch,
-            ray_query: self.ray_query,
             player_slim: self.player_slim,
             player_turntable: self.player_turntable,
             player_idle: self.player_idle,
@@ -556,10 +344,14 @@ impl McseedrApp {
             player_distance: self.player_distance,
             player_target: self.player_target,
             player_yaw_angle: self.player_yaw_angle,
+            ..UiSettings::default()
         }
     }
 
     pub(super) fn save_ui_settings(&mut self) {
+        if self.tour.is_some() {
+            return;
+        }
         let mut settings = self.current_ui_settings();
         settings.sanitize();
         self.settings_message = match settings.save(&default_ui_settings_path()) {
@@ -595,7 +387,7 @@ impl McseedrApp {
             edition: self.edition,
             version: self.version_key.clone(),
             dimension: self.dimension,
-            position: Some(self.saved_position()),
+            position: Some(self.rig.goal().at),
         };
         let (_, added) = self.saved_seeds.add(entry);
         self.persist_saved_seeds();
@@ -614,16 +406,50 @@ impl McseedrApp {
         self.version_key = entry.version.clone();
         self.seed_text = entry.seed.clone();
         self.dimension = entry.dimension;
-        self.pending_saved_position = entry.position;
         self.start_load(ctx, true);
+        if let Some(position) = entry.position {
+            self.rig.place(CameraMode::Orbit, Rig::home(position));
+            self.pending_auto_y = false;
+        }
         self.copy_message = format!("Loaded saved seed {}", entry.name);
     }
 
     pub(super) fn start_load(&mut self, ctx: &egui::Context, allow_download: bool) {
-        self.clear_autoplay_world();
+        let seed = self.seed_text.trim().to_string();
+        if !seed.is_empty() {
+            self.recent_seeds.retain(|existing| existing != &seed);
+            self.recent_seeds.insert(0, seed);
+            self.recent_seeds.truncate(12);
+        }
+        self.reset_camera_home();
+        self.load_world(ctx, allow_download);
+    }
+
+    pub(super) fn apply_world_change(&mut self, ctx: &egui::Context, reset_camera: bool) {
+        if reset_camera {
+            self.reset_camera_home();
+        }
+        self.load_world(ctx, false);
+    }
+
+    fn close_world(&mut self, ctx: &egui::Context) {
+        self.streamer.stop();
+        self.world_active = false;
+        self.stream_status = StreamStatus::default();
+        self.refresh_map_key(ctx);
+    }
+
+    fn load_world(&mut self, ctx: &egui::Context, allow_download: bool) {
         self.load_error = None;
         self.download_message = None;
-        let saved_position = self.pending_saved_position.take();
+        self.cancel_search();
+        self.struct_results.clear();
+        self.find_results.clear();
+        self.struct_note.clear();
+        self.find_note.clear();
+        self.hover = None;
+        self.biomes.clear();
+        ctx.request_repaint();
         let seed = match Seed::parse(self.edition, self.seed_text.trim()) {
             Ok(seed) => seed,
             Err(err) => {
@@ -631,159 +457,93 @@ impl McseedrApp {
                 return;
             }
         };
-        let seed_label = self.seed_text.trim().to_string();
-        if !seed_label.is_empty() {
-            self.recent_seeds.retain(|existing| existing != &seed_label);
-            self.recent_seeds.insert(0, seed_label);
-            self.recent_seeds.truncate(12);
+        if !self.is_terrain_version() {
+            self.close_world(ctx);
+            return;
         }
-        if self.is_terrain_version() {
-            if jar_file_ready(&self.jar_path()) {
-                if !self.textures_ready() {
-                    self.begin_texture_load(ctx);
-                    self.pending_start_load = true;
-                    self.pending_saved_position = saved_position;
-                    ctx.request_repaint();
-                    self.refresh_map_key(ctx);
+        let server = server_jar_ready(&self.version_key);
+        if allow_download && (server.is_none() || client_jar_ready(&self.version_key).is_none()) {
+            self.close_world(ctx);
+            self.download_jars(ctx);
+            return;
+        }
+        let Some(jar_path) = server else {
+            self.close_world(ctx);
+            self.load_error = Some(missing_jar_message(&self.version_key, &self.jar_path()));
+            return;
+        };
+        if !self.assets_ready() {
+            self.close_world(ctx);
+            self.begin_asset_load(ctx);
+            self.pending_load = true;
+            return;
+        }
+        self.streamer.begin(WorldSpec {
+            seed,
+            dimension: self.dimension,
+            version_id: self.version_key.clone(),
+            cache_dir: default_cache_dir(),
+            jar_path,
+            textures: self.textures.clone(),
+        });
+        self.world_active = true;
+        self.water_auto_skip = 0;
+        self.water_auto_samples.clear();
+        self.refresh_map_key(ctx);
+    }
+
+    fn download_jars(&mut self, ctx: &egui::Context) {
+        if self.download_rx.is_some() {
+            return;
+        }
+        let version = self.version_key.clone();
+        self.downloading = true;
+        self.download_message = Some(format!("Downloading official Java {version} jars..."));
+        let (tx, rx) = mpsc::channel();
+        self.download_rx = Some(rx);
+        let repaint = ctx.clone();
+        thread::spawn(move || {
+            let result = download_version_jars(
+                &version,
+                server_jar_ready(&version),
+                client_jar_ready(&version),
+                |progress| {
+                    let _ = tx.send(DownloadMessage::Progress(progress.message));
+                    repaint.request_repaint();
+                },
+            );
+            let result = result.map_err(|err| format!("{err:#}"));
+            let _ = tx.send(DownloadMessage::Done(result));
+            repaint.request_repaint();
+        });
+    }
+
+    fn poll_download(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.download_rx.take() else {
+            return;
+        };
+        let result = loop {
+            match rx.try_recv() {
+                Ok(DownloadMessage::Progress(message)) => self.download_message = Some(message),
+                Ok(DownloadMessage::Done(result)) => break result,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.download_rx = Some(rx);
                     return;
                 }
-                let cache = default_cache_dir();
-                self.trace_draw_logged = false;
-                self.trace_full_logged = false;
-                self.trace_upload_base = self
-                    .gpu_stats
-                    .lock()
-                    .map(|stats| stats.uploaded_total)
-                    .unwrap_or(0);
-                self.streamer.begin(
-                    seed,
-                    self.dimension,
-                    self.version_key.clone(),
-                    cache,
-                    self.jar_path(),
-                    self.textures.clone(),
-                );
-                self.world_active = true;
-                self.water_auto_skip = 0;
-                self.water_auto_samples.clear();
-                self.reset_camera_home();
-                self.pending_auto_y = true;
-                if let Some(position) = saved_position {
-                    self.orbit_target = position;
-                    self.orbit_goal_target = position;
-                    self.pending_auto_y = false;
-                    match self.camera_mode {
-                        CameraMode::Orbit => {}
-                        CameraMode::Fly => self.sync_fly_from_orbit(),
-                        CameraMode::Walk => self.sync_walk_from_orbit(),
-                    }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    break Err("the download stopped unexpectedly".to_string());
                 }
-                self.cancel_search();
-                self.struct_results.clear();
-                self.find_results.clear();
-                self.struct_note.clear();
-                self.find_note.clear();
-                ctx.request_repaint();
-            } else if allow_download && self.download_rx.is_none() {
-                let cache = default_cache_dir();
-                let version_id = self.version_key.clone();
-                let (tx, rx) = mpsc::channel();
-                let _ = thread::spawn(move || {
-                    let version = McVersion::parse(&version_id);
-                    let result = match version {
-                        Some(version) => {
-                            Java263Data::open_version(&cache, version, None, true, None)
-                        }
-                        None => Err(anyhow::anyhow!("unsupported chunker version {version_id}")),
-                    }
-                    .map(|_| ())
-                    .map_err(|err| format!("{err:#}"));
-                    let _ = tx.send(result);
-                });
-                self.download_rx = Some(rx);
-                self.downloading = true;
-                self.download_message = Some(format!(
-                    "Downloading the official {} server jar into the local cache...",
-                    self.version_key
-                ));
-                ctx.request_repaint();
-            } else if !allow_download {
-                self.load_error = Some(missing_jar_message(&self.version_key, &self.jar_path()));
             }
-            self.refresh_map_key(ctx);
-        } else {
-            self.streamer.stop();
-            self.world_active = false;
-            self.refresh_map_key(ctx);
+        };
+        self.downloading = false;
+        self.textures_version = None;
+        self.load_world(ctx, false);
+        if let Err(message) = result {
+            self.load_error = Some(format!(
+                "Could not download the official {} jars from Mojang. Check your internet connection and press Load again. Details: {message}",
+                self.version_key
+            ));
         }
-    }
-
-    pub(super) fn apply_world_change(&mut self, ctx: &egui::Context, reset_camera: bool) {
-        self.clear_autoplay_world();
-        self.load_environment_colors();
-        self.load_error = None;
-        if self.is_terrain_version() {
-            if !self.textures_ready() {
-                self.begin_texture_load(ctx);
-                self.pending_apply_world = Some(reset_camera);
-                ctx.request_repaint();
-                return;
-            }
-            if jar_file_ready(&self.jar_path()) {
-                if let Ok(seed) = Seed::parse(Edition::Java, self.seed_text.trim()) {
-                    let cache = default_cache_dir();
-                    self.trace_draw_logged = false;
-                    self.trace_full_logged = false;
-                    self.trace_upload_base = self
-                        .gpu_stats
-                        .lock()
-                        .map(|stats| stats.uploaded_total)
-                        .unwrap_or(0);
-                    self.streamer.begin(
-                        seed,
-                        self.dimension,
-                        self.version_key.clone(),
-                        cache,
-                        self.jar_path(),
-                        self.textures.clone(),
-                    );
-                    self.world_active = true;
-                    self.water_auto_skip = 0;
-                    self.water_auto_samples.clear();
-                } else {
-                    self.streamer.stop();
-                    self.world_active = false;
-                }
-            } else {
-                self.streamer.stop();
-                self.world_active = false;
-            }
-            if reset_camera {
-                self.reset_camera_home();
-                self.pending_auto_y = true;
-            }
-        } else {
-            self.streamer.stop();
-            self.world_active = false;
-        }
-        self.cancel_search();
-        self.struct_results.clear();
-        self.find_results.clear();
-        self.struct_note.clear();
-        self.find_note.clear();
-        self.refresh_map_key(ctx);
-        ctx.request_repaint();
-    }
-
-    pub(super) fn finish_pending_texture_load(&mut self, ctx: &egui::Context) {
-        if self.pending_start_load {
-            self.pending_start_load = false;
-            self.pending_apply_world = None;
-            self.start_load(ctx, false);
-        } else if let Some(reset) = self.pending_apply_world.take() {
-            self.apply_world_change(ctx, reset);
-        }
-        ctx.request_repaint();
     }
 
     pub(super) fn poll_background(&mut self, ctx: &egui::Context) {
@@ -791,9 +551,6 @@ impl McseedrApp {
             match rx.try_recv() {
                 Ok(message) => {
                     self.screenshot_busy = false;
-                    if self.streamer.trace_enabled() {
-                        eprintln!("CACHE TRACE screenshot={message}");
-                    }
                     self.screenshot_message = Some(message);
                 }
                 Err(mpsc::TryRecvError::Empty) => {
@@ -805,23 +562,8 @@ impl McseedrApp {
                 }
             }
         }
-        let texture_poll = self.textures_rx.as_ref().map(|rx| match rx.try_recv() {
-            Ok(result) => Ok(Some(result)),
-            Err(mpsc::TryRecvError::Empty) => Ok(None),
-            Err(mpsc::TryRecvError::Disconnected) => Err(()),
-        });
-        match texture_poll {
-            Some(Ok(Some(result))) => {
-                self.textures_rx = None;
-                self.apply_textures(result);
-                self.finish_pending_texture_load(ctx);
-            }
-            Some(Err(())) => {
-                self.textures_rx = None;
-                self.finish_pending_texture_load(ctx);
-            }
-            _ => {}
-        }
+        self.poll_assets(ctx);
+        self.poll_download(ctx);
         if let Some(rx) = self.update_rx.take() {
             match rx.try_recv() {
                 Ok(result) => {
@@ -898,13 +640,8 @@ impl McseedrApp {
                                     "All supported official server and client jars are cached."
                                         .to_string()
                                 });
-                                if self.is_terrain_version() && jar_file_ready(&self.jar_path()) {
-                                    if self.textures_ready() {
-                                        self.start_load(ctx, false);
-                                    } else {
-                                        self.pending_start_load = true;
-                                        self.begin_texture_load(ctx);
-                                    }
+                                if self.is_terrain_version() && !self.world_active {
+                                    self.start_load(ctx, false);
                                 }
                             }
                             Err(message) => {
@@ -928,38 +665,6 @@ impl McseedrApp {
                 self.jars_rx = Some(rx);
             }
         }
-        if let Some(rx) = &self.download_rx {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.download_rx = None;
-                    self.downloading = false;
-                    match result {
-                        Ok(()) => {
-                            self.download_message = Some(format!(
-                                "{} data is stored in {}.",
-                                self.version_key,
-                                default_cache_dir().display()
-                            ));
-                            if self.is_terrain_version() {
-                                self.start_load(ctx, false);
-                            }
-                        }
-                        Err(message) => {
-                            self.download_message = None;
-                            self.load_error = Some(format!(
-                                "Could not download the official {} server jar from Mojang. Check your internet connection and try again. Details: {message}",
-                                self.version_key
-                            ));
-                        }
-                    }
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.download_rx = None;
-                    self.downloading = false;
-                }
-            }
-        }
         if let Some(rx) = &self.spawn_rx {
             match rx.try_recv() {
                 Ok(result) => {
@@ -967,30 +672,13 @@ impl McseedrApp {
                     match result {
                         Ok((x, y, z)) => {
                             self.spawn_error = None;
-                            let dimension_changed = self.dimension != Dimension::Overworld;
-                            self.dimension = Dimension::Overworld;
-                            if dimension_changed && self.is_terrain_version() {
-                                self.apply_world_change(ctx, false);
-                            }
-                            self.camera_mode = CameraMode::Orbit;
-                            self.orbit_goal_target =
-                                [x as f64 + 0.5, y as f64 + 2.0, z as f64 + 0.5];
-                            self.orbit_goal_distance = 72.0;
-                            record_goto(
-                                &mut self.goto_history,
-                                GotoHistoryEntry {
-                                    dimension: Dimension::Overworld,
-                                    x: x as f64 + 0.5,
-                                    y: y as f64,
-                                    z: z as f64 + 0.5,
-                                },
-                            );
-                            self.goto_x = x as f64 + 0.5;
-                            self.goto_y = y as f64;
-                            self.goto_z = z as f64 + 0.5;
-                            self.panel_open = false;
-                            self.refresh_map_key(ctx);
-                            ctx.request_repaint();
+                            let entry = GotoHistoryEntry {
+                                dimension: Dimension::Overworld,
+                                x: f64::from(x) + 0.5,
+                                y: f64::from(y),
+                                z: f64::from(z) + 0.5,
+                            };
+                            self.jump_to_history(entry, ctx);
                         }
                         Err(message) => {
                             self.spawn_error = Some(format!("World spawn failed: {message}"));
@@ -1110,14 +798,6 @@ impl McseedrApp {
                                     done.elapsed_ms
                                 );
                                 *rows_slot = rows;
-                                if !done.find_mode
-                                    && self
-                                        .autoplay
-                                        .as_ref()
-                                        .is_some_and(|autoplay| autoplay.stage == 2)
-                                {
-                                    self.request_view_screenshot(ctx);
-                                }
                             }
                             Err(message) => {
                                 *error_slot = Some(message);
@@ -1327,10 +1007,10 @@ impl McseedrApp {
             seed: seed.map(|value| value.bits()),
             dimension: self.dimension,
             center: (center.x, center.z),
-            terrain_version: if self.is_terrain_version() {
-                self.stream_status.near_loaded as u64
-            } else {
-                0
+            terrain_version: match (self.is_terrain_version(), self.stream_status.settled()) {
+                (false, _) => 0,
+                (true, true) => u64::MAX,
+                (true, false) => self.stream_status.near_loaded as u64 / 32,
             },
             relief: self.map_relief,
             slime: self.map_slime,
@@ -1411,7 +1091,8 @@ impl McseedrApp {
     }
 
     pub(super) fn build_java_surface_map(&mut self, ctx: &egui::Context) {
-        let Some((seed, dimension)) = self.streamer.active_seed() else {
+        let seed = Seed::parse(self.edition, self.seed_text.trim());
+        let (true, Ok(seed)) = (self.world_active, seed) else {
             self.map.legend.clear();
             self.map.texture = None;
             self.map.error = Some(format!(
@@ -1420,39 +1101,22 @@ impl McseedrApp {
             ));
             return;
         };
-        if !self.world_active {
-            self.map.legend.clear();
-            self.map.texture = None;
-            self.map.error = Some(format!(
-                "Load Java {} terrain to build the biome map.",
-                self.version_key
-            ));
-            return;
-        }
-        let keys = self.streamer.near_chunk_keys();
-        if keys.is_empty() {
-            return;
-        }
+        let dimension = self.dimension;
         let radius = self.view_distance.clamp(1, 8);
         let side = (radius * 2 + 1) as usize;
-        let center = keys[0].pos;
+        let center = self.focus_chunk();
         let min_cx = center.x - radius as i64;
         let min_cz = center.z - radius as i64;
         let width = side * 16;
         let height = side * 16;
         let mut rgb = vec![0u8; width * height * 3];
         let mut counts: HashMap<String, (usize, [u8; 3])> = HashMap::new();
-        let mut chunks: HashMap<(i64, i64), &ChunkData> = HashMap::new();
-        for key in &keys {
-            if let Some(data) = self.streamer.chunk_data(key) {
-                chunks.insert((key.pos.x, key.pos.z), data.as_ref());
-            }
-        }
+        let chunk_at = |x: i64, z: i64| self.streamer.chunk(ChunkPos::new(x, z));
         for cz_off in 0..side {
             for cx_off in 0..side {
                 let cx = min_cx + cx_off as i64;
                 let cz = min_cz + cz_off as i64;
-                let Some(chunk) = chunks.get(&(cx, cz)) else {
+                let Some(chunk) = chunk_at(cx, cz) else {
                     continue;
                 };
                 for lz in 0..16 {
@@ -1476,7 +1140,7 @@ impl McseedrApp {
                                     let nwz = wz + dz;
                                     let ncx = nwx.div_euclid(16) as i64;
                                     let ncz = nwz.div_euclid(16) as i64;
-                                    let Some(nchunk) = chunks.get(&(ncx, ncz)) else {
+                                    let Some(nchunk) = chunk_at(ncx, ncz) else {
                                         continue;
                                     };
                                     let nlx = nwx.rem_euclid(16);
@@ -1574,7 +1238,7 @@ impl McseedrApp {
         self.apply_map_payload(payload, ctx);
     }
 
-    pub(super) fn frame_tick(&mut self, ctx: &egui::Context) {
+    pub(super) fn frame_tick(&mut self) {
         let now = Instant::now();
         let dt = self
             .last_frame
@@ -1583,97 +1247,13 @@ impl McseedrApp {
             .clamp(0.0005, 0.25);
         self.last_frame = Some(now);
         self.frame_ms = dt * 1000.0;
-        let auto_probe = std::env::var_os("MCSEEDR_AUTO_PROBE").is_some();
-        if self.water_preset == "auto"
-            && self.world_active
-            && (self.autoplay.is_none() || auto_probe)
-        {
-            if auto_probe && !self.bench_reloaded {
-                self.bench_reloaded = true;
-                eprintln!(
-                    "WATER AUTO start preset={} resolved={}",
-                    self.water_preset,
-                    self.water_resolved.label()
-                );
-            }
-            let settled = self.stream_status.near_total > 0
-                && self.stream_status.near_loaded >= self.stream_status.near_total
-                && self.stream_status.lod_loaded >= self.stream_status.lod_total
-                && !self.stream_status.busy;
-            if self.water_auto_skip < mcseedr_renderer::AUTO_WARMUP_FRAMES {
-                self.water_auto_skip += 1;
-                if auto_probe && self.water_auto_skip == mcseedr_renderer::AUTO_WARMUP_FRAMES {
-                    eprintln!(
-                        "WATER AUTO warmup_done frames={} resolved={}",
-                        self.water_auto_skip,
-                        self.water_resolved.label()
-                    );
-                }
-            } else if settled {
-                self.water_auto_samples.push_back(self.frame_ms);
-            } else {
-                self.water_auto_samples.clear();
-            }
-            if self.water_auto_samples.len() >= 180 {
-                let mut samples: Vec<f32> = self.water_auto_samples.drain(..).collect();
-                samples.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-                let p95 = samples[((samples.len() as f32 * 0.95) as usize).min(samples.len() - 1)];
-                let chosen = mcseedr_renderer::auto_preset_for_p95(p95, self.water_resolved);
-                if auto_probe {
-                    eprintln!(
-                        "WATER AUTO p95_ms={:.2} before={} chosen={}",
-                        p95,
-                        self.water_resolved.label(),
-                        chosen.label()
-                    );
-                }
-                if chosen != self.water_resolved || auto_probe {
-                    self.water_resolved = chosen;
-                    self.save_ui_settings();
-                    if auto_probe {
-                        eprintln!("WATER AUTO saved resolved={}", self.water_resolved.label());
-                    }
-                }
-            }
-        }
-        if self.time_cycle && self.animations && self.autoplay.is_none() {
+        self.tune_water();
+        if self.time_cycle && self.animations {
             let previous = self.time_of_day;
             self.time_of_day = (self.time_of_day + dt / 1200.0).rem_euclid(1.0);
             if self.time_of_day < previous {
                 self.day_counter = self.day_counter.wrapping_add(1);
             }
-        }
-        if let Some(autoplay) = &mut self.autoplay {
-            if autoplay.stage == 171 {
-                let loaded = self.stream_status.near_total > 0
-                    && self.stream_status.near_loaded >= self.stream_status.near_total
-                    && self.stream_status.lod_loaded >= self.stream_status.lod_total;
-                if loaded {
-                    autoplay.lod_bench_loaded += dt;
-                    if autoplay.lod_bench_loaded > 2.0 {
-                        autoplay.frames.push(dt);
-                    }
-                } else {
-                    autoplay.lod_bench_loaded = 0.0;
-                    autoplay.frames.clear();
-                }
-            } else {
-                let warming = autoplay.stage == 86 && autoplay.start.elapsed().as_secs_f32() < 7.0;
-                if !warming {
-                    autoplay.frames.push(dt);
-                }
-            }
-        }
-        if self
-            .autoplay
-            .as_ref()
-            .is_some_and(|autoplay| autoplay.stage == 171 && autoplay.frames.len() >= 480)
-        {
-            self.autoplay_report(171);
-            if let Some(autoplay) = &mut self.autoplay {
-                autoplay.stage = AUTOPLAY_STAGES.len() + 1;
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.world_active && self.continuous {
             self.frame_times.push_back(dt);
@@ -1687,72 +1267,38 @@ impl McseedrApp {
             self.frame_times.clear();
             self.fps = 0.0;
         }
-        self.tick_camera(ctx, dt as f64);
-        if self.world_active {
-            let center = self.focus_chunk();
-            let cut = self.effective_cut();
-            self.stream_status = self.streamer.update(
-                center,
-                self.view_distance,
-                self.lod_enabled,
-                self.lod_range,
-                cut,
-                self.lighting_mode,
-            );
-            if self.pending_auto_y
-                && let Some((seed, dimension)) = self.streamer.active_seed()
-            {
-                let focus = self.focus_block();
-                let key = DataKey {
-                    seed: seed.bits(),
-                    dimension,
-                    pos: center,
-                };
-                if let Some(chunk) = self.streamer.chunk_data(&key) {
-                    let local_x = ((focus[0].floor() as i64) - center.x * 16).clamp(0, 15) as i32;
-                    let local_z = ((focus[2].floor() as i64) - center.z * 16).clamp(0, 15) as i32;
-                    let surface = chunk.surface_y(local_x, local_z).unwrap_or(chunk.min_y);
-                    if dimension == Dimension::Nether {
-                        let mut pocket = None;
-                        for y in (chunk.min_y + 2..=88).rev() {
-                            let air = |offset: i32| {
-                                chunk
-                                    .block_at(local_x, y + offset, local_z)
-                                    .is_some_and(|block| block.air)
-                            };
-                            let floor = chunk
-                                .block_at(local_x, y - 1, local_z)
-                                .is_some_and(|block| !block.air && block.fluid == FluidKind::None);
-                            if air(0) && air(1) && air(2) && floor {
-                                pocket = Some(y);
-                                break;
-                            }
-                        }
-                        if let Some(y) = pocket {
-                            let target_y = y as f64 + 1.0;
-                            self.orbit_target[1] = target_y;
-                            self.orbit_goal_target[1] = target_y;
-                            self.orbit_distance = self.orbit_distance.min(56.0);
-                            self.orbit_goal_distance = self.orbit_goal_distance.min(56.0);
-                            self.orbit_goal_pitch = self.orbit_goal_pitch.clamp(8.0, 24.0);
-                        }
-                    }
-                    if surface > chunk.min_y && dimension != Dimension::Nether {
-                        let target_y = surface as f64 + 3.0;
-                        self.orbit_target[1] = target_y;
-                        self.orbit_goal_target[1] = target_y;
-                        if self.iso_enabled {
-                            self.iso_target[1] = target_y;
-                            self.iso_goal_target[1] = target_y;
-                        }
-                    }
-                    self.pending_auto_y = false;
-                }
-            }
-            self.data_origin = Some(self.jar_path().display().to_string());
+    }
+
+    fn tune_water(&mut self) {
+        if self.water_preset != "auto" || !self.world_active || !self.stream_status.settled() {
+            self.water_auto_samples.clear();
+            return;
         }
-        if let Some(error) = self.stream_status.last_error.clone() {
-            self.load_error = Some(error);
+        if self.water_auto_skip < mcseedr_renderer::AUTO_WARMUP_FRAMES {
+            self.water_auto_skip += 1;
+            return;
+        }
+        let gpu_ms: f32 = self
+            .gpu_stats
+            .read()
+            .passes
+            .iter()
+            .map(|(_, millis)| millis)
+            .sum();
+        if gpu_ms <= 0.0 {
+            return;
+        }
+        self.water_auto_samples.push_back(gpu_ms);
+        if self.water_auto_samples.len() < GPU_SAMPLES {
+            return;
+        }
+        let mut samples: Vec<f32> = self.water_auto_samples.drain(..).collect();
+        samples.sort_by(f32::total_cmp);
+        let p95 = samples[samples.len() * 95 / 100];
+        let chosen = mcseedr_renderer::auto_preset_for_p95(p95, self.water_resolved);
+        if chosen != self.water_resolved {
+            self.water_resolved = chosen;
+            self.save_ui_settings();
         }
     }
 }

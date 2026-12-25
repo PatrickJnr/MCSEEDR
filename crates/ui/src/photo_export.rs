@@ -19,13 +19,11 @@ impl McseedrApp {
             z: z as f64,
             yaw: 35.0,
             pitch: 25.0,
-            distance: 42.0,
-            fov: self.fov,
+            distance: 64.0,
+            fov: self.rig.fov,
             time_of_day: self.time_of_day,
-            raymarch: self.raymarch,
-            ray_query: self.ray_query,
             underground: self.view_mode == ViewMode::Underground,
-            camera_mode: "Orbit".to_string(),
+            camera_mode: CameraMode::Orbit,
         }
     }
 
@@ -150,12 +148,8 @@ impl McseedrApp {
                 let screen = [ctx.content_rect().width(), ctx.content_rect().height()];
                 let sized = (screen[0] - photo.internal_w as f32).abs() <= 2.0
                     && (screen[1] - photo.internal_h as f32).abs() <= 2.0;
-                let settled = !self.stream_status.busy
-                    && self.stream_status.near_total > 0
-                    && self.stream_status.lod_total > 0
-                    && self.stream_status.near_loaded == self.stream_status.near_total
-                    && self.stream_status.lod_loaded == self.stream_status.lod_total
-                    && self.stream_status.queued_jobs == 0;
+                let settled =
+                    self.stream_status.settled() && self.gpu_stats.read().queued_uploads == 0;
                 if (sized && settled && elapsed > 0.5) || elapsed > 40.0 {
                     eprintln!(
                         "PHOTO capture screen={screen:?} sized={sized} settled={settled} elapsed={elapsed}"
@@ -190,15 +184,10 @@ impl McseedrApp {
         let stage = match photo.phase {
             0 => "Preparing spot and window".to_string(),
             1 => format!(
-                "Rendering {}x{} from {}x{} supersampled frame; chunks near {}/{} lod {}/{}",
+                "Rendering {}x{} · terrain {:.0}%",
                 photo.target_w,
                 photo.target_h,
-                photo.internal_w,
-                photo.internal_h,
-                self.stream_status.near_loaded,
-                self.stream_status.near_total,
-                self.stream_status.lod_loaded,
-                self.stream_status.lod_total
+                self.stream_status.progress() * 100.0
             ),
             _ => format!(
                 "Downscaling to {}x{} and saving PNG",

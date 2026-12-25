@@ -19,10 +19,8 @@ impl McseedrApp {
             distance: if underground { 14.0 } else { 28.0 },
             fov: 70.0,
             time_of_day: time,
-            raymarch: false,
-            ray_query: true,
             underground,
-            camera_mode: "Orbit".to_string(),
+            camera_mode: CameraMode::Orbit,
         };
         vec![
             spot("Fire", 2073.0, 65.0, -2045.0, 0.25, false),
@@ -49,48 +47,24 @@ impl McseedrApp {
             self.pin_name.trim().to_string()
         };
         self.pin_name.clear();
-        let mode = match self.camera_mode {
-            CameraMode::Orbit => "Orbit",
-            CameraMode::Fly => "Fly",
-            CameraMode::Walk => "Walk",
-        };
-        let (pos, yaw, pitch, distance) = match self.camera_mode {
-            CameraMode::Orbit => (
-                self.orbit_goal_target,
-                self.orbit_goal_yaw,
-                self.orbit_goal_pitch,
-                self.orbit_goal_distance,
-            ),
-            CameraMode::Fly => (
-                self.fly_pos,
-                self.fly_yaw,
-                self.fly_pitch,
-                self.orbit_goal_distance,
-            ),
-            CameraMode::Walk => (
-                self.walk_pos,
-                self.walk_yaw,
-                self.walk_pitch,
-                self.orbit_goal_distance,
-            ),
-        };
+        let pose = self.rig.goal();
+        let mode = self.rig.mode();
+        let (yaw, pitch) = Pin::stored_angles(mode, pose.yaw, pose.pitch);
         self.pins.push(Pin {
             name,
             seed: self.seed_text.trim().to_string(),
             version: self.version_key.clone(),
             dimension: self.dimension,
-            x: pos[0],
-            y: pos[1],
-            z: pos[2],
+            x: pose.at[0],
+            y: pose.at[1] - Pin::eye_height(mode),
+            z: pose.at[2],
             yaw,
             pitch,
-            distance,
-            fov: self.fov,
+            distance: pose.away,
+            fov: self.rig.fov,
             time_of_day: self.time_of_day,
-            raymarch: self.raymarch,
-            ray_query: self.ray_query,
             underground: self.view_mode == ViewMode::Underground,
-            camera_mode: mode.to_string(),
+            camera_mode: mode,
         });
         self.pin_message = "Spot saved".to_string();
         self.write_saved_spots();
@@ -116,10 +90,7 @@ impl McseedrApp {
         if dimension_changed && self.is_terrain_version() {
             self.apply_world_change(ctx, false);
         }
-        self.iso_enabled = false;
-        self.raymarch = spot.raymarch;
-        self.ray_query = spot.ray_query;
-        self.fov = spot.fov.clamp(20.0, 110.0);
+        self.rig.fov = spot.fov.clamp(30.0, 100.0);
         self.time_of_day = spot.time_of_day;
         self.time_cycle = false;
         self.view_mode = if spot.underground {
@@ -128,34 +99,8 @@ impl McseedrApp {
             ViewMode::Surface
         };
         self.applied_cut = spot.underground.then(|| spot.y.round() as i32);
-        self.camera_mode = match spot.camera_mode.as_str() {
-            "Fly" => CameraMode::Fly,
-            "Walk" => CameraMode::Walk,
-            _ => CameraMode::Orbit,
-        };
-        self.orbit_target = [spot.x, spot.y, spot.z];
-        self.orbit_goal_target = self.orbit_target;
-        self.orbit_yaw = spot.yaw;
-        self.orbit_goal_yaw = spot.yaw;
-        self.orbit_pitch = spot.pitch;
-        self.orbit_goal_pitch = spot.pitch;
-        self.orbit_distance = spot.distance;
-        self.orbit_goal_distance = spot.distance;
-        match self.camera_mode {
-            CameraMode::Orbit => self.sync_fly_from_orbit(),
-            CameraMode::Fly => {
-                self.fly_pos = [spot.x, spot.y, spot.z];
-                self.fly_yaw = spot.yaw;
-                self.fly_pitch = spot.pitch;
-                self.sync_walk_from_fly();
-            }
-            CameraMode::Walk => {
-                self.walk_pos = [spot.x, spot.y, spot.z];
-                self.walk_yaw = spot.yaw;
-                self.walk_pitch = spot.pitch;
-                self.sync_fly_from_walk();
-            }
-        }
+        self.rig.place(spot.camera_mode, spot.pose());
+        self.pending_auto_y = false;
         self.refresh_map_key(ctx);
         ctx.request_repaint();
     }
@@ -163,7 +108,7 @@ impl McseedrApp {
     pub(super) fn pins_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.label(
             egui::RichText::new(
-                "Save camera position, view direction, field of view, time of day and render mode.",
+                "Save camera position, view direction, field of view and time of day.",
             )
             .color(c_muted())
             .size(12.0),
@@ -257,7 +202,7 @@ impl McseedrApp {
                         pin.y,
                         pin.z,
                         pin.time_of_day,
-                        if pin.raymarch { "ray" } else { "raster" },
+                        pin.camera_mode.label(),
                         pin.fov
                     ))
                     .color(c_muted())
@@ -401,7 +346,7 @@ impl McseedrApp {
         let count = kinds.len();
         let focus = self.focus_block();
         let center = [focus[0], focus[2]];
-        let sample_y = (self.orbit_goal_target[1].round() as i32).clamp(-64, 320);
+        let sample_y = (focus[1].round() as i32).clamp(-64, 320);
         let dimension = self.dimension;
         self.nearby_loading = true;
         self.nearby_biome = "Pending".to_string();
@@ -514,6 +459,30 @@ impl McseedrApp {
                 row.y,
                 ctx,
             );
+        }
+    }
+}
+
+impl Pin {
+    fn eye_height(mode: CameraMode) -> f64 {
+        if mode == CameraMode::Walk { 1.62 } else { 0.0 }
+    }
+
+    fn stored_angles(mode: CameraMode, yaw: f64, pitch: f64) -> (f64, f64) {
+        if mode.at_eye() {
+            (yaw, pitch)
+        } else {
+            ((yaw + 180.0).rem_euclid(360.0), -pitch)
+        }
+    }
+
+    fn pose(&self) -> Pose {
+        let (yaw, pitch) = Self::stored_angles(self.camera_mode, self.yaw, self.pitch);
+        Pose {
+            at: [self.x, self.y + Self::eye_height(self.camera_mode), self.z],
+            yaw,
+            pitch,
+            away: self.distance,
         }
     }
 }

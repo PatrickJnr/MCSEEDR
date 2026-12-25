@@ -483,24 +483,16 @@ pub(super) fn progress_bar(
     ui.add(bar)
 }
 
-pub(super) fn ui_thread_partition(logical: usize) -> (usize, usize) {
-    let stream = logical.clamp(2, 8).min(logical.saturating_sub(1).max(1));
-    let search = logical.saturating_sub(stream).max(1);
-    (stream, search)
+fn logical_threads() -> usize {
+    thread::available_parallelism().map_or(4, |value| value.get())
 }
 
 pub(super) fn ui_stream_threads() -> usize {
-    let logical = thread::available_parallelism()
-        .map(|value| value.get())
-        .unwrap_or(4);
-    ui_thread_partition(logical).0
+    logical_threads().saturating_sub(2).max(1)
 }
 
 pub(super) fn ui_seed_search_threads() -> usize {
-    let logical = thread::available_parallelism()
-        .map(|value| value.get())
-        .unwrap_or(4);
-    ui_thread_partition(logical).1
+    (logical_threads() / 2).max(1)
 }
 
 pub(super) fn toolbar_divider(ui: &mut egui::Ui) {
@@ -953,25 +945,6 @@ pub(super) fn draw_pill(
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.min + pad, galley, color);
-}
-
-pub(super) use mcseedr_renderer::end_flash_state;
-
-pub(super) fn normalize3(v: [f64; 3]) -> [f64; 3] {
-    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if length < 1e-12 {
-        [0.0, 0.0, 1.0]
-    } else {
-        [v[0] / length, v[1] / length, v[2] / length]
-    }
-}
-
-pub(super) fn cross3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 pub(super) fn strip_ns(name: &str) -> &str {
@@ -1609,28 +1582,6 @@ pub(super) fn search_structures(
     Ok((config.dimension, rows))
 }
 
-pub(super) struct FlyKeys {
-    pub(super) forward: bool,
-    pub(super) back: bool,
-    pub(super) left: bool,
-    pub(super) right: bool,
-    pub(super) up: bool,
-    pub(super) down: bool,
-    pub(super) boost: bool,
-}
-
-pub(super) fn ui_keys(ctx: &egui::Context) -> FlyKeys {
-    ctx.input(|input| FlyKeys {
-        forward: input.key_down(egui::Key::W) || input.key_down(egui::Key::ArrowUp),
-        back: input.key_down(egui::Key::S) || input.key_down(egui::Key::ArrowDown),
-        left: input.key_down(egui::Key::A) || input.key_down(egui::Key::ArrowLeft),
-        right: input.key_down(egui::Key::D) || input.key_down(egui::Key::ArrowRight),
-        up: input.key_down(egui::Key::Space),
-        down: input.key_down(egui::Key::C) || input.modifiers.ctrl,
-        boost: input.modifiers.shift,
-    })
-}
-
 pub(super) fn csv_escape(value: &str) -> String {
     if value.contains([',', '"', '\n', '\r']) {
         format!("\"{}\"", value.replace('"', "\"\""))
@@ -1803,124 +1754,4 @@ pub(super) fn load_icon() -> Option<Arc<egui::IconData>> {
         width: info.width,
         height: info.height,
     }))
-}
-
-pub(super) fn point_is_solid<F>(solid: &F, point: [f64; 3]) -> bool
-where
-    F: Fn(i32, i32, i32) -> Option<bool>,
-{
-    solid(
-        point[0].floor() as i32,
-        point[1].floor() as i32,
-        point[2].floor() as i32,
-    ) == Some(true)
-}
-
-pub(super) fn fly_move_axis_with<F>(pos: &mut [f64; 3], axis: usize, delta: f64, solid: &F)
-where
-    F: Fn(i32, i32, i32) -> Option<bool>,
-{
-    if delta.abs() < 1e-9 {
-        return;
-    }
-    let steps = (delta.abs() / 0.2).ceil().max(1.0) as i32;
-    let step = delta / steps as f64;
-    for _ in 0..steps {
-        let mut next = *pos;
-        next[axis] += step;
-        if point_is_solid(solid, next) {
-            break;
-        }
-        *pos = next;
-    }
-}
-
-pub(super) fn walk_collides_with<F>(pos: [f64; 3], solid: &F) -> bool
-where
-    F: Fn(i32, i32, i32) -> Option<bool>,
-{
-    let x0 = (pos[0] - 0.3).floor() as i32;
-    let x1 = (pos[0] + 0.3).floor() as i32;
-    let y0 = pos[1].floor() as i32;
-    let y1 = (pos[1] + 1.8).floor() as i32;
-    let z0 = (pos[2] - 0.3).floor() as i32;
-    let z1 = (pos[2] + 0.3).floor() as i32;
-    for y in y0..=y1 {
-        for z in z0..=z1 {
-            for x in x0..=x1 {
-                if solid(x, y, z) == Some(true) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-pub(super) fn walk_move_axis_with<F>(
-    pos: &mut [f64; 3],
-    vel_y: &mut f64,
-    on_ground: &mut bool,
-    axis: usize,
-    delta: f64,
-    solid: &F,
-) where
-    F: Fn(i32, i32, i32) -> Option<bool>,
-{
-    if delta.abs() < 1e-9 {
-        return;
-    }
-    let steps = (delta.abs() / 0.1).ceil().max(1.0) as i32;
-    let step = delta / steps as f64;
-    for _ in 0..steps {
-        let mut next = *pos;
-        next[axis] += step;
-        if walk_collides_with(next, solid) {
-            if axis != 1 && *on_ground {
-                let mut stepped = false;
-                for lift in [0.3, 0.6] {
-                    let mut raised = *pos;
-                    raised[1] += lift;
-                    if !walk_collides_with(raised, solid) {
-                        let mut moved = raised;
-                        moved[axis] += step;
-                        if !walk_collides_with(moved, solid) {
-                            *pos = moved;
-                            stepped = true;
-                            break;
-                        }
-                    }
-                }
-                if stepped {
-                    continue;
-                }
-            }
-            if axis == 1 {
-                if step < 0.0 {
-                    *on_ground = true;
-                }
-                *vel_y = 0.0;
-            }
-            break;
-        }
-        *pos = next;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::ui_thread_partition;
-
-    #[test]
-    fn thread_partition_uses_logical_cpus_without_oversubscription() {
-        assert_eq!(ui_thread_partition(16), (8, 8));
-        assert_eq!(ui_thread_partition(32), (8, 24));
-        assert_eq!(ui_thread_partition(8), (7, 1));
-        assert_eq!(ui_thread_partition(4), (3, 1));
-        assert_eq!(ui_thread_partition(2), (1, 1));
-        for logical in 2..=64 {
-            let (stream, search) = ui_thread_partition(logical);
-            assert_eq!(stream + search, logical);
-        }
-    }
 }

@@ -231,10 +231,10 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let dome = globals.ambient_up.rgb * sky_gate;
     let torch = torch_light(in.light.y);
     let faint = floor_light();
-    var under = scene * exp(-sigma * (path + drop * 0.7));
+    var under = scene * exp(-sigma * (path + drop * 0.7 + select(0.0, 0.9, top)));
     if (raw > 0.0 && top) {
         let web = caustics(bed) - 0.12;
-        under = under * (1.0 + web * 1.7 * sun_seen * clamp(globals.light_dir.y * 1.6, 0.0, 1.0) * exp(-drop * 0.16) * smoothstep(0.0, 0.8, drop) * min(globals.water.y, 1.0) * (1.0 - globals.weather.x));
+        under = under * (1.0 + web * 0.9 * sun_seen * clamp(globals.light_dir.y * 1.6, 0.0, 1.0) * exp(-drop * 0.16) * smoothstep(0.0, 0.8, drop) * min(globals.water.y, 1.0) * (1.0 - globals.weather.x));
     }
     let tint = to_linear(in.color);
     let body = water_body(tint);
@@ -242,7 +242,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let scatter_light = dome * 0.85 + beam * (0.24 + 0.4 * pow(toward, 4.0)) + torch * 0.6 + faint;
     let murk = 1.0 - exp(-path * (0.13 + 0.10 * (1.0 - luma(tint))));
     let crest = clamp(slope.x * globals.light_dir.x + slope.y * globals.light_dir.z + 0.04, 0.0, 0.25);
-    under = under + body * scatter_light * (murk * 0.46 + crest * 0.45);
+    under = under + body * scatter_light * (0.06 + murk * 0.44 + crest * 0.45);
     let facing = clamp(-dot(ray, normal), 0.0, 1.0);
     let roughness = sqrt(clamp(variance * 2.0 + 0.0004, 0.0, 0.25));
     let fresnel = 0.02 + (max(1.0 - roughness, 0.02) - 0.02) * pow(1.0 - facing, 5.0);

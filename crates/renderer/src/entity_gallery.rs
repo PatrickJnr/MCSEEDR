@@ -1029,12 +1029,7 @@ pub fn render_entity_gallery(
                 }
             }
             base_renders[index] = Some(first.image.rgb.clone());
-            let sheet_frame = if std::env::var_os("MCSEEDR_GALLERY_ANIM").is_some() {
-                &second.image.rgb
-            } else {
-                &first.image.rgb
-            };
-            write_cell(&mut sheet, width, row, column, cell, sheet_frame);
+            write_cell(&mut sheet, width, row, column, cell, &first.image.rgb);
         } else {
             fill_cell(&mut sheet, width, row, column, cell, background);
         }

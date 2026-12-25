@@ -103,14 +103,14 @@ impl WaterParams {
     }
 }
 
-pub fn auto_preset_for_p95(frame_ms: f32, current: WaterQuality) -> WaterQuality {
+pub fn auto_preset_for_p95(gpu_ms: f32, current: WaterQuality) -> WaterQuality {
     let index = WaterQuality::ALL
         .iter()
         .position(|value| *value == current)
         .unwrap_or(4);
-    if frame_ms > 16.7 && index > 0 {
+    if gpu_ms > 11.0 && index > 0 {
         WaterQuality::ALL[index - 1]
-    } else if frame_ms < 11.0 && index < WaterQuality::ALL.len() - 1 {
+    } else if gpu_ms < 5.0 && index < WaterQuality::ALL.len() - 1 {
         WaterQuality::ALL[index + 1]
     } else {
         current
@@ -148,7 +148,7 @@ mod tests {
         let step = |ms, from| auto_preset_for_p95(ms, from);
         assert_eq!(step(22.0, WaterQuality::Ultra), WaterQuality::High);
         assert_eq!(step(22.0, WaterQuality::Low), WaterQuality::Low);
-        assert_eq!(step(9.0, WaterQuality::High), WaterQuality::Ultra);
-        assert_eq!(step(14.0, WaterQuality::High), WaterQuality::High);
+        assert_eq!(step(4.0, WaterQuality::High), WaterQuality::Ultra);
+        assert_eq!(step(8.0, WaterQuality::High), WaterQuality::High);
     }
 }

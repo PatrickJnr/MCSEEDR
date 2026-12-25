@@ -54,6 +54,26 @@ pub struct SkyState {
     pub block_light_tint: [f32; 3],
 }
 
+impl SkyState {
+    pub fn mixed(&self, other: &Self, share: f32) -> Self {
+        let level = |a: f32, b: f32| a + (b - a) * share;
+        Self {
+            sky_color: toward(self.sky_color, other.sky_color, share),
+            fog_color: toward(self.fog_color, other.fog_color, share),
+            cloud_color: toward(self.cloud_color, other.cloud_color, share),
+            cloud_alpha: level(self.cloud_alpha, other.cloud_alpha),
+            sunrise_color: std::array::from_fn(|index| {
+                level(self.sunrise_color[index], other.sunrise_color[index])
+            }),
+            star_brightness: level(self.star_brightness, other.star_brightness),
+            sky_light: toward(self.sky_light, other.sky_light, share),
+            ambient_light: toward(self.ambient_light, other.ambient_light, share),
+            block_light_tint: toward(self.block_light_tint, other.block_light_tint, share),
+            ..*self
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct DimensionLook {
     sky: [f32; 3],

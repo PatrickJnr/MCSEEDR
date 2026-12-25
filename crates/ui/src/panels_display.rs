@@ -15,18 +15,18 @@ impl McseedrApp {
     pub(super) fn cache_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         if self.cache_report.is_none() {
-            self.cache_report = Some(cache_data::panel_report());
+            self.cache_report = Some(cache_data::report(&default_cache_dir()));
         }
         let rows = self.cache_report.clone().unwrap_or_default();
         let clearable_bytes: u64 = rows
             .iter()
             .filter(|row| row.clearable)
-            .map(|row| row.bytes)
+            .map(|row| row.size.bytes)
             .sum();
         let clearable_files: u64 = rows
             .iter()
             .filter(|row| row.clearable)
-            .map(|row| row.files)
+            .map(|row| row.size.files)
             .sum();
         card(ui, |ui| {
             ui.label(
@@ -57,22 +57,20 @@ impl McseedrApp {
                             "Clear {} at {}? This removes {:.2} MB and cannot be undone.",
                             item.label,
                             item.path.display(),
-                            item.bytes as f64 / 1_048_576.0
+                            item.size.bytes as f64 / 1_048_576.0
                         )
                     })
                     .unwrap_or_else(|| "Clear this cache?".to_string()),
                 None => format!(
-                    "Clear all caches? This removes entity capture, chunk and world, texture and model atlas and mappings caches ({:.2} MB). Exported screenshots, jars, saved seeds and your Minecraft install stay.",
+                    "Clear all caches? This removes {:.2} MB of generated worlds, skins, version data and downloads. Exported pictures, saved seeds and your Minecraft install stay.",
                     clearable_bytes as f64 / 1_048_576.0
                 ),
             };
             ui.label(egui::RichText::new(confirmation).color(c_warn()).size(12.0));
             ui.horizontal(|ui| {
                 if danger_button(ui, "Confirm clear", true).clicked() {
-                    let cleared = match self.cache_clear_category {
-                        Some(id) => cache_data::clear_panel_category(id),
-                        None => cache_data::clear_panel_category("all"),
-                    };
+                    let cleared =
+                        cache_data::clear(self.cache_clear_category.unwrap_or("all"), None);
                     match cleared {
                         Ok(cleaned) => {
                             self.cache_message = format!(
@@ -80,13 +78,7 @@ impl McseedrApp {
                                 cleaned.files,
                                 cleaned.bytes as f64 / 1_048_576.0
                             );
-                            let cache = ChunkDiskCache::new(
-                                &default_cache_dir(),
-                                DEFAULT_CHUNK_CACHE_BYTES,
-                            );
-                            self.chunk_cache_stats = cache.stats();
-                            self.chunk_cache_checked = Some(Instant::now());
-                            self.cache_report = Some(cache_data::panel_report());
+                            self.cache_report = None;
                         }
                         Err(err) => self.cache_message = err,
                     }
@@ -105,7 +97,7 @@ impl McseedrApp {
                     self.cache_confirm = true;
                 }
                 if secondary_button(ui, "Refresh sizes").clicked() {
-                    self.cache_report = Some(cache_data::panel_report());
+                    self.cache_report = None;
                 }
             });
         }
@@ -146,8 +138,8 @@ impl McseedrApp {
                 ui.label(
                     egui::RichText::new(format!(
                         "{:.2} MB in {} file(s) · updated {}",
-                        item.bytes as f64 / 1_048_576.0,
-                        item.files,
+                        item.size.bytes as f64 / 1_048_576.0,
+                        item.size.files,
                         age_text(item.age_secs)
                     ))
                     .color(c_muted())
@@ -188,15 +180,17 @@ impl McseedrApp {
         }
         section_label(ui, "Terrain");
         card(ui, |ui| {
-            changed |= with_focus_ring(ui.add(egui::Slider::new(&mut self.view_distance, 2..=8).text("view distance")),
+            changed |= with_focus_ring(
+                ui.add(
+                    egui::Slider::new(&mut self.view_distance, 2..=VIEW_DISTANCE_MAX)
+                        .text("view distance"),
+                ),
                 RADIUS_SMALL,
             )
-            .on_hover_text(
-                "Near detail radius, up to 8 chunks. Chunks stream in and out while the camera moves; the far LOD ring follows the same distance.",
-            )
+            .on_hover_text("Radius of real chunks around the camera, in chunks.")
             .changed();
-            changed |= check_box(ui, &mut self.lod_enabled, "Far LOD ring")
-                .on_hover_text("Adds real jar world data beyond the near radius: a detailed inner ring with trees and structures, then far rings with real jar block textures, height samples, biome colours and canopy out to the far LOD range. It never invents terrain and turns off while slicing underground.")
+            changed |= check_box(ui, &mut self.lod_enabled, "Far terrain")
+                .on_hover_text("Draws the true terrain, forests and structures of this seed beyond the view distance, up to the horizon.")
                 .changed();
             changed |= with_focus_ring(
                 ui.add(
@@ -205,11 +199,11 @@ impl McseedrApp {
                         crate::stream::LOD_RANGE_MIN..=crate::stream::LOD_RANGE_MAX,
                     )
                     .step_by(256.0)
-                    .text("far LOD range"),
+                    .text("far terrain range"),
                 ),
                 RADIUS_SMALL,
             )
-            .on_hover_text("How far the far LOD ring reaches in blocks, from 512 to 32768. Default 16384 blocks reaches the horizon with stepped rings that halve the sample step as distance allows, and fog fades the far edge into the jar sky. Saved between sessions.")
+            .on_hover_text("How far the far terrain reaches, in blocks.")
             .changed();
             changed |= check_box(ui, &mut self.fog_enabled, "Atmospheric fog")
                 .on_hover_text("Fades far terrain into the sky colour like Minecraft distance fog.")
@@ -252,26 +246,13 @@ impl McseedrApp {
             changed |= check_box(ui, &mut self.weather, "Rain or snow particles")
                 .on_hover_text("Draws the jar rain or snow texture over the sky, picks snow from jar biome temperature and precipitation, and darkens the sky. No weather simulation is invented.")
                 .changed();
-            hint(ui, &format!("Sky data: {}", self.environment_source));
+            hint(ui, &format!("Sky data: {}", self.environment.source));
         });
         section_label(ui, "Lighting and motion");
         card(ui, |ui| {
-            segmented(ui, |ui| {
-                if choice_button(ui, self.lighting_mode == LightingMode::Full15, "Full 15-level", 0.0)
-                    .on_hover_text("Propagates 15-level sky light and block light across the 3x3 chunk neighbourhood. Sunlight enters through openings and caves fall dark; torches, lava, glowstone and lanterns glow. Smooth per-corner lighting is baked into vertices.")
-                    .clicked()
-                {
-                    self.lighting_mode = LightingMode::Full15;
-                    changed = true;
-                }
-                if choice_button(ui, self.lighting_mode == LightingMode::Simple, "Simple baked", 0.0)
-                    .on_hover_text("Cheaper preview: column sky exposure plus per-chunk emissive glow. Same blocks and textures, less accurate in caves and overhangs.")
-                    .clicked()
-                {
-                    self.lighting_mode = LightingMode::Simple;
-                    changed = true;
-                }
-            });
+            changed |= check_box(ui, &mut self.smooth_lighting, "Smooth lighting")
+                .on_hover_text("Blends light and corner shading between blocks like the game setting. Turn off for flat light per face.")
+                .changed();
             changed |= check_box(ui, &mut self.continuous, "Continuous rendering")
                 .on_hover_text("Renders every frame for a steady frame rate. Turn off to save power while idle.")
                 .changed();
@@ -288,85 +269,49 @@ impl McseedrApp {
         });
         section_label(ui, "Visual effects");
         card(ui, |ui| {
-            changed |= check_box(ui, &mut self.visual_effects, "Enhanced lighting and post-processing")
-                .on_hover_text("Adds directional sun and moon shading on sky light from face normals, day cycle tint, water specular and fresnel tint, warm distance haze, Khronos PBR neutral tonemap, saturation, contrast and vignette. Turn off for the plain fast path on weak GPUs.")
+            changed |= check_box(ui, &mut self.visual_effects, "Shader effects")
+                .on_hover_text("Turn off for the plain look of the unmodified game.")
                 .changed();
-            if self.visual_effects {
-                changed |= check_box(ui, &mut self.visual_effects_bloom, "Bloom")
-                    .on_hover_text("Adds a quarter-resolution bloom pass before tonemapping. The raster path keeps its bright-pass bloom. With ray traced lighting only emissive blocks and fluids such as lava, glowstone, magma, sea lanterns, shroomlight and jack o'lantern feed the bloom, so flat lit stone gets no glow haze. Turn off to keep the lighting and grade without bloom.")
-                    .changed();
-                changed |= check_box(ui, &mut self.shadows, "Sun and moon shadows")
-                    .on_hover_text("Adds cascaded directional shadow maps chosen from the jar sun and moon angles, with 5x5 PCF soft edges, blended cascade transitions, a cool sky light tint and sky light based strength that leaves shaded sand coloured. This is an enhancement that vanilla Java does not have.")
-                    .changed();
-                changed |= check_box(ui, &mut self.ambient_occlusion, "Ambient occlusion")
-                    .on_hover_text("Adds screen-space contact darkening in caves, interiors, corners and under overhangs from scene depth and reconstructed surface normals. It fades out with distance fog and never darkens the sky. This is an enhancement that vanilla Java does not have.")
-                    .changed();
-                changed |= check_box(ui, &mut self.reflections, "Water reflections")
-                    .on_hover_text("Adds screen-space reflections of banks, trees and sky on still water, softened with distance and faded at the screen edge. This is an enhancement that vanilla Java does not have.")
-                    .changed();
-            }
-            changed |= check_box(ui, &mut self.raymarch, "Ray traced lighting (experimental)")
-                .on_hover_text("Experimental: replaces the raster block scene pass with a GPU voxel ray trace, sun and moon shadow rays, one bounce diffuse global illumination and temporal denoise. Hardware ray queries are the default path when available, and the Hardware ray queries checkbox below switches to the DDA grid march or back. Block colours and face textures come from the loaded near chunks; sky, sun, moon, clouds, fog, bloom and tonemap still run. It covers loaded near full cubes, fluids and fx layer blocks such as the End portal, gateway and beacon beam, but not entities, plant crosses, non-cube block models, chunk rise animation or distant LOD terrain, and turns off screen-space ambient occlusion and water reflections while it is on.")
-                .changed();
-            let stats = self
-                .gpu_stats
-                .lock()
-                .map(|stats| stats.clone())
-                .unwrap_or_default();
-            let query_supported = stats.ray_query_supported;
-            let feature_enabled = stats.ray_query_feature_enabled;
-            let adapter_supported = RAY_QUERY_ADAPTER_SUPPORTED.load(Ordering::Relaxed);
-            let restart_needed =
-                self.ray_query && !query_supported && adapter_supported && !feature_enabled;
-            let active_query = self.raymarch && stats.ray_query_active;
-            let path_label = if !self.ray_query {
-                "Hardware ray queries off (DDA grid march)"
-            } else if restart_needed {
-                "Hardware ray queries need a restart (DDA grid march)"
-            } else if !query_supported {
-                "Hardware ray queries unavailable (DDA grid march)"
-            } else if active_query {
-                "Hardware ray queries (ray query active)"
-            } else if self.raymarch {
-                "Hardware ray queries (ray query path)"
-            } else {
-                "Hardware ray queries (ray query when ray lighting is on)"
-            };
-            let current_path = if restart_needed {
-                if self.raymarch {
-                    "DDA grid march because hardware ray queries need an app restart; the graphics device was created without the ray query feature"
-                } else {
-                    "hardware ray queries need an app restart when ray traced lighting is on; the graphics device was created without the ray query feature"
+            ui.add_enabled_ui(self.visual_effects, |ui| {
+                for (value, label, about) in [
+                    (
+                        &mut self.shadows,
+                        "Sun and moon shadows",
+                        "Soft shadows that follow the sun and the moon.",
+                    ),
+                    (
+                        &mut self.ambient_occlusion,
+                        "Ambient occlusion",
+                        "Darkens corners, caves and the ground under trees.",
+                    ),
+                    (
+                        &mut self.light_shafts,
+                        "Light shafts",
+                        "Sunlight streaks through leaves, clouds and fog.",
+                    ),
+                    (
+                        &mut self.visual_effects_bloom,
+                        "Bloom",
+                        "Lets lava, lamps and the sun glow.",
+                    ),
+                    (
+                        &mut self.reflections,
+                        "Water reflections",
+                        "Mirrors the sky, shores and trees on water.",
+                    ),
+                ] {
+                    changed |= check_box(ui, value, label).on_hover_text(about).changed();
                 }
-            } else if !self.raymarch {
-                "ray traced lighting is off"
-            } else if active_query {
-                "hardware ray queries"
-            } else if !self.ray_query {
-                "DDA grid march because hardware ray queries are turned off"
-            } else if !query_supported {
-                "DDA grid march because the adapter or dxcompiler.dll has no ray query support"
-            } else {
-                "hardware ray queries start with the next ray traced frame"
-            };
-            changed |= check_box(ui, &mut self.ray_query, path_label)
-                .on_hover_text(format!(
-                    "Current ray path: {current_path}. When on and available, ray traced lighting traces the same voxel brick grid with inline hardware ray queries. If the graphics device was created without the ray query feature, MCSEEDR asks for a restart instead of switching silently. When either the adapter feature or dxcompiler.dll is missing it falls back to a DDA grid march. Turn this off to force the DDA grid march."
-                ))
-                .changed();
-            hint(
-                ui,
-                &format!(
-                    "Ray path now: {current_path}. Block and item textures stay nearest-neighbour sampled. Turn ray traced lighting off for the plain fast path; shadows, ambient occlusion and water reflections are skipped when it is off. Ray traced lighting is experimental and off by default."
-                ),
-            );
+            });
         });
         section_label(ui, "Water");
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 if choice_button(ui, self.water_preset == "auto", "Auto", 0.0)
-                    .on_hover_text("Measures frame time on this machine and picks the highest preset that holds a 60 FPS budget. A slow window steps down and saves the choice.")
+                    .on_hover_text(
+                        "Measures the graphics card and picks the best preset that stays smooth.",
+                    )
                     .clicked()
                 {
                     self.water_preset = "auto".to_string();
@@ -375,59 +320,30 @@ impl McseedrApp {
                 }
                 for quality in mcseedr_renderer::WaterQuality::ALL {
                     let label = quality.display_label();
-                    if choice_button(ui, self.water_preset == quality.label(), label, 0.0).clicked() {
+                    if choice_button(ui, self.water_preset == quality.label(), label, 0.0).clicked()
+                    {
                         let params = quality.params();
                         self.water_preset = quality.label().to_string();
                         self.water_resolved = quality;
-                        self.water_reflection_steps = params.reflection_steps;
-                        self.water_reflection_rays = params.reflection_rays;
-                        self.water_refraction_taps = params.refraction_taps;
-                        self.water_wave_layers = params.wave_layers;
+                        self.water_reflections = params.reflections;
                         self.water_wave_intensity = params.wave_intensity;
                         self.water_surface_detail = params.surface_detail;
                         self.water_foam = params.foam;
-                        self.water_underwater = params.subsurface;
-                        self.water_distance = params.distance;
-                        self.water_roughness = params.roughness;
                         changed = true;
                     }
                 }
             });
-            hint(
-                ui,
-                &format!(
-                    "Preset now: {}. Auto picks {}. Waves, shore and crest foam, sky and screen reflections, depth refraction, absorption and underwater effects all layer over the jar water texture and biome tint.",
-                    if self.water_preset == "auto" {
-                        format!("Auto ({})", self.water_resolved.display_label())
-                    } else if let Some(quality) =
-                        mcseedr_renderer::WaterQuality::from_label(&self.water_preset)
-                    {
-                        quality.display_label().to_string()
-                    } else {
-                        "Custom".to_string()
-                    },
-                    self.water_resolved.display_label()
-                ),
-            );
             let mut custom = false;
-            custom |= ui
-                .add(
-                    egui::Slider::new(&mut self.water_reflection_steps, 6.0..=96.0)
-                        .text("reflection steps"),
-                )
-                .changed();
-            custom |= ui
-                .add(egui::Slider::new(&mut self.water_wave_layers, 4.0..=8.0).text("wave layers"))
-                .changed();
-            custom |= ui
-                .add(
-                    egui::Slider::new(&mut self.water_wave_intensity, 0.0..=1.5)
-                        .text("wave height"),
-                )
-                .changed();
-            custom |= ui
-                .add(egui::Slider::new(&mut self.water_distance, 0.25..=1.0).text("water distance"))
-                .changed();
+            for (value, most, label) in [
+                (&mut self.water_reflections, 1.0, "reflections"),
+                (&mut self.water_wave_intensity, 1.5, "wave height"),
+                (&mut self.water_surface_detail, 1.5, "ripples"),
+                (&mut self.water_foam, 1.5, "foam"),
+            ] {
+                custom |= ui
+                    .add(egui::Slider::new(value, 0.0..=most).text(label))
+                    .changed();
+            }
             if custom {
                 self.water_preset = "custom".to_string();
                 changed = true;
@@ -441,122 +357,26 @@ impl McseedrApp {
         section_label(ui, "Camera");
         card(ui, |ui| {
             changed |= with_focus_ring(
-                ui.add(egui::Slider::new(&mut self.fov, 30.0..=100.0).text("field of view")),
+                ui.add(egui::Slider::new(&mut self.rig.fov, 30.0..=100.0).text("field of view")),
                 RADIUS_SMALL,
             )
             .changed();
-            let previous_iso = self.iso_enabled;
-            let iso_focus = self.focus_block();
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Projection").color(c_muted()));
-                segmented(ui, |ui| {
-                    if choice_button(ui, !self.iso_enabled, "Perspective", 0.0)
-                        .on_hover_text("Default perspective projection for Orbit, Fly and Walk.")
-                        .clicked()
-                    {
-                        self.iso_enabled = false;
+            segmented(ui, |ui| {
+                for mode in CameraMode::ALL {
+                    if choice_button(ui, self.rig.mode() == mode, mode.label(), 0.0).clicked() {
+                        self.set_camera_mode(mode);
                         changed = true;
                     }
-                    if choice_button(ui, self.iso_enabled, "Isometric", 0.0)
-                        .on_hover_text("Orthographic isometric camera with adjustable angle and scale. Perspective camera state is kept while isometric is on.")
-                        .clicked()
-                    {
-                        self.iso_enabled = true;
-                        changed = true;
-                    }
-                });
-            });
-            if self.iso_enabled != previous_iso && self.iso_enabled {
-                self.iso_target = iso_focus;
-                self.iso_goal_target = iso_focus;
-            }
-            if self.iso_enabled {
-                changed |= with_focus_ring(
-                    ui.add(
-                        egui::Slider::new(&mut self.iso_goal_yaw, 0.0..=360.0)
-                            .text("isometric yaw"),
-                    ),
-                    RADIUS_SMALL,
-                )
-                .changed();
-                changed |= with_focus_ring(
-                    ui.add(
-                        egui::Slider::new(&mut self.iso_goal_pitch, -89.0..=89.0)
-                            .text("isometric pitch"),
-                    ),
-                    RADIUS_SMALL,
-                )
-                .changed();
-                changed |= with_focus_ring(
-                    ui.add(
-                        egui::Slider::new(&mut self.iso_goal_scale, 8.0..=160.0)
-                            .text("ortho scale"),
-                    ),
-                    RADIUS_SMALL,
-                )
-                .changed();
-                hint(
-                    ui,
-                    "Isometric: drag rotate · right-drag pan · wheel zoom · O toggles",
-                );
-            }
-            let previous_mode = self.camera_mode;
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Mode").color(c_muted()));
-                segmented(ui, |ui| {
-                    if choice_button(ui, self.camera_mode == CameraMode::Orbit, "Orbit", 0.0)
-                        .on_hover_text("Drag to orbit around the focus point. Right-drag or Shift-drag to pan. Scroll to zoom.")
-                        .clicked()
-                    {
-                        self.camera_mode = CameraMode::Orbit;
-                    }
-                    if choice_button(ui, self.camera_mode == CameraMode::Fly, "Fly", 0.0)
-                        .on_hover_text("Free camera with terrain collision, or turn on Fly no-clip to pass through blocks.")
-                        .clicked()
-                    {
-                        self.camera_mode = CameraMode::Fly;
-                    }
-                    if choice_button(ui, self.camera_mode == CameraMode::Walk, "Walk", 0.0)
-                        .on_hover_text("First-person walk with gravity, terrain collision and step-up.")
-                        .clicked()
-                    {
-                        self.camera_mode = CameraMode::Walk;
-                    }
-                });
-            });
-            if self.camera_mode != previous_mode {
-                match (previous_mode, self.camera_mode) {
-                    (CameraMode::Orbit, CameraMode::Fly) => self.sync_fly_from_orbit(),
-                    (CameraMode::Orbit, CameraMode::Walk) => self.sync_walk_from_orbit(),
-                    (CameraMode::Fly, CameraMode::Walk) => self.sync_walk_from_fly(),
-                    (CameraMode::Fly, CameraMode::Orbit) => self.sync_orbit_from_fly(),
-                    (CameraMode::Walk, CameraMode::Fly) => self.sync_fly_from_walk(),
-                    (CameraMode::Walk, CameraMode::Orbit) => self.sync_orbit_from_walk(),
-                    _ => {}
                 }
-            }
-            if self.camera_mode == CameraMode::Fly {
-                changed |= check_box(ui, &mut self.fly_no_clip, "Fly no-clip")
-                    .on_hover_text(
-                        "Off: the fly camera stops at terrain blocks. On: pass through everything.",
-                    )
-                    .changed();
-                with_focus_ring(
-                    ui.add(egui::Slider::new(&mut self.fly_speed, 4.0..=160.0).text("fly speed")),
-                    RADIUS_SMALL,
-                );
-            }
-            hint(
-                ui,
-                "Orbit: drag orbit · right-drag pan · wheel zoom · F fly · G walk",
-            );
-            hint(
-                ui,
-                "Fly: drag look · W A S D move · Space up · Ctrl down · Shift boost",
-            );
-            hint(
-                ui,
-                "Walk: drag look · W A S D walk · Space jump · Shift sprint · step-up",
+            });
+            changed |= check_box(ui, &mut self.rig.no_clip, "Fly through blocks").changed();
+            with_focus_ring(
+                ui.add(
+                    egui::Slider::new(&mut self.rig.speed, SPEED_RANGE)
+                        .logarithmic(true)
+                        .text("fly speed"),
+                ),
+                RADIUS_SMALL,
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -576,8 +396,7 @@ impl McseedrApp {
         egui::CollapsingHeader::new("Rendering details")
             .default_open(false)
             .show(ui, |ui| {
-                hint(ui, "Real wgpu voxel pipeline: indexed chunk meshes, nearest-neighbour textured atlas, depth buffer, back-face culling, 4x MSAA, ambient occlusion, directional face shading, fog and an origin-relative shader. Shader time animates cross plants, water, lava and shaped entity parts when animation is enabled.");
-                hint(ui, "Block textures and block models load at runtime from your Minecraft install or the official client jar and are never bundled. Without assets, blocks fall back to registry map colours. Cross plants, cactus, dead bush, grass, flowers, trees, jar-derived structures and non-cube models use official data. Full 15-level sky and block light propagation uses a 3x3 chunk neighbourhood with smooth per-corner lighting and falls back to simple baked glow when selected. Block entity positions and entities are captured from worldgen; common mobs render with vanilla box models and entity textures from the client jar with idle, head-bob and leg-swing animation, other entities use coloured stand-ins, and chests, signs and banners use improved block shapes.");
+                hint(ui, "Blocks, models, textures, mob models, colours, sky and biome data are read at runtime from the official jars of the selected version and are never bundled.");
                 hint(ui, "Settings are saved to ui-settings.json in your user data folder and restored on launch.");
             });
     }
@@ -633,7 +452,7 @@ impl McseedrApp {
                 credit_line(
                     ui,
                     "Shader compiler",
-                    "DirectXShaderCompiler (dxcompiler.dll), used for hardware ray queries in the Windows build, under the University of Illinois/NCSA Open Source License.",
+                    "DirectXShaderCompiler (dxcompiler.dll), used in the Windows build, under the University of Illinois/NCSA Open Source License.",
                 );
                 credit_line(
                     ui,
@@ -732,19 +551,19 @@ impl McseedrApp {
             .show(ctx, |ui| {
                 ui.set_width(360.0_f32.min(ctx.content_rect().width() - 48.0));
                 let rows = [
-                    ("F", "Toggle Orbit and Fly camera"),
-                    ("G", "Toggle Fly and Walk camera"),
-                    ("O", "Toggle isometric orthographic camera"),
+                    ("F", "Fly camera on or off"),
+                    ("G", "Walk on the ground, on or off"),
+                    ("O", "Isometric view on or off"),
+                    ("Q E", "Turn the camera"),
+                    ("Home", "Go back to the start view"),
                     ("F2", "Save the current view as a PNG screenshot"),
                     ("F3", "Toggle the frame rate overlay"),
-                    ("W A S D", "Move in Fly mode or walk in Walk mode"),
-                    ("Space", "Fly up, or jump in Walk mode"),
-                    ("Ctrl", "Fly down"),
-                    (
-                        "Shift",
-                        "Boost in Fly mode, sprint in Walk mode, pan in Orbit",
-                    ),
-                    ("Wheel", "Zoom toward the cursor or change fly speed"),
+                    ("W A S D", "Move in every camera mode"),
+                    ("Space", "Up, or jump while walking"),
+                    ("C, Ctrl", "Down"),
+                    ("Shift", "Move faster"),
+                    ("Wheel", "Zoom toward the pointer, or change the fly speed"),
+                    ("Double-click", "Go to the clicked place"),
                     ("B", "Save the current camera position as a bookmark"),
                     ("V", "Jump to the next camera bookmark"),
                     ("Page keys", "Move the camera or focus up or down"),
@@ -926,7 +745,7 @@ impl McseedrApp {
                 GotoHistoryEntry {
                     dimension: self.dimension,
                     x: 0.5,
-                    y: self.orbit_goal_target[1] - 2.0,
+                    y: focus[1] - 2.0,
                     z: 0.5,
                 },
                 ctx,
@@ -984,26 +803,8 @@ impl McseedrApp {
                     CubiomesGenerator::new(entry, Dimension::Overworld, seed, GenFlags::NONE)
                 && let Ok(spawn) = generator.spawn()
             {
-                self.dimension = Dimension::Overworld;
-                self.camera_mode = CameraMode::Orbit;
-                self.orbit_goal_target = [
-                    spawn.x as f64 + 0.5,
-                    self.orbit_goal_target[1],
-                    spawn.z as f64 + 0.5,
-                ];
-                self.orbit_goal_distance = 90.0;
-                record_goto(
-                    &mut self.goto_history,
-                    GotoHistoryEntry {
-                        dimension: Dimension::Overworld,
-                        x: spawn.x as f64 + 0.5,
-                        y: self.orbit_goal_target[1] - 2.0,
-                        z: spawn.z as f64 + 0.5,
-                    },
-                );
-                self.panel_open = false;
-                self.refresh_map_key(ctx);
-                ctx.request_repaint();
+                let [x, z] = [spawn.x, spawn.z].map(|value| value as f64 + 0.5);
+                self.jump_to(Dimension::Overworld, x, z, ctx);
             }
         }
         if computing {

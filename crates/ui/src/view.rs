@@ -1,883 +1,810 @@
 use super::*;
+use mcseedr_core::{TRAIT_SOLID, VoxelSource};
+use mcseedr_renderer::{
+    Effects, Lightmap, Line, Motes, RAIN_RADIUS, RainColumn, WaterParams, WaterQuality,
+    end_flash_state,
+};
+
+const CLEAR_AIR: (f32, f32) = (1.0e6, 2.0e6);
+const NEAR_DETAIL: f64 = 128.0;
+const PIXELS_PER_CELL: f64 = 8.0;
+const SAMPLE_WEIGHTS: [f64; 7] = [0.0, 1.0, 4.0, 6.0, 4.0, 1.0, 0.0];
+const END_FLASH_LIGHT: [f32; 3] = [172.0 / 255.0, 96.0 / 255.0, 205.0 / 255.0];
+const MOON_PHASES: u32 = 8;
+
+pub(super) struct BiomeShare {
+    name: String,
+    water: [f32; 3],
+    weight: f32,
+}
+
+pub(super) struct Grab {
+    point: [f64; 3],
+    at: Instant,
+    pointer: egui::Pos2,
+}
+
+fn blocks([x, y, z]: [f64; 3]) -> [i32; 3] {
+    [x, y, z].map(|value| value.floor() as i32)
+}
+
+fn motes(kind: &str, chance: f32) -> Option<Motes> {
+    let (color, size, drift, ticks) = match kind.trim_start_matches("minecraft:") {
+        "crimson_spore" => ([0.9, 0.4, 0.5], 0.022, [0.0, 0.0, 0.0], 32.0),
+        "warped_spore" => ([0.1, 0.1, 0.3], 0.022, [0.0, -0.5, 0.0], 32.0),
+        "ash" => ([0.5, 0.5, 0.5], 0.02, [0.0, -0.4, 0.0], 40.0),
+        "white_ash" => ([0.73, 0.69, 0.76], 0.022, [-0.9, -0.5, -0.9], 40.0),
+        "underwater" => ([0.4, 0.4, 0.7], 0.016, [0.0, 0.0, 0.0], 32.0),
+        _ => return None,
+    };
+    Some(Motes {
+        color,
+        size,
+        drift,
+        count: (chance * ticks * 63.0) as u32,
+    })
+}
+
+fn block_outline(hit: &HoverHit) -> Vec<Line> {
+    const GROW: f64 = 0.002;
+    let low = [hit.x, hit.y, hit.z].map(|value| value as f64 - GROW);
+    let corner = |bits: usize| -> [f64; 3] {
+        std::array::from_fn(|axis| {
+            low[axis] + f64::from((bits >> axis) as u8 & 1) * (1.0 + 2.0 * GROW)
+        })
+    };
+    (0..3)
+        .flat_map(|axis| {
+            (0..8)
+                .filter(move |bits| bits >> axis & 1 == 0)
+                .map(move |bits| (axis, bits))
+        })
+        .map(|(axis, bits)| Line {
+            from: corner(bits),
+            to: corner(bits | 1 << axis),
+            color: [0.0, 0.0, 0.0, 0.55],
+            width: 2.5,
+        })
+        .collect()
+}
 
 impl McseedrApp {
-    pub(super) fn water_params(&self) -> mcseedr_renderer::WaterParams {
-        if let Some(quality) = mcseedr_renderer::WaterQuality::from_label(&self.water_preset) {
-            quality.params()
-        } else if self.water_preset == "auto" {
-            self.water_resolved.params()
+    pub(super) fn water_params(&self) -> WaterParams {
+        let mut params = match WaterQuality::from_label(&self.water_preset) {
+            Some(quality) => quality.params(),
+            None if self.water_preset == "auto" => self.water_resolved.params(),
+            None => WaterParams {
+                quality: self.water_resolved,
+                reflections: self.water_reflections,
+                wave_intensity: self.water_wave_intensity,
+                surface_detail: self.water_surface_detail,
+                foam: self.water_foam,
+            },
+        };
+        if !self.reflections {
+            params.reflections = 0.0;
+        }
+        params
+    }
+
+    fn lens(&self, rect: egui::Rect) -> Lens {
+        Lens::new(self.rig.camera(), self.rig.ortho(), rect)
+    }
+
+    fn far_terrain(&self) -> bool {
+        self.lod_enabled && self.dimension != Dimension::Nether && self.applied_cut.is_none()
+    }
+
+    fn sight(&self) -> f64 {
+        if self.far_terrain() {
+            return f64::from(self.lod_range);
+        }
+        let orbit = if self.rig.mode().at_eye() {
+            0.0
         } else {
-            mcseedr_renderer::water_params_from_fields(
-                self.water_resolved,
-                self.water_reflection_steps,
-                self.water_reflection_rays,
-                self.water_refraction_taps,
-                self.water_wave_layers,
-                self.water_wave_intensity,
-                self.water_surface_detail,
-                self.water_foam,
-                self.water_underwater,
-                self.water_distance,
-                self.water_roughness,
-            )
+            self.rig.now().away
+        };
+        f64::from(self.view_distance * 16) + orbit
+    }
+
+    pub(super) fn focus_chunk(&self) -> ChunkPos {
+        let [x, _, z] = blocks(self.rig.goal().at);
+        ChunkPos::new(i64::from(x.div_euclid(16)), i64::from(z.div_euclid(16)))
+    }
+
+    fn stream_view(&self) -> StreamView {
+        let camera = self.rig.camera();
+        let ahead = self.rig.now().ahead();
+        let far = self.far_terrain();
+        let mut view = StreamView {
+            center: self.focus_chunk(),
+            eye: camera.eye,
+            ahead,
+            radius: self.view_distance,
+            far_range: far.then_some(self.lod_range),
+            far_detail: NEAR_DETAIL,
+            max_y: self.applied_cut,
+            smooth_lighting: self.smooth_lighting,
+            fade_in: self.chunk_animation,
+        };
+        if let Some(tall) = self.rig.ortho() {
+            let step = PIXELS_PER_CELL * 2.0 * tall / f64::from(self.view_height.max(1.0));
+            let [x, _, z] = self.rig.now().at;
+            view.eye = [x, 80.0 + step * NEAR_DETAIL / 0.7, z];
+            let range = (tall * 5.0).clamp(1024.0, f64::from(LOD_RANGE_MAX));
+            view.far_range = far.then_some(range as i32);
+        }
+        view
+    }
+
+    pub(super) fn advance_world(&mut self, keys: &Keys, dt: f64) {
+        if !self.world_active {
+            return;
+        }
+        let streamer = &self.streamer;
+        self.rig.tick(keys, dt, &|x, y, z| streamer.cell(x, y, z));
+        if !keys.idle() {
+            self.follow_ground();
+        }
+        let view = self.stream_view();
+        self.stream_status = self.streamer.update(view).clone();
+        if let Some(error) = &self.stream_status.error {
+            self.load_error = Some(error.clone());
+        }
+        if self.pending_auto_y {
+            self.find_ground();
+        }
+        self.feel_biomes(dt);
+        let rain = f32::from(u8::from(
+            self.weather && self.dimension == Dimension::Overworld,
+        ));
+        let step = dt as f32 * 0.4;
+        self.rain += (rain - self.rain).clamp(-step, step);
+    }
+
+    fn find_ground(&mut self) {
+        let [x, _, z] = self.rig.goal().at;
+        if self.dimension != Dimension::Nether {
+            if let Some(y) = self.streamer.surface(x, z) {
+                self.rig.settle_height(y + 2.0);
+                self.pending_auto_y = false;
+            }
+            return;
+        }
+        let Some(chunk) = self.streamer.chunk(self.focus_chunk()) else {
+            return;
+        };
+        let [x, _, z] = blocks([x, 0.0, z]).map(|value| value.rem_euclid(16));
+        let cell = |y: i32| chunk.cell(x, y, z);
+        let pocket = (chunk.min_y + 2..=88).rev().find(|y| {
+            (0..3).all(|up| cell(y + up).is_some_and(|cell| cell.air))
+                && cell(y - 1).is_some_and(|cell| cell.has(TRAIT_SOLID))
+        });
+        if let Some(y) = pocket {
+            let mut pose = self.rig.goal();
+            pose.at[1] = f64::from(y) + 1.0;
+            pose.away = pose.away.min(56.0);
+            pose.pitch = pose.pitch.clamp(-24.0, -8.0);
+            self.rig.place(self.rig.mode(), pose);
+        }
+        self.pending_auto_y = false;
+    }
+
+    fn follow_ground(&mut self) {
+        if self.rig.mode().at_eye()
+            || self.applied_cut.is_some()
+            || self.dimension == Dimension::Nether
+        {
+            return;
+        }
+        let [x, y, z] = self.rig.goal().at;
+        let lowest = [-6.0, 0.0, 6.0]
+            .into_iter()
+            .flat_map(|dx| [-6.0, 0.0, 6.0].map(|dz| (x + dx, z + dz)))
+            .filter_map(|(x, z)| self.streamer.surface(x, z))
+            .fold(f64::INFINITY, f64::min);
+        if lowest.is_finite() {
+            self.rig
+                .shift([0.0, y.clamp(lowest, lowest + 32.0) - y, 0.0]);
         }
     }
 
-    pub(super) fn scroll_camera(
-        &mut self,
-        scroll: f32,
-        rect: egui::Rect,
-        pointer: Option<egui::Pos2>,
-    ) {
-        match self.camera_mode {
-            CameraMode::Orbit => {
-                let max_distance = self.orbit_max_distance();
-                let old_distance = self.orbit_goal_distance.max(0.001);
-                let new_distance =
-                    (old_distance * (-scroll as f64 * 0.0016).exp()).clamp(4.0, max_distance);
-                if let Some(pointer) = pointer {
-                    let (eye, target) = self.camera_eye_target();
-                    let forward =
-                        normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
-                    let right = normalize3(cross3(forward, [0.0, 1.0, 0.0]));
-                    let up = cross3(right, forward);
-                    let ndc_x = ((pointer.x - rect.left()) / rect.width()) as f64 * 2.0 - 1.0;
-                    let ndc_y = 1.0 - ((pointer.y - rect.top()) / rect.height()) as f64 * 2.0;
-                    let aspect = (rect.width() / rect.height().max(1.0)).max(0.1) as f64;
-                    let tan = (self.fov.to_radians() * 0.5).tan();
-                    let dir = normalize3([
-                        forward[0] + right[0] * ndc_x * aspect * tan + up[0] * ndc_y * tan,
-                        forward[1] + right[1] * ndc_x * aspect * tan + up[1] * ndc_y * tan,
-                        forward[2] + right[2] * ndc_x * aspect * tan + up[2] * ndc_y * tan,
-                    ]);
-                    if dir[1].abs() > 1e-5 {
-                        let t = (target[1] - eye[1]) / dir[1];
-                        if t > 0.0 {
-                            let hit = [
-                                eye[0] + dir[0] * t,
-                                eye[1] + dir[1] * t,
-                                eye[2] + dir[2] * t,
-                            ];
-                            let pull = (1.0 - new_distance / old_distance).clamp(-1.0, 1.0) * 0.9;
-                            self.orbit_goal_target[0] +=
-                                (hit[0] - self.orbit_goal_target[0]) * pull;
-                            self.orbit_goal_target[2] +=
-                                (hit[2] - self.orbit_goal_target[2]) * pull;
-                        }
-                    }
+    fn feel_biomes(&mut self, dt: f64) {
+        let eye = blocks(self.rig.camera().eye);
+        let at = if self.streamer.cell(eye[0], eye[1], eye[2]).is_some() {
+            self.rig.camera().eye
+        } else {
+            self.rig.now().at
+        };
+        let place = at.map(|value| value * 0.25 - 0.5);
+        let weigh = |axis: usize, index: usize| {
+            let part = place[axis] - place[axis].floor();
+            SAMPLE_WEIGHTS[index + 1] * (1.0 - part) + SAMPLE_WEIGHTS[index] * part
+        };
+        let quart = |axis: usize, index: usize| (place[axis].floor() as i32 - 2 + index as i32) * 4;
+        let keep = if self.biomes.is_empty() {
+            0.0
+        } else {
+            (-dt * 4.0).exp() as f32
+        };
+        let mut found: Vec<BiomeShare> = Vec::new();
+        for index in 0..216 {
+            let [i, j, k] = [index % 6, index / 6 % 6, index / 36];
+            let weight = weigh(0, i) * weigh(1, j) * weigh(2, k) / 4096.0;
+            let Some(biome) = self
+                .streamer
+                .biome_at(quart(0, i), quart(1, j), quart(2, k))
+            else {
+                continue;
+            };
+            let weight = weight as f32 * (1.0 - keep);
+            match found.iter_mut().find(|share| share.name == biome.name) {
+                Some(share) => share.weight += weight,
+                None => found.push(BiomeShare {
+                    name: biome.name.clone(),
+                    water: biome.water_tint.map(|value| f32::from(value) / 255.0),
+                    weight,
+                }),
+            }
+        }
+        if found.is_empty() {
+            return;
+        }
+        for share in &mut self.biomes {
+            share.weight *= keep;
+        }
+        for share in found {
+            match self.biomes.iter_mut().find(|old| old.name == share.name) {
+                Some(old) => old.weight += share.weight,
+                None => self.biomes.push(share),
+            }
+        }
+        self.biomes.retain(|share| share.weight > 0.002);
+    }
+
+    fn scene(&self, ctx: &egui::Context, rect: egui::Rect, lens: &Lens) -> FrameGlobals {
+        let pixels = rect.size() * ctx.pixels_per_point();
+        let time = ctx.input(|input| input.time);
+        let dimension = self.dimension;
+        let colors = &self.environment;
+        let state = |biome: &str| colors.sky_state(dimension, biome, self.time_of_day, self.rain);
+        let fallback = BiomeShare {
+            name: match dimension {
+                Dimension::Overworld => "minecraft:plains",
+                Dimension::Nether => "minecraft:nether_wastes",
+                Dimension::End => "minecraft:the_end",
+            }
+            .to_string(),
+            water: [63.0 / 255.0, 118.0 / 255.0, 228.0 / 255.0],
+            weight: 1.0,
+        };
+        let shares = if self.biomes.is_empty() {
+            std::slice::from_ref(&fallback)
+        } else {
+            &self.biomes[..]
+        };
+        let main = shares
+            .iter()
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .unwrap_or(&fallback);
+        let mut sky = state(&main.name);
+        let mut water_fog = colors.water_fog_color(dimension, &main.name);
+        let mut water_range = colors.water_fog_range(dimension, &main.name);
+        let mut water_tint = main.water;
+        let mut total = main.weight;
+        for share in shares.iter().filter(|share| share.name != main.name) {
+            total += share.weight;
+            let part = share.weight / total;
+            let toward = |from: f32, to: f32| from + (to - from) * part;
+            let fog = colors.water_fog_color(dimension, &share.name);
+            let range = colors.water_fog_range(dimension, &share.name);
+            sky = sky.mixed(&state(&share.name), part);
+            water_fog = std::array::from_fn(|index| toward(water_fog[index], fog[index]));
+            water_tint = std::array::from_fn(|index| toward(water_tint[index], share.water[index]));
+            water_range = (
+                toward(water_range.0, range.0),
+                toward(water_range.1, range.1),
+            );
+        }
+
+        let eye = blocks(lens.camera.eye);
+        let is_water = |y: i32| self.streamer.is_water(eye[0], y, eye[2]);
+        let water_surface = is_water(eye[1]).then(|| {
+            let top = (eye[1]..).find(|y| !is_water(y + 1)).unwrap_or(eye[1]);
+            f64::from(top) + 0.889
+        });
+        let reach = self.sight() as f32;
+        let mut air = colors.fog_range(dimension).unwrap_or(CLEAR_AIR);
+        let mut edge = (reach - (reach / 10.0).clamp(4.0, 64.0), reach);
+        if !self.fog_enabled || lens.ortho.is_some() {
+            (air, edge) = (CLEAR_AIR, CLEAR_AIR);
+        }
+        if water_surface.is_some() {
+            air = water_range;
+        }
+        let ticks = if self.animations { time * 20.0 } else { 0.0 };
+        let mut end_flash = [0.0; 3];
+        if dimension == Dimension::End {
+            let (strength, x, y) = end_flash_state(ticks.floor() as i64, ticks.fract() as f32);
+            end_flash = [strength, x, y];
+            for (light, flash) in sky.sky_light.iter_mut().zip(END_FLASH_LIGHT) {
+                *light += flash * strength;
+            }
+        }
+        let floating = if water_surface.is_some() {
+            motes("underwater", 0.1)
+        } else {
+            colors
+                .ambient_particle(&main.name)
+                .and_then(|(kind, chance)| motes(kind, chance))
+        };
+        let back = self
+            .rig
+            .ortho()
+            .map_or(0.0, |_| lens.camera.eye[1] - self.rig.now().at[1]);
+        FrameGlobals {
+            size: [pixels.x, pixels.y].map(|value| (value.round() as u32).max(64)),
+            camera: lens.camera,
+            ortho_half_height: lens.ortho,
+            near: if lens.ortho.is_some() { 1.0 } else { 0.08 },
+            far: match lens.ortho {
+                Some(_) => back.abs() * 4.0 + 2000.0,
+                None => f64::from(reach).max(512.0) * 2.0,
+            },
+            time: self.scene_clock.unwrap_or(time),
+            animate: self.animations,
+            chunk_animation: self.chunk_animation,
+            dimension,
+            effects: Effects {
+                enabled: self.visual_effects,
+                bloom: self.visual_effects_bloom,
+                shadows: self.shadows,
+                ambient_occlusion: self.ambient_occlusion,
+                light_shafts: self.light_shafts,
+                ray_tracing: false,
+            },
+            water: self.water_params(),
+            water_tint,
+            water_fog_color: water_fog,
+            water_surface,
+            sky_color: sky.sky_color,
+            fog_color: sky.fog_color,
+            fog: [air.0, air.1, edge.0, edge.1],
+            sky_fog_end: reach.min(512.0),
+            sunrise_color: sky.sunrise_color,
+            sun_angle: sky.sun_angle.to_radians(),
+            moon_angle: sky.moon_angle.to_radians(),
+            star_angle: sky.star_angle.to_radians(),
+            star_brightness: sky.star_brightness,
+            moon_phase: (self.day_counter % MOON_PHASES) as u8,
+            cloud_color: [
+                sky.cloud_color[0],
+                sky.cloud_color[1],
+                sky.cloud_color[2],
+                if lens.ortho.is_some() {
+                    0.0
+                } else {
+                    sky.cloud_alpha
+                },
+            ],
+            cloud_height: f64::from(colors.cloud_height()),
+            light: Lightmap {
+                ambient: sky.ambient_light,
+                sky: sky.sky_light,
+                block_tint: sky.block_light_tint,
+            },
+            rain: self.rain,
+            rain_columns: self.rain_columns(eye),
+            end_flash,
+            motes: floating.filter(|_| lens.ortho.is_none()),
+            lines: match &self.hover {
+                Some(hit) if !hit.block.is_empty() && !self.export_clean => block_outline(hit),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    fn rain_columns(&self, eye: [i32; 3]) -> Vec<RainColumn> {
+        if self.rain <= 0.0 || self.rig.ortho().is_some() {
+            return Vec::new();
+        }
+        let around = |middle: i32| middle - RAIN_RADIUS..=middle + RAIN_RADIUS;
+        around(eye[0])
+            .flat_map(|x| around(eye[2]).map(move |z| (x, z)))
+            .filter_map(|(x, z)| {
+                let top = self.streamer.surface(f64::from(x), f64::from(z))? as i32;
+                let height = (top - 24..top)
+                    .rev()
+                    .find(|y| {
+                        self.streamer.cell(x, *y, z).is_some_and(|cell| {
+                            cell.has(TRAIT_SOLID) || cell.fluid != VoxelFluid::None
+                        })
+                    })
+                    .map_or(top, |y| y + 1);
+                let biome = &self.streamer.biome_at(x, height.max(eye[1]), z)?.name;
+                if !self.environment.biome_precipitates(biome) {
+                    return None;
                 }
-                self.orbit_goal_distance = new_distance;
-            }
-            CameraMode::Fly => {
-                self.fly_speed =
-                    (self.fly_speed * (-scroll as f64 * 0.0012).exp()).clamp(4.0, 200.0);
-            }
-            CameraMode::Walk => {}
-        }
+                Some(RainColumn {
+                    x,
+                    z,
+                    bottom: f64::from(height.max(eye[1] - RAIN_RADIUS)),
+                    top: f64::from(height.max(eye[1] + RAIN_RADIUS)),
+                    sky: 1.0,
+                    block: 0.0,
+                    snow: self
+                        .environment
+                        .biome_snows(biome, x, height.max(eye[1]), z),
+                })
+            })
+            .collect()
     }
 
-    pub(super) fn pointer_ray(
-        &self,
-        eye: [f64; 3],
-        target: [f64; 3],
-        rect: egui::Rect,
-        pointer: egui::Pos2,
-        aspect: f32,
-    ) -> ([f64; 3], [f64; 3]) {
-        let forward = normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
-        let right = normalize3(cross3(forward, [0.0, 1.0, 0.0]));
-        let up = cross3(right, forward);
-        let ndc_x = ((pointer.x - rect.left()) / rect.width()) as f64 * 2.0 - 1.0;
-        let ndc_y = 1.0 - ((pointer.y - rect.top()) / rect.height()) as f64 * 2.0;
-        if self.iso_enabled {
-            let half = self.iso_scale;
-            let back = self.iso_distance().min(96.0);
-            let origin = [
-                target[0] - forward[0] * back
-                    + right[0] * ndc_x * aspect as f64 * half
-                    + up[0] * ndc_y * half,
-                target[1] - forward[1] * back
-                    + right[1] * ndc_x * aspect as f64 * half
-                    + up[1] * ndc_y * half,
-                target[2] - forward[2] * back
-                    + right[2] * ndc_x * aspect as f64 * half
-                    + up[2] * ndc_y * half,
-            ];
-            (origin, forward)
+    fn look_from(&self, origin: [f64; 3], dir: [f64; 3]) -> Option<HoverHit> {
+        let orbit = match self.rig.mode() {
+            CameraMode::Orbit => self.rig.now().away,
+            CameraMode::Map => {
+                let eye = self.rig.camera().eye;
+                (0..3)
+                    .map(|axis| (eye[axis] - self.rig.now().at[axis]).abs())
+                    .sum()
+            }
+            CameraMode::Fly | CameraMode::Walk => 0.0,
+        };
+        let reach = orbit + f64::from(self.view_distance * 16) * 1.5;
+        self.streamer
+            .raycast(origin, dir, reach, self.applied_cut)
+            .or_else(|| {
+                let range = if self.far_terrain() {
+                    self.sight() + orbit
+                } else {
+                    0.0
+                };
+                let point = self.streamer.raycast_far(origin, dir, range)?;
+                let [x, y, z] = blocks(point).map(i64::from);
+                Some(HoverHit {
+                    point,
+                    x,
+                    y,
+                    z,
+                    biome: String::new(),
+                    block: String::new(),
+                })
+            })
+    }
+
+    pub(super) fn set_camera_mode(&mut self, mode: CameraMode) {
+        let in_view = self.rig.mode().at_eye().then(|| {
+            let eye = self.rig.camera().eye;
+            self.look_from(eye, self.rig.now().ahead())
+                .map_or(48.0, |hit| {
+                    (0..3)
+                        .map(|axis| (hit.point[axis] - eye[axis]).powi(2))
+                        .sum::<f64>()
+                        .sqrt()
+                })
+        });
+        self.rig.set_mode(mode, in_view.map(|away| away.min(600.0)));
+        self.release_mouse = true;
+    }
+
+    fn plane_hit(lens: &Lens, pointer: egui::Pos2, height: f64) -> Option<[f64; 3]> {
+        let (origin, dir) = lens.ray(pointer);
+        let away = (height - origin[1]) / dir[1];
+        (away.is_finite() && away > 0.0 && away < FARTHEST * 2.0)
+            .then(|| std::array::from_fn(|axis| origin[axis] + dir[axis] * away))
+    }
+
+    fn handle_pointer(&mut self, ui: &egui::Ui, rect: egui::Rect, response: &egui::Response) {
+        use egui::PointerButton::{Middle, Primary, Secondary};
+        let (pointer, motion, scroll, shift) = ui.input(|input| {
+            (
+                input.pointer.hover_pos(),
+                input.pointer.motion(),
+                f64::from(input.smooth_scroll_delta.y),
+                input.modifiers.shift,
+            )
+        });
+        let at_eye = self.rig.mode().at_eye();
+        let dragged = |button| response.dragged_by(button);
+        if at_eye && response.clicked() {
+            self.mouse_look = !self.mouse_look;
+        }
+        let looks = if at_eye {
+            self.mouse_look || dragged(Primary) || dragged(Secondary)
         } else {
-            let tan = (self.fov.to_radians() * 0.5).tan();
-            let dir = normalize3([
-                forward[0] + right[0] * ndc_x * aspect as f64 * tan + up[0] * ndc_y * tan,
-                forward[1] + right[1] * ndc_x * aspect as f64 * tan + up[1] * ndc_y * tan,
-                forward[2] + right[2] * ndc_x * aspect as f64 * tan + up[2] * ndc_y * tan,
-            ]);
-            (eye, dir)
+            dragged(Primary) && !shift
+        };
+        let pulls =
+            !at_eye && !looks && (dragged(Primary) || dragged(Secondary) || dragged(Middle));
+        if looks {
+            let delta = match motion {
+                Some(motion) if at_eye => motion,
+                _ => response.drag_delta(),
+            };
+            self.rig.turn(f64::from(delta.x), f64::from(delta.y));
+        }
+        self.hold_mouse(ui.ctx(), at_eye && looks);
+
+        let under_pointer = self.hover.as_ref().map(|hit| hit.point);
+        let held = under_pointer.unwrap_or(self.rig.goal().at);
+        let anchor = |now: egui::Pos2| Grab {
+            point: held,
+            at: Instant::now(),
+            pointer: now,
+        };
+        if pulls && let Some(pointer) = response.interact_pointer_pos() {
+            let grab = self.grab.take().unwrap_or_else(|| anchor(pointer));
+            let lens = Lens::new(self.rig.goal_camera(), self.rig.goal_ortho(), rect);
+            let most = self.rig.goal().away;
+            if let Some(hit) = Self::plane_hit(&lens, pointer, grab.point[1]) {
+                let pull = |axis: usize| (grab.point[axis] - hit[axis]).clamp(-most, most);
+                self.rig.shift([pull(0), 0.0, pull(2)]);
+                self.follow_ground();
+            }
+            self.grab = Some(grab);
+        } else {
+            self.grab = None;
+        }
+        if response.hovered() && scroll != 0.0 {
+            let now = pointer.unwrap_or(rect.center());
+            let hold = match self.zoom_anchor.take() {
+                Some(old) if old.pointer == now && old.at.elapsed().as_secs_f32() < 0.4 => Grab {
+                    at: Instant::now(),
+                    ..old
+                },
+                _ => anchor(now),
+            };
+            self.rig.zoom(scroll, hold.point);
+            self.zoom_anchor = Some(hold);
+        }
+        if response.double_clicked()
+            && !at_eye
+            && let Some(point) = under_pointer
+        {
+            let goal = self.rig.goal();
+            let pose = Pose {
+                at: [point[0], point[1] + 1.0, point[2]],
+                away: (goal.away * 0.5).clamp(24.0, 480.0),
+                ..goal
+            };
+            self.rig.glide(self.rig.mode(), pose);
+        }
+        self.hover = if response.hovered() || self.mouse_look {
+            let lens = self.lens(rect);
+            let at = pointer.filter(|_| !self.mouse_look);
+            let (origin, dir) = lens.ray(at.unwrap_or(rect.center()));
+            self.look_from(origin, dir)
+        } else {
+            None
+        };
+    }
+
+    fn hold_mouse(&mut self, ctx: &egui::Context, hold: bool) {
+        let hold = hold && !std::mem::take(&mut self.release_mouse);
+        if !hold {
+            self.mouse_look = false;
+        }
+        if hold == self.mouse_held {
+            return;
+        }
+        self.mouse_held = hold;
+        let grab = if hold {
+            egui::CursorGrab::Locked
+        } else {
+            egui::CursorGrab::None
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(grab));
+        ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(!hold));
+    }
+
+    fn handle_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        let pressed = |key: Key| ctx.input(|input| input.key_pressed(key));
+        for (key, mode) in [
+            (Key::O, CameraMode::Map),
+            (Key::F, CameraMode::Fly),
+            (Key::G, CameraMode::Walk),
+        ] {
+            if pressed(key) {
+                self.set_camera_mode(if self.rig.mode() == mode {
+                    CameraMode::Orbit
+                } else {
+                    mode
+                });
+            }
+        }
+        if pressed(Key::Home) {
+            self.reset_camera_home();
+        }
+        if pressed(Key::B) {
+            self.save_camera_bookmark();
+        }
+        if pressed(Key::V) {
+            self.cycle_camera_bookmark(ctx);
+        }
+        for (key, by) in [(Key::PageUp, 8.0), (Key::PageDown, -8.0)] {
+            if pressed(key) {
+                self.rig.shift([0.0, by, 0.0]);
+            }
+        }
+        if pressed(Key::Escape) {
+            self.release_mouse = true;
         }
     }
 
     pub(super) fn viewport_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.panel == PanelKind::Player && self.panel_open {
-            self.player_viewport(ui, ctx);
+        let dt = f64::from(ctx.input(|input| input.stable_dt)).clamp(0.0005, 0.1);
+        if self.panel_open && matches!(self.panel, PanelKind::Player | PanelKind::Gallery) {
+            self.advance_world(&Keys::default(), dt);
+            if self.panel == PanelKind::Player {
+                self.player_viewport(ui, ctx);
+            } else {
+                self.gallery_viewport(ui, ctx);
+            }
             return;
         }
-        if self.panel == PanelKind::Gallery && self.panel_open {
-            self.gallery_viewport(ui, ctx);
-            return;
-        }
-        let available = ui.available_size();
-        let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
-        if let Some(error) = &self.load_error
-            && self.world_active
-        {
-            ui.painter().text(
-                egui::pos2(rect.left() + 16.0, rect.top() + 16.0),
-                egui::Align2::LEFT_TOP,
-                error,
-                egui::FontId::proportional(13.0),
-                c_error(),
-            );
-        }
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !self.world_active {
             self.placeholder_overlay(ui, rect, ctx);
             return;
         }
-        let scroll = ui.input(|input| input.smooth_scroll_delta.y);
-        let shift = ui.input(|input| input.modifiers.shift);
-        let dt = ui.input(|input| input.stable_dt).clamp(0.0005, 0.1) as f64;
-        if response.dragged_by(egui::PointerButton::Primary) && !shift {
-            let delta = response.drag_delta();
-            match self.camera_mode {
-                CameraMode::Orbit => {
-                    if self.iso_enabled {
-                        self.iso_goal_yaw -= delta.x as f64 * 0.28;
-                        self.iso_goal_pitch =
-                            (self.iso_goal_pitch - delta.y as f64 * 0.24).clamp(-89.0, 89.0);
-                    } else {
-                        self.orbit_goal_yaw -= delta.x as f64 * 0.28;
-                        self.orbit_goal_pitch =
-                            (self.orbit_goal_pitch - delta.y as f64 * 0.24).clamp(-89.0, 89.0);
-                    }
-                }
-                CameraMode::Fly => {
-                    self.fly_yaw -= delta.x as f64 * 0.22;
-                    self.fly_pitch = (self.fly_pitch - delta.y as f64 * 0.22).clamp(-89.0, 89.0);
-                }
-                CameraMode::Walk => {
-                    self.walk_yaw -= delta.x as f64 * 0.22;
-                    self.walk_pitch = (self.walk_pitch - delta.y as f64 * 0.22).clamp(-89.0, 89.0);
-                }
-            }
+        self.view_height = rect.height() * ctx.pixels_per_point();
+        let typing = ctx.egui_wants_keyboard_input();
+        self.handle_pointer(ui, rect, &response);
+        if !typing {
+            self.handle_shortcuts(ctx);
         }
-        if response.dragged_by(egui::PointerButton::Secondary)
-            || response.dragged_by(egui::PointerButton::Middle)
-            || (shift && response.dragged_by(egui::PointerButton::Primary))
-        {
-            let delta = response.drag_delta();
-            if self.iso_enabled {
-                let forward = self.iso_forward();
-                let right = normalize3(cross3(forward, [0.0, 1.0, 0.0]));
-                let flat = normalize3([forward[0], 0.0, forward[2]]);
-                let units = self.iso_scale * 2.0 / rect.height().max(1.0) as f64;
-                for axis in 0..3 {
-                    self.iso_goal_target[axis] +=
-                        (-right[axis] * delta.x as f64 + flat[axis] * delta.y as f64) * units;
-                }
-            } else if self.camera_mode == CameraMode::Orbit {
-                let (eye, target) = self.camera_eye_target();
-                let forward =
-                    normalize3([target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]]);
-                let right = normalize3(cross3(forward, [0.0, 1.0, 0.0]));
-                let up = cross3(right, forward);
-                let scale = self.orbit_distance * 0.0016;
-                for axis in 0..3 {
-                    self.orbit_goal_target[axis] +=
-                        (-right[axis] * delta.x as f64 + up[axis] * delta.y as f64) * scale;
-                }
-            }
-        }
-        if response.hovered() && scroll.abs() > 0.0 {
-            if self.iso_enabled {
-                let factor = (-scroll as f64 * 0.0016).exp();
-                let old_scale = self.iso_goal_scale.max(0.001);
-                let new_scale = (old_scale * factor).clamp(4.0, 400.0);
-                if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
-                    let (eye, target) = self.camera_eye_target();
-                    let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
-                    let (origin, dir) = self.pointer_ray(eye, target, rect, pointer, aspect);
-                    if dir[1].abs() > 1e-5 {
-                        let t = (self.iso_goal_target[1] - origin[1]) / dir[1];
-                        if t > 0.0 {
-                            let hit = [
-                                origin[0] + dir[0] * t,
-                                origin[1] + dir[1] * t,
-                                origin[2] + dir[2] * t,
-                            ];
-                            let ratio = new_scale / old_scale;
-                            self.iso_goal_target[0] =
-                                hit[0] + (self.iso_goal_target[0] - hit[0]) * ratio;
-                            self.iso_goal_target[2] =
-                                hit[2] + (self.iso_goal_target[2] - hit[2]) * ratio;
-                        }
-                    }
-                }
-                self.iso_goal_scale = new_scale;
-            } else {
-                let pointer = ui.input(|input| input.pointer.hover_pos());
-                self.scroll_camera(scroll, rect, pointer);
-            }
-        }
-        if response.double_clicked() {
-            self.reset_camera_home();
-        }
-        if !self.seed_focused && ui.input(|input| input.key_pressed(egui::Key::O)) {
-            let focus = self.focus_block();
-            self.iso_enabled = !self.iso_enabled;
-            if self.iso_enabled {
-                self.iso_target = focus;
-                self.iso_goal_target = focus;
-            }
-        }
-        if !self.iso_enabled
-            && !self.seed_focused
-            && ui.input(|input| input.key_pressed(egui::Key::F))
-        {
-            self.camera_mode = match self.camera_mode {
-                CameraMode::Orbit => {
-                    self.sync_fly_from_orbit();
-                    CameraMode::Fly
-                }
-                CameraMode::Fly => {
-                    self.sync_orbit_from_fly();
-                    CameraMode::Orbit
-                }
-                CameraMode::Walk => {
-                    self.sync_orbit_from_walk();
-                    CameraMode::Orbit
-                }
-            };
-        }
-        if !self.iso_enabled
-            && !self.seed_focused
-            && ui.input(|input| input.key_pressed(egui::Key::G))
-        {
-            self.camera_mode = match self.camera_mode {
-                CameraMode::Fly => {
-                    self.sync_walk_from_fly();
-                    CameraMode::Walk
-                }
-                CameraMode::Walk => {
-                    self.sync_fly_from_walk();
-                    CameraMode::Fly
-                }
-                CameraMode::Orbit => {
-                    self.sync_walk_from_orbit();
-                    CameraMode::Walk
-                }
-            };
-        }
-        if !self.seed_focused && ui.input(|input| input.key_pressed(egui::Key::B)) {
-            self.save_camera_bookmark();
-        }
-        if !self.seed_focused && ui.input(|input| input.key_pressed(egui::Key::V)) {
-            self.cycle_camera_bookmark(ctx);
-        }
-        if !self.seed_focused && ui.input(|input| input.key_pressed(egui::Key::PageUp)) {
-            self.nudge_vertical(8.0);
-        }
-        if !self.seed_focused && ui.input(|input| input.key_pressed(egui::Key::PageDown)) {
-            self.nudge_vertical(-8.0);
-        }
-        self.tick_camera(ctx, dt);
-        let (eye, target) = self.camera_eye_target();
-        let target = if self.iso_enabled {
-            target
+        let keys = if typing {
+            Keys::default()
         } else {
-            match self.camera_mode {
-                CameraMode::Orbit => target,
-                CameraMode::Fly => {
-                    let forward = self.fly_forward();
-                    [
-                        self.fly_pos[0] + forward[0] * 64.0,
-                        self.fly_pos[1] + forward[1] * 64.0,
-                        self.fly_pos[2] + forward[2] * 64.0,
-                    ]
-                }
-                CameraMode::Walk => {
-                    let forward = self.walk_forward();
-                    [
-                        eye[0] + forward[0] * 64.0,
-                        eye[1] + forward[1] * 64.0,
-                        eye[2] + forward[2] * 64.0,
-                    ]
-                }
-            }
+            Keys::read(ctx)
         };
-        let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
-        let far_extent = (self.view_distance * 2 + 4) as f32 * 16.0 * 1.2;
-        let lod_range_blocks = self
-            .lod_range
-            .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX)
-            as f32;
-        let lod_extends = self.lod_enabled && lod_range_blocks > far_extent;
-        let iso_distance = self.iso_distance() as f32;
-        let near = if self.iso_enabled { 1.0f32 } else { 0.08f32 };
-        let lod_far = if self.lod_enabled {
-            lod_range_blocks * 1.6 + 512.0
-        } else {
-            0.0
-        };
-        let far = if self.iso_enabled {
-            (iso_distance + far_extent * 2.0 + 512.0).max(iso_distance + lod_far)
-        } else {
-            (far_extent * 6.0 + 256.0).max(512.0).max(lod_far)
-        };
-        let anchor = [eye[0].floor(), eye[1].floor(), eye[2].floor()];
-        let eye_rel = [
-            (eye[0] - anchor[0]) as f32,
-            (eye[1] - anchor[1]) as f32,
-            (eye[2] - anchor[2]) as f32,
-        ];
-        let target_rel = [
-            (target[0] - anchor[0]) as f32,
-            (target[1] - anchor[1]) as f32,
-            (target[2] - anchor[2]) as f32,
-        ];
-        let view_proj = if self.iso_enabled {
-            orthographic_view_projection(
-                eye_rel,
-                target_rel,
-                self.iso_scale.max(4.0) as f32,
-                aspect,
-                near,
-                far,
-            )
-        } else {
-            view_projection_matrix(eye_rel, target_rel, self.fov, aspect, near, far)
-        };
-        let default_biome = match self.dimension {
-            Dimension::Overworld => "plains",
-            Dimension::Nether => "nether_wastes",
-            Dimension::End => "the_end",
-        };
-        let biome = self
-            .streamer
-            .biome_name_at(
-                target[0].floor() as i32,
-                target[1].floor() as i32,
-                target[2].floor() as i32,
-            )
-            .unwrap_or_else(|| default_biome.to_string());
-        let sky_state = self
-            .environment
-            .sky_state(self.dimension, &biome, self.time_of_day);
-        let underwater = self.streamer.is_water(
-            eye[0].floor() as i32,
-            eye[1].floor() as i32,
-            eye[2].floor() as i32,
-        );
-        let sky = sky_state.sky_color;
-        let water_fog_color = self.environment.water_fog_color(self.dimension, &biome);
-        let fog_color = if underwater {
-            water_fog_color
-        } else {
-            sky_state.fog_color
-        };
-        let water_probe = if underwater {
-            [
-                eye[0].floor() as i32,
-                eye[1].floor() as i32,
-                eye[2].floor() as i32,
-            ]
-        } else {
-            [
-                target[0].floor() as i32,
-                target[1].floor() as i32,
-                target[2].floor() as i32,
-            ]
-        };
-        let water_tint = self
-            .streamer
-            .biome_entry_at(water_probe[0], water_probe[1], water_probe[2])
-            .map(|entry| {
-                [
-                    entry.water_tint[0] as f32 / 255.0,
-                    entry.water_tint[1] as f32 / 255.0,
-                    entry.water_tint[2] as f32 / 255.0,
-                ]
-            })
-            .unwrap_or([63.0 / 255.0, 118.0 / 255.0, 228.0 / 255.0]);
-        let palette = match self.dimension {
-            Dimension::Overworld => (sky, fog_color, fog_color),
-            Dimension::Nether => (fog_color, fog_color, fog_color),
-            Dimension::End => ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], fog_color),
-        };
-        let forward_raw = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
-        let forward_len = (forward_raw[0] * forward_raw[0]
-            + forward_raw[1] * forward_raw[1]
-            + forward_raw[2] * forward_raw[2])
-            .sqrt()
-            .max(1e-6);
-        let camera_forward = [
-            (forward_raw[0] / forward_len) as f32,
-            (forward_raw[1] / forward_len) as f32,
-            (forward_raw[2] / forward_len) as f32,
-        ];
-        let (camera_right, camera_up) = camera_axes(camera_forward);
-        let tile_id = |name: &str| -> f32 {
-            self.textures
-                .as_ref()
-                .and_then(|textures| textures.tile(name))
-                .unwrap_or(0) as f32
-        };
-        let moon_names = [
-            "env_moon_full_moon",
-            "env_moon_waning_gibbous",
-            "env_moon_third_quarter",
-            "env_moon_waning_crescent",
-            "env_moon_new_moon",
-            "env_moon_waxing_crescent",
-            "env_moon_first_quarter",
-            "env_moon_waxing_gibbous",
-        ];
-        let moon_index = (self.day_counter % 8) as usize;
-        let target_block = [
-            target[0].floor() as i32,
-            target[1].floor() as i32,
-            target[2].floor() as i32,
-        ];
-        let ambient_particle = self
-            .environment
-            .ambient_particle(&biome)
-            .map(|(kind, probability)| {
-                let id = match kind {
-                    "minecraft:crimson_spore" | "crimson_spore" => 1.0,
-                    "minecraft:warped_spore" | "warped_spore" => 2.0,
-                    "minecraft:ash" | "ash" => 3.0,
-                    _ => 0.0,
-                };
-                [1.0, probability, id, 0.0]
-            })
-            .unwrap_or([0.0; 4]);
-        let precipitates = self.environment.biome_precipitates(&biome);
-        let weather = self.weather && precipitates;
-        let weather_snow =
-            self.environment
-                .biome_snows(&biome, target_block[0], target_block[1], target_block[2]);
-        let camera_distance = ((eye[0] - target[0]).powi(2)
-            + (eye[1] - target[1]).powi(2)
-            + (eye[2] - target[2]).powi(2))
-        .sqrt() as f32;
-        let zoom_excess = (camera_distance - 96.0).max(0.0);
-        let (fog_start, fog_end) = if self.fog_enabled {
-            if underwater {
-                self.environment.water_fog_range(self.dimension, &biome)
-            } else if lod_extends {
-                let start = self.view_distance as f32 * 16.0 * 0.72;
-                let end = (lod_range_blocks + camera_distance - 48.0).max(start + 64.0);
-                (start, end.max(start + 64.0))
-            } else if let Some((start, end)) = self.environment.fog_range(self.dimension) {
-                let offset = if self.iso_enabled { iso_distance } else { 0.0 };
-                (start + offset, end + offset)
-            } else if self.iso_enabled {
-                let start =
-                    (self.view_distance as f32 * 16.0 * 0.72).max(self.iso_scale as f32 * 1.15);
-                let end = (far_extent * 0.97).max(start + 32.0);
-                (iso_distance + start, iso_distance + end)
-            } else {
-                let start = self.view_distance as f32 * 16.0 * 0.72 + zoom_excess * 0.9;
-                let end = far_extent * 0.97 + zoom_excess * 1.15;
-                (start, end.max(start + 32.0))
-            }
-        } else {
-            (far * 0.9, far)
-        };
-        let frame_time = ctx.input(|input| input.time) as f32;
-        if self.animations {
-            self.streamer.advance_fixture_animation(frame_time);
-        }
-        let flash_time = if self.animations {
-            frame_time as f64 * 20.0
-        } else {
-            0.0
-        };
-        let flash_ticks = flash_time.floor() as i64;
-        let flash_partial = (flash_time - flash_ticks as f64) as f32;
-        let (end_flash_intensity, end_flash_x, end_flash_y) =
-            end_flash_state(flash_ticks, flash_partial);
-        let sky_fog_end = if self.fog_enabled {
-            if self.lod_enabled {
-                (lod_range_blocks * 0.35).clamp(128.0, 1024.0)
-            } else {
-                (self.view_distance as f32 * 16.0).min(512.0)
-            }
-        } else {
-            512.0
-        };
-        let globals = FrameGlobals {
-            view_proj,
-            anchor,
-            eye,
-            fog_color: palette.2,
-            ambient_particle,
-            sky_top: palette.0,
-            sky_bottom: palette.1,
-            sky_fog_end,
-            fog_start,
-            fog_end,
-            time: frame_time,
-            animate: self.animations,
-            chunk_animation: self.chunk_animation,
-            underwater,
-            dark_disc: eye[1] < 63.0 && !underwater,
-            camera_forward,
-            camera_right,
-            camera_up,
-            tan_half_fov: (self.fov.to_radians() * 0.5).tan() as f32,
-            aspect,
-            time_of_day: self.time_of_day,
-            weather,
-            weather_snow,
-            dimension_id: match self.dimension {
-                Dimension::Overworld => 0.0,
-                Dimension::Nether => 1.0,
-                Dimension::End => 2.0,
-            },
-            cloud_height: self.environment.cloud_height(),
-            sun_tile: tile_id("env_sun"),
-            moon_tile: tile_id(moon_names[moon_index]),
-            end_sky_tile: tile_id("env_end_sky"),
-            weather_tile: tile_id(if weather_snow { "env_snow" } else { "env_rain" }),
-            cloud_tile: tile_id("env_clouds"),
-            layer_tiles: [
-                tile_id("env_end_gateway_beam"),
-                tile_id("env_beacon_beam"),
-                tile_id("env_conduit_wind"),
-                tile_id("env_smoke"),
-            ],
-            end_flash_tile: tile_id("env_end_flash"),
-            end_flash_intensity,
-            end_flash_x,
-            end_flash_y,
-            sunrise_color: sky_state.sunrise_color,
-            cloud_color: sky_state.cloud_color,
-            cloud_alpha: sky_state.cloud_alpha,
-            star_angle: sky_state.star_angle,
-            star_brightness: sky_state.star_brightness,
-            sky_light_factor: sky_state.sky_light_factor,
-            sky_light_level: sky_state.sky_light_level,
-            sky_light_color: sky_state.sky_light_color,
-            moon_phase: moon_index as f32,
-            sun_angle: sky_state.sun_angle,
-            moon_angle: sky_state.moon_angle,
-            cloud_speed: mcseedr_renderer::CLOUD_BLOCKS_PER_SECOND,
-            cloud_cell: mcseedr_renderer::CLOUD_CELL_SIZE,
-            cloud_thickness: mcseedr_renderer::CLOUD_THICKNESS,
-            ortho: self.iso_enabled,
-            visual_effects: self.visual_effects,
-            bloom: self.visual_effects_bloom,
-            shadows: self.shadows,
-            ssao: self.ambient_occlusion,
-            reflections: self.reflections,
-            water: self.water_params(),
-            water_tint,
-            water_fog_color,
-            water_clock: std::env::var("MCSEEDR_WATER_CLOCK")
-                .ok()
-                .and_then(|value| value.parse::<f32>().ok())
-                .unwrap_or(frame_time),
-            raymarch: self.raymarch,
-        };
-        let raymarch_world = if self.raymarch {
-            Some(
-                self.streamer
-                    .raymarch_world(self.effective_cut(), frame_time),
-            )
-        } else {
-            None
-        };
-        let mut render_chunks = self.streamer.render_chunks();
-        if self.autoplay.is_some()
-            && self.autoplay_entities
-            && let Some(extra) = &self.autoplay_entity_chunk
-        {
-            render_chunks.push(extra.clone());
-        }
-        let chunks: Arc<Vec<RenderChunk>> = Arc::new(render_chunks);
-        let size_px = [
-            ((rect.width() * ctx.pixels_per_point()).round() as u32).max(64),
-            ((rect.height() * ctx.pixels_per_point()).round() as u32).max(64),
-        ];
+        self.advance_world(&keys, dt);
+        let lens = self.lens(rect);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewportCallback {
-                size_px,
-                globals,
-                chunks: chunks.clone(),
-                raymarch_world,
-                ray_query: self.ray_query,
+                globals: self.scene(ctx, rect, &lens),
+                chunks: self.streamer.render_chunks(),
+                textures: self.textures.clone(),
                 stats: self.gpu_stats.clone(),
-                atlas_id: self.atlas.as_ref().map(|atlas| atlas.id).unwrap_or(0),
-                atlas: self.atlas.clone(),
-                readback: self.gpu_readback.clone(),
-                camera: Camera::look_at(eye, target, self.fov),
             },
         ));
         if self.export_clean {
             return;
         }
-
-        let pointer = ui.input(|input| input.pointer.hover_pos());
-        if response.hovered()
-            && let Some(pointer) = pointer
-        {
-            let (origin, dir) = self.pointer_ray(eye, target, rect, pointer, aspect);
-            let max_distance = if self.iso_enabled {
-                self.iso_distance() + far_extent as f64 * 1.5
-            } else {
-                far_extent as f64
-            };
-            self.hover = self.streamer.raycast(origin, dir, max_distance);
-            self.hover_screen = Some(pointer);
-        } else {
-            self.hover = None;
-            self.hover_screen = None;
-        }
-
         let painter = ui.painter_at(rect);
-        for (index, pin) in self.pins.iter().enumerate() {
-            if pin.dimension != self.dimension {
-                continue;
-            }
-            let rel = [
-                (pin.x - anchor[0]) as f32 + 0.5,
-                (pin.y - anchor[1]) as f32 + 1.5,
-                (pin.z - anchor[2]) as f32 + 0.5,
-            ];
-            if let Some(ndc) = project_ndc(&view_proj, rel)
-                && ndc[0].abs() <= 1.05
-                && ndc[1].abs() <= 1.05
-            {
-                let pos = egui::pos2(
-                    rect.left() + (ndc[0] * 0.5 + 0.5) * rect.width(),
-                    rect.top() + (0.5 - ndc[1] * 0.5) * rect.height(),
-                );
-                painter.circle_filled(pos, 6.0, c_overlay());
-                painter.circle_filled(pos, 4.5, c_accent());
-                painter.text(
-                    pos + egui::vec2(9.0, -15.0),
-                    egui::Align2::LEFT_CENTER,
-                    format!("{}. {}", index + 1, pin.name),
-                    egui::FontId::proportional(12.0),
-                    egui::Color32::WHITE,
-                );
-            }
-        }
+        self.draw_spots(&painter, &lens);
+        self.draw_place_card(&painter, rect);
+        self.draw_view_hints(&painter, rect, &lens);
+        self.view_controls_overlay(ctx, rect);
+    }
 
-        let focus = self.focus_block();
-        let focus_x = focus[0].floor() as i64;
-        let focus_y = focus[1].floor() as i64;
-        let focus_z = focus[2].floor() as i64;
-        let mut card_x = focus_x;
-        let mut card_y = focus_y;
-        let mut card_z = focus_z;
-        let mut card_biome = match self.dimension {
-            Dimension::Overworld => "Overworld".to_string(),
-            Dimension::Nether => "Nether".to_string(),
-            Dimension::End => "End".to_string(),
-        };
-        let mut card_block = String::new();
-        if let Some(hover) = &self.hover {
-            card_x = hover.x;
-            card_y = hover.y;
-            card_z = hover.z;
-            card_biome = pretty(&hover.biome).to_string();
-            card_block = pretty(&hover.block).to_string();
-        } else if let Some((seed, dimension)) = self.streamer.active_seed() {
-            let center = self.focus_chunk();
-            let key = DataKey {
-                seed: seed.bits(),
-                dimension,
-                pos: center,
-            };
-            if let Some(chunk) = self.streamer.chunk_data(&key) {
-                let local_x = ((focus_x - center.x * 16).clamp(0, 15)) as i32;
-                let local_z = ((focus_z - center.z * 16).clamp(0, 15)) as i32;
-                let top = (chunk.min_y + chunk.height - 1) as i64;
-                let y = focus_y.clamp(chunk.min_y as i64, top) as i32;
-                if let Some(biome) = chunk.biome_at(local_x, y, local_z) {
-                    card_biome = pretty(strip_ns(&biome.name)).to_string();
-                }
-            }
-        }
-        let mut structure_hint = String::new();
-        for row in self.struct_results.iter().chain(self.find_results.iter()) {
-            if row.dimension != self.dimension {
+    fn draw_spots(&self, painter: &egui::Painter, lens: &Lens) {
+        let shown = self.pins.iter().enumerate().filter(|(_, pin)| {
+            pin.dimension == self.dimension && pin.seed.eq_ignore_ascii_case(self.seed_text.trim())
+        });
+        for (index, pin) in shown {
+            let Some(at) = lens.place([pin.x, pin.y + 1.5, pin.z]) else {
                 continue;
-            }
-            let dx = card_x as f64 - row.x as f64;
-            let dz = card_z as f64 - row.z as f64;
-            if dx * dx + dz * dz <= 96.0 * 96.0 {
-                structure_hint = format!("{} nearby at {}, {}", row.kind.label(), row.x, row.z);
-                break;
-            }
-        }
-        let card_detail = match (&self.hover, self.effective_cut()) {
-            (Some(_), Some(cut)) if !structure_hint.is_empty() => {
-                format!("{} · {} · slice at Y {}", card_block, structure_hint, cut)
-            }
-            (Some(_), None) if !structure_hint.is_empty() => {
-                format!("{} · {}", card_block, structure_hint)
-            }
-            (Some(_), Some(cut)) => format!("{} · slice at Y {}", card_block, cut),
-            (Some(_), None) => card_block.clone(),
-            (None, Some(cut)) => format!("Slice at Y {} · drag to orbit", cut),
-            (None, None) if self.stream_status.near_loaded > 0 => {
-                if self.iso_enabled {
-                    "Drag to rotate · right-drag to pan · scroll to zoom".to_string()
-                } else {
-                    "Drag to orbit · scroll to zoom".to_string()
-                }
-            }
-            (None, None) => "Generating terrain...".to_string(),
-        };
-        let stats_text = if self.show_fps {
-            let gpu = self
-                .gpu_stats
-                .lock()
-                .map(|stats| stats.clone())
-                .unwrap_or_default();
-            Some(format!(
-                "{:.0} FPS  ·  {:.1} ms  ·  {} tris",
-                self.fps, self.frame_ms, gpu.triangles_drawn
-            ))
-        } else {
-            None
-        };
-        let card_coords = format!("X {}   Y {}   Z {}", card_x, card_y, card_z);
-        draw_info_card(
-            &painter,
-            egui::pos2(rect.left() + 14.0, rect.bottom() - 14.0),
-            egui::Align2::LEFT_BOTTOM,
-            (rect.width() - 28.0).max(180.0),
-            &card_biome,
-            &card_coords,
-            &card_detail,
-            stats_text.as_deref(),
-        );
-        if self.show_player_marker {
-            let player = match self.camera_mode {
-                CameraMode::Orbit => self.orbit_target,
-                CameraMode::Fly => self.fly_pos,
-                CameraMode::Walk => [self.walk_pos[0], self.walk_pos[1] + 1.0, self.walk_pos[2]],
             };
-            let rel = [
-                (player[0] - anchor[0]) as f32,
-                (player[1] - anchor[1]) as f32,
-                (player[2] - anchor[2]) as f32,
-            ];
-            if let Some(ndc) = project_ndc(&view_proj, rel)
-                && (-1.0..=1.0).contains(&ndc[0])
-                && (-1.0..=1.0).contains(&ndc[1])
-            {
-                let screen = egui::pos2(
-                    rect.left() + (ndc[0] * 0.5 + 0.5) * rect.width(),
-                    rect.top() + (0.5 - ndc[1] * 0.5) * rect.height(),
-                );
-                painter.circle_stroke(screen, 7.0, egui::Stroke::new(2.0, c_accent()));
-                painter.line_segment(
-                    [
-                        screen - egui::vec2(11.0, 0.0),
-                        screen + egui::vec2(11.0, 0.0),
-                    ],
-                    egui::Stroke::new(1.0, c_accent()),
-                );
-                painter.line_segment(
-                    [
-                        screen - egui::vec2(0.0, 11.0),
-                        screen + egui::vec2(0.0, 11.0),
-                    ],
-                    egui::Stroke::new(1.0, c_accent()),
-                );
-            }
-        }
-        let compact_overlay = rect.width() < 960.0;
-        let state_text = if self.iso_enabled {
-            if compact_overlay {
-                "ISOMETRIC · drag rotate · wheel zoom · O perspective"
-            } else {
-                "ISOMETRIC · drag rotate · right-drag pan · wheel zoom · O perspective"
-            }
-        } else {
-            match self.camera_mode {
-                CameraMode::Orbit => {
-                    if compact_overlay {
-                        "ORBIT · drag orbit · scroll zoom · F fly · G walk"
-                    } else {
-                        "ORBIT · drag orbit · right-drag pan · scroll zoom · double-click reset · F fly · G walk · O isometric"
-                    }
-                }
-                CameraMode::Fly => {
-                    if self.fly_no_clip {
-                        "FLY NO-CLIP · WASD move · Space/Ctrl up/down · Shift boost · F orbit · G walk"
-                    } else if compact_overlay {
-                        "FLY · WASD move · Space/Ctrl up/down · F orbit · G walk"
-                    } else {
-                        "FLY · WASD move · Space up · Ctrl down · Shift boost · F orbit · G walk"
-                    }
-                }
-                CameraMode::Walk => {
-                    if compact_overlay {
-                        "WALK · WASD walk · Space jump · Shift sprint · G fly"
-                    } else {
-                        "WALK · WASD walk · Space jump · Shift sprint · F orbit · G fly"
-                    }
-                }
-            }
-        };
-        draw_pill(
-            &painter,
-            egui::pos2(rect.left() + 14.0, rect.top() + 14.0),
-            egui::Align2::LEFT_TOP,
-            state_text,
-            c_accent(),
-        );
-        let loading_terrain = self.stream_status.busy
-            || self.stream_status.near_loaded < self.stream_status.near_total
-            || self.stream_status.lod_loaded < self.stream_status.lod_total;
-        if loading_terrain || self.unloaded_region_feedback() {
-            let (text, color) = if self.unloaded_region_feedback() {
-                (
-                    format!(
-                        "Loading region · near {}/{} · queued {}",
-                        self.stream_status.near_loaded,
-                        self.stream_status.near_total,
-                        self.stream_status.queued_jobs
-                    ),
-                    c_warn(),
-                )
-            } else {
-                (
-                    format!(
-                        "Loading terrain {:.0}% · near {}/{} · LOD {}/{}",
-                        self.load_progress_fraction() * 100.0,
-                        self.stream_status.near_loaded,
-                        self.stream_status.near_total,
-                        self.stream_status.lod_loaded,
-                        self.stream_status.lod_total
-                    ),
-                    c_accent(),
-                )
-            };
+            painter.circle_filled(at, 6.0, c_overlay());
+            painter.circle_filled(at, 4.5, c_accent());
             draw_pill(
-                &painter,
-                egui::pos2(rect.left() + 14.0, rect.top() + 48.0),
-                egui::Align2::LEFT_TOP,
-                &text,
-                color,
+                painter,
+                at + egui::vec2(10.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                &format!("{}. {}", index + 1, pin.name),
+                egui::Color32::WHITE,
             );
         }
+    }
 
-        self.view_controls_overlay(ctx, rect);
+    fn draw_place_card(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let focus = blocks(self.rig.now().at);
+        let [mut x, mut y, mut z] = focus.map(i64::from);
+        let mut biome = self
+            .streamer
+            .biome_at(focus[0], focus[1], focus[2])
+            .map_or_else(
+                || self.dimension.label().to_string(),
+                |biome| pretty(strip_ns(&biome.name)),
+            );
+        let mut details: Vec<String> = Vec::new();
+        if let Some(hit) = &self.hover {
+            (x, y, z) = (hit.x, hit.y, hit.z);
+            if hit.block.is_empty() {
+                biome = self.dimension.label().to_string();
+                details.push("Far terrain · double-click to go there".to_string());
+            } else {
+                biome = pretty(strip_ns(&hit.biome));
+                details.push(pretty(strip_ns(&hit.block)));
+            }
+        }
+        let near = self
+            .struct_results
+            .iter()
+            .chain(&self.find_results)
+            .find(|row| {
+                row.dimension == self.dimension
+                    && ((x - row.x) as f64).hypot((z - row.z) as f64) <= 96.0
+            });
+        if let Some(row) = near {
+            details.push(format!("{} at {}, {}", row.kind.label(), row.x, row.z));
+        }
+        if let Some(cut) = self.applied_cut {
+            details.push(format!("slice at Y {cut}"));
+        }
+        let stats = self.show_fps.then(|| {
+            let gpu = self.gpu_stats.read();
+            let millis: f32 = gpu.passes.iter().map(|(_, millis)| millis).sum();
+            format!(
+                "{:.0} FPS  ·  GPU {millis:.1} ms  ·  {:.1} M triangles",
+                self.fps,
+                gpu.triangles as f64 / 1.0e6
+            )
+        });
+        draw_info_card(
+            painter,
+            rect.left_bottom() + egui::vec2(14.0, -14.0),
+            egui::Align2::LEFT_BOTTOM,
+            (rect.width() - 28.0).max(180.0),
+            &biome,
+            &format!("X {x}   Y {y}   Z {z}"),
+            &details.join(" · "),
+            stats.as_deref(),
+        );
+    }
+
+    fn draw_view_hints(&self, painter: &egui::Painter, rect: egui::Rect, lens: &Lens) {
+        let mark = |at: egui::Pos2, arm: f32, stroke: egui::Stroke| {
+            for along in [egui::vec2(arm, 0.0), egui::vec2(0.0, arm)] {
+                painter.line_segment([at - along, at + along], stroke);
+            }
+        };
+        if self.rig.mode().at_eye() {
+            mark(
+                rect.center(),
+                7.0,
+                egui::Stroke::new(3.0, egui::Color32::from_black_alpha(110)),
+            );
+            mark(
+                rect.center(),
+                6.0,
+                egui::Stroke::new(1.0, egui::Color32::from_white_alpha(220)),
+            );
+        } else if self.show_player_marker
+            && let Some(at) = lens.place(self.rig.now().at)
+        {
+            painter.circle_stroke(at, 7.0, egui::Stroke::new(2.0, c_accent()));
+            mark(at, 11.0, egui::Stroke::new(1.0, c_accent()));
+        }
+        let hint = match self.rig.mode() {
+            CameraMode::Orbit => "ORBIT · drag to turn · right-drag to move · wheel to zoom",
+            CameraMode::Map => "ISOMETRIC · drag to turn · right-drag to move · wheel to zoom",
+            CameraMode::Fly if self.mouse_look => {
+                "FLY · W A S D · Space up · C down · wheel speed · Esc frees the mouse"
+            }
+            CameraMode::Fly => "FLY · click to look around · W A S D · Space up · C down",
+            CameraMode::Walk if self.mouse_look => {
+                "WALK · W A S D · Space jumps · Shift runs · Esc frees the mouse"
+            }
+            CameraMode::Walk => "WALK · click to look around · W A S D · Space jumps",
+        };
+        let corner = rect.left_top() + egui::vec2(14.0, 14.0);
+        draw_pill(painter, corner, egui::Align2::LEFT_TOP, hint, c_accent());
+        let second = corner + egui::vec2(0.0, 34.0);
+        if let Some(error) = &self.load_error {
+            draw_pill(painter, second, egui::Align2::LEFT_TOP, error, c_error());
+        } else if !self.stream_status.settled() {
+            let text = format!(
+                "Building terrain {:.0}%",
+                self.stream_status.progress() * 100.0
+            );
+            draw_pill(painter, second, egui::Align2::LEFT_TOP, &text, c_accent());
+        }
     }
 
     #[allow(deprecated)]
@@ -924,10 +851,7 @@ impl McseedrApp {
                                 || (response.changed() && !response.is_pointer_button_down_on());
                             if self.view_mode == ViewMode::Underground && apply_now {
                                 self.applied_cut = Some(self.y_slider);
-                                self.orbit_goal_target[1] = self.y_slider as f64 + 4.0;
-                                if self.iso_enabled {
-                                    self.iso_goal_target[1] = self.y_slider as f64 + 4.0;
-                                }
+                                self.rig.settle_height(f64::from(self.y_slider) + 4.0);
                             }
                             ui.add_space(5.0);
                             let (mode_text, mode_color) = if self.view_mode == ViewMode::Underground
@@ -1036,7 +960,7 @@ impl McseedrApp {
                 .color(c_muted()),
         );
         content.add_space(10.0);
-        if self.textures_loading() {
+        if self.assets_loading() {
             content.horizontal(|ui| {
                 ui.add(egui::Spinner::new().size(18.0).color(c_accent()));
                 ui.label(
@@ -1048,17 +972,16 @@ impl McseedrApp {
             });
             ctx.request_repaint();
         } else if self.downloading {
-            content.label(
-                egui::RichText::new(format!("Downloading official {version_label} data..."))
-                    .color(c_warn()),
-            );
+            let message = self.download_message.as_deref().unwrap_or_default();
+            content.label(egui::RichText::new(message).color(c_warn()));
             ctx.request_repaint();
         } else {
-            let label = if self.jar_path().is_file() {
-                "Load terrain".to_string()
-            } else {
-                format!("Download official {version_label} data and load")
-            };
+            let label =
+                if self.jar_path().is_file() && client_jar_ready(&self.version_key).is_some() {
+                    "Load terrain".to_string()
+                } else {
+                    format!("Download official {version_label} data and load")
+                };
             if primary_button_sized(&mut content, &label, true, 260.0).clicked() {
                 self.start_load(ctx, true);
             }

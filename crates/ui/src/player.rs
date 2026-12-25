@@ -417,72 +417,13 @@ impl McseedrApp {
     }
 
     pub(super) fn init_player(&mut self) {
-        let mut startup_path = String::new();
-        if !self.player_skin_path.is_empty() {
-            startup_path = self.player_skin_path.clone();
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_SKIN")
-            && !value.trim().is_empty()
-        {
-            startup_path = value;
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_SLIM") {
-            self.player_slim = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_TURNTABLE") {
-            self.player_turntable = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_IDLE") {
-            self.player_idle = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_WALK") {
-            self.player_walk = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_CAPE_VISIBLE") {
-            self.player_cape_visible = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_DELAY")
-            && let Ok(seconds) = value.trim().parse::<f32>()
-        {
-            self.player_auto_delay = seconds.clamp(0.0, 30.0);
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_SHOT") {
-            self.player_auto_shot = value != "0";
-        }
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_EXPORT")
-            && !value.trim().is_empty()
-        {
-            let size = std::env::var("MCSEEDR_PLAYER_EXPORT_SIZE")
-                .ok()
-                .and_then(|text| {
-                    let (width, height) = text.split_once('x')?;
-                    Some((
-                        width.trim().parse::<usize>().ok()?.clamp(1, 8192),
-                        height.trim().parse::<usize>().ok()?.clamp(1, 8192),
-                    ))
-                })
-                .unwrap_or((1024, 1024));
-            self.player_auto_export = Some((PathBuf::from(value.trim()), size.0, size.1));
-        }
-        self.player_skin_default = startup_path.is_empty();
-        if !startup_path.is_empty() {
-            self.load_player_path(Path::new(&startup_path), PlayerFileMode::Skin, false);
-            if self.player_message_error {
-                self.player_skin_default = true;
-            }
-        }
-        if let Ok(name) = std::env::var("MCSEEDR_PLAYER_LOOKUP")
-            && !name.trim().is_empty()
-        {
-            self.player_username = name;
-            self.start_player_lookup();
+        let path = self.player_skin_path.clone();
+        self.player_skin_default = path.is_empty();
+        if !path.is_empty() {
+            self.load_player_path(Path::new(&path), PlayerFileMode::Skin, false);
+            self.player_skin_default = self.player_message_error;
         }
         self.apply_default_player_skin();
-        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_CAPE")
-            && !value.trim().is_empty()
-        {
-            self.load_player_path(Path::new(value.trim()), PlayerFileMode::Cape, false);
-        }
         self.player_dirty = true;
     }
 
@@ -818,7 +759,6 @@ impl McseedrApp {
         if self.player_idle || self.player_walk || self.player_turntable {
             self.player_time += dt as f32;
         }
-        self.player_auto_timer += dt as f32;
         if self.player_turntable {
             self.player_yaw_angle = (self.player_yaw_angle + dt * 42.0).rem_euclid(360.0);
         }
@@ -924,25 +864,7 @@ impl McseedrApp {
             egui::FontId::proportional(11.5),
             c_muted(),
         );
-        if self.player_auto_timer >= self.player_auto_delay
-            && !self.player_lookup_busy
-            && self.player_skin.is_some()
-            && self.player_texture.is_some()
-        {
-            if let Some((path, width, height)) = self.player_auto_export.clone()
-                && !self.player_auto_export_done
-            {
-                self.export_player_png_to(&path, width, height);
-                self.player_auto_export_done = true;
-                self.player_dirty = true;
-            }
-            let export_ready = self.player_auto_export.is_none() || self.player_auto_export_done;
-            if self.player_auto_shot && export_ready {
-                self.player_auto_shot = false;
-                self.request_view_screenshot(ctx);
-            }
-        }
-        if moving || animating || self.player_lookup_busy || self.player_auto_shot {
+        if moving || animating || self.player_lookup_busy {
             ctx.request_repaint();
         }
     }
@@ -1083,8 +1005,8 @@ impl McseedrApp {
     }
 
     pub(super) fn player_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.player_skin_default && self.textures.is_none() && !self.textures_tried {
-            self.begin_texture_load(ctx);
+        if self.player_skin_default && self.textures.is_none() {
+            self.begin_asset_load(ctx);
         }
         let mut changed = false;
         if !self.player_message.is_empty() {

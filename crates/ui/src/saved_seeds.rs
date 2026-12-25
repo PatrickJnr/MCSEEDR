@@ -28,16 +28,7 @@ pub struct SavedSeeds {
     pub entries: Vec<SavedSeed>,
 }
 
-pub fn is_autoplay_fixture_name(name: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.eq_ignore_ascii_case("Autoplay favourite")
-        || trimmed.eq_ignore_ascii_case("Autoplay Batch")
-}
-
 pub fn default_user_dir() -> PathBuf {
-    if std::env::var_os("MCSEEDR_AUTOPLAY").is_some() {
-        return std::env::temp_dir().join("mcseedr-autoplay-user");
-    }
     if let Some(value) = std::env::var_os("MCSEEDR_USER_DIR")
         && !value.is_empty()
     {
@@ -129,26 +120,11 @@ fn write_saved_seeds(path: &Path, entries: &[SavedSeed]) -> Result<(), String> {
 
 impl SavedSeeds {
     pub fn load(path: &Path) -> Self {
-        let mut removed_reserved = false;
         let entries = fs::read_to_string(path)
             .ok()
             .and_then(|text| serde_json::from_str::<SavedSeedsFile>(&text).ok())
-            .map(|file| {
-                let before = file.seeds.len();
-                let entries: Vec<SavedSeed> = file
-                    .seeds
-                    .into_iter()
-                    .filter(|entry| !is_autoplay_fixture_name(&entry.name))
-                    .collect();
-                removed_reserved = entries.len() != before;
-                entries
-            })
+            .map(|file| file.seeds)
             .unwrap_or_default();
-        if removed_reserved && !entries.is_empty() {
-            let _ = write_saved_seeds(path, &entries);
-        } else if removed_reserved {
-            let _ = write_saved_seeds(path, &[]);
-        }
         Self {
             path: path.to_path_buf(),
             entries,
@@ -269,7 +245,7 @@ mod tests {
 
     #[test]
     fn export_slug_makes_safe_file_names() {
-        assert_eq!(export_slug("Autoplay favourite"), "autoplay-favourite");
+        assert_eq!(export_slug("My favourite"), "my-favourite");
         assert_eq!(export_slug("  dasboot / 26.3  "), "dasboot-26-3");
         assert_eq!(export_slug("!!!"), "seed");
     }
@@ -364,35 +340,6 @@ mod tests {
         fs::write(&bad_path, "{broken").expect("write bad");
         assert!(target.import_from(&bad_path).is_err());
         let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn saved_seeds_load_drops_autoplay_fixture_entries() {
-        let path = temp_path("fixtures.json");
-        fs::create_dir_all(path.parent().expect("parent")).expect("dir");
-        let body = serde_json::json!({
-            "version": 1,
-            "seeds": [
-                sample("Autoplay Favourite", "dasboot", "26.3", [12.5, 70.0, -8.5]),
-                sample("Autoplay Batch", "dasboot", "26.3", [12.5, 70.0, -8.5]),
-                sample("Real seed", "dasboot", "26.3", [12.5, 70.0, -8.5])
-            ]
-        });
-        fs::write(&path, serde_json::to_string_pretty(&body).unwrap()).expect("write");
-        let loaded = SavedSeeds::load(&path);
-        assert_eq!(loaded.entries.len(), 1);
-        assert_eq!(loaded.entries[0].name, "Real seed");
-        let _ = fs::remove_dir_all(path.parent().expect("parent"));
-    }
-
-    #[test]
-    fn autoplay_user_dir_ignores_override_and_points_to_temp() {
-        let dir = std::env::temp_dir().join("mcseedr-autoplay-user");
-        assert!(dir.starts_with(std::env::temp_dir()));
-        assert_eq!(
-            dir.file_name().and_then(|name| name.to_str()),
-            Some("mcseedr-autoplay-user")
-        );
     }
 
     #[test]

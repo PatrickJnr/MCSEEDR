@@ -298,9 +298,14 @@ pub fn c_placeholder() -> egui::Color32 {
     active_palette().placeholder
 }
 
+pub const VIEW_DISTANCE_MAX: i32 = 24;
+const SETTINGS_REVISION: u32 = 2;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiSettings {
+    #[serde(default)]
+    pub revision: u32,
     pub theme: Theme,
     pub view_distance: i32,
     pub lod_enabled: bool,
@@ -308,7 +313,8 @@ pub struct UiSettings {
     pub fog_enabled: bool,
     pub animations: bool,
     pub chunk_animation: bool,
-    pub lighting_full: bool,
+    #[serde(alias = "lighting_full")]
+    pub smooth_lighting: bool,
     pub time_of_day: f32,
     pub time_cycle: bool,
     pub weather: bool,
@@ -316,26 +322,19 @@ pub struct UiSettings {
     pub show_fps: bool,
     pub show_player_marker: bool,
     pub fov: f64,
-    pub iso_enabled: bool,
+    pub camera_mode: CameraMode,
     pub visual_effects: bool,
     pub visual_effects_bloom: bool,
     pub shadows: bool,
     pub ambient_occlusion: bool,
+    pub light_shafts: bool,
     pub reflections: bool,
     pub water_preset: String,
     pub water_resolved: String,
-    pub water_reflection_steps: f32,
-    pub water_reflection_rays: f32,
-    pub water_refraction_taps: f32,
-    pub water_wave_layers: f32,
+    pub water_reflections: f32,
     pub water_wave_intensity: f32,
     pub water_surface_detail: f32,
     pub water_foam: f32,
-    pub water_underwater: f32,
-    pub water_distance: f32,
-    pub water_roughness: f32,
-    pub raymarch: bool,
-    pub ray_query: bool,
     pub player_slim: bool,
     pub player_turntable: bool,
     pub player_idle: bool,
@@ -353,41 +352,35 @@ pub struct UiSettings {
 impl Default for UiSettings {
     fn default() -> Self {
         Self {
+            revision: SETTINGS_REVISION,
             theme: Theme::Navy,
-            view_distance: 8,
+            view_distance: 12,
             lod_enabled: true,
             lod_range: crate::stream::LOD_RANGE_DEFAULT,
             fog_enabled: true,
             animations: true,
             chunk_animation: true,
-            lighting_full: true,
+            smooth_lighting: true,
             time_of_day: 0.25,
             time_cycle: false,
-            weather: true,
+            weather: false,
             continuous: true,
             show_fps: true,
             show_player_marker: false,
-            fov: 62.0,
-            iso_enabled: false,
+            fov: 70.0,
+            camera_mode: CameraMode::Orbit,
             visual_effects: true,
             visual_effects_bloom: true,
             shadows: true,
             ambient_occlusion: true,
+            light_shafts: true,
             reflections: true,
             water_preset: "auto".to_string(),
             water_resolved: "cinematic".to_string(),
-            water_reflection_steps: 64.0,
-            water_reflection_rays: 3.0,
-            water_refraction_taps: 4.0,
-            water_wave_layers: 8.0,
+            water_reflections: 1.0,
             water_wave_intensity: 1.0,
             water_surface_detail: 1.0,
             water_foam: 1.0,
-            water_underwater: 1.0,
-            water_distance: 1.0,
-            water_roughness: 0.05,
-            raymarch: false,
-            ray_query: true,
             player_slim: false,
             player_turntable: false,
             player_idle: true,
@@ -410,6 +403,18 @@ impl UiSettings {
             .ok()
             .and_then(|text| serde_json::from_str::<UiSettings>(&text).ok())
             .unwrap_or_default();
+        if settings.revision < SETTINGS_REVISION {
+            let fresh = Self::default();
+            settings = Self {
+                theme: settings.theme,
+                time_of_day: settings.time_of_day,
+                show_fps: settings.show_fps,
+                player_slim: settings.player_slim,
+                player_username: settings.player_username,
+                player_skin_path: settings.player_skin_path,
+                ..fresh
+            };
+        }
         settings.sanitize();
         settings
     }
@@ -425,7 +430,7 @@ impl UiSettings {
     }
 
     pub fn sanitize(&mut self) {
-        self.view_distance = self.view_distance.clamp(2, 8);
+        self.view_distance = self.view_distance.clamp(2, VIEW_DISTANCE_MAX);
         self.lod_range = self
             .lod_range
             .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
@@ -433,22 +438,16 @@ impl UiSettings {
         self.lod_range = self
             .lod_range
             .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
-        self.water_reflection_steps = self.water_reflection_steps.clamp(6.0, 96.0);
-        self.water_reflection_rays = self.water_reflection_rays.clamp(1.0, 4.0);
-        self.water_refraction_taps = self.water_refraction_taps.clamp(1.0, 4.0);
-        self.water_wave_layers = self.water_wave_layers.clamp(4.0, 8.0);
+        self.water_reflections = self.water_reflections.clamp(0.0, 1.0);
         self.water_wave_intensity = self.water_wave_intensity.clamp(0.0, 1.5);
         self.water_surface_detail = self.water_surface_detail.clamp(0.0, 1.5);
         self.water_foam = self.water_foam.clamp(0.0, 1.5);
-        self.water_underwater = self.water_underwater.clamp(0.0, 1.0);
-        self.water_distance = self.water_distance.clamp(0.25, 1.0);
-        self.water_roughness = self.water_roughness.clamp(0.02, 0.35);
         if !self.time_of_day.is_finite() {
             self.time_of_day = 0.25;
         }
         self.time_of_day = self.time_of_day.clamp(0.0, 1.0);
         if !self.fov.is_finite() {
-            self.fov = 62.0;
+            self.fov = 70.0;
         }
         self.fov = self.fov.clamp(30.0, 100.0);
         if !self.player_yaw.is_finite() {
