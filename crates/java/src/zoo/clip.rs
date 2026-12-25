@@ -1,5 +1,6 @@
+use super::dress::AIM;
 use super::parts::HIDDEN;
-use super::{Look, Moment, Sheets, Shot, Zoo};
+use super::{Look, Moment, Sheets, Shot, Zoo, read_look};
 use crate::jvm::space::{Grid, UNIT, moved, place, product, sized, turned};
 use crate::jvm::{Id, Value};
 use crate::textures::{BlockTextures, Prop};
@@ -12,7 +13,6 @@ const FADE: usize = 12;
 const TICKS: f32 = 20.0;
 const ROOM: usize = 200_000;
 const LEATHER: u32 = 0xffa0_6540;
-const ROUND: usize = 24;
 const TURN: usize = 126;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,13 +67,13 @@ fn glance(tick: f32) -> [f32; 2] {
     ]
 }
 
-fn caged(size: f32, frame: usize) -> Grid {
+fn caged(size: f32, turn: f32) -> Grid {
     let spin = |x: f32, y: f32, angle: f32| {
         let (sin, cos) = (angle * 0.5).sin_cos();
         turned([x * sin, y * sin, 0.0, cos])
     };
     let steps = [
-        spin(0.0, 1.0, TAU * frame as f32 / ROUND as f32),
+        spin(0.0, 1.0, TAU * turn),
         moved([0.0, -0.2, 0.0]),
         spin(1.0, 0.0, -PI / 6.0),
         sized([0.53125 / size; 3]),
@@ -196,14 +196,25 @@ impl Zoo {
         motion: Motion,
         textures: &BlockTextures,
     ) -> Option<ActorClip> {
-        let cage = look.strip_prefix("spawner/");
-        let look = cage.unwrap_or(look);
-        let ends = match motion {
-            Motion::Still => 1..2,
-            _ if cage.is_some() => ROUND..ROUND + 1,
-            _ if look.split('[').next() == Some("item") => TURN..TURN + 1,
-            Motion::Idle => 150..190,
-            Motion::Walk => 60..100,
+        let (look, round) = match look.split_once('/') {
+            Some(("spawner", mob)) => (mob, Some(24)),
+            Some(("trial_spawner", mob)) => (mob, Some(36)),
+            _ => (look, None),
+        };
+        let (kind, traits) = read_look(look);
+        let shoots = traits.contains(&("aggressive", "true"))
+            && ["bow", "crossbow"]
+                .map(|item| ("mainhand", item))
+                .iter()
+                .any(|held| traits.contains(held));
+        let ends = match (motion, round) {
+            (Motion::Still, _) => 1..2,
+            (_, Some(round)) => round..round + 1,
+            _ if kind == "item" => TURN..TURN + 1,
+            (Motion::Idle, _) if shoots => 3 * AIM..3 * AIM + 1,
+            (Motion::Walk, _) if shoots => AIM..AIM + 1,
+            (Motion::Idle, _) => 150..190,
+            (Motion::Walk, _) => 60..100,
         };
         let still = motion == Motion::Still;
         self.tidy();
@@ -217,12 +228,17 @@ impl Zoo {
             .fold(1.0, |size, side| side.float().max(size));
         let mut tracks: Vec<Track> = Vec::new();
         for frame in 0..if still { 1 } else { ends.end + FADE } {
-            let (moment, stand) = match cage {
-                Some(_) => (moment(Motion::Still, 0), caged(size, frame)),
+            let (moment, stand) = match round {
+                Some(round) => {
+                    let turn = frame as f32 / round as f32;
+                    (moment(Motion::Still, 0), caged(size, turn))
+                }
                 None if backwards => (moment(motion, frame), turned([0.0, 1.0, 0.0, 0.0])),
                 None => (moment(motion, frame), UNIT),
             };
-            for shot in self.shots(&actor, &moment)? {
+            let (shots, offset) = self.shots(&actor, &moment)?;
+            let stand = product(&stand, &moved(offset));
+            for shot in shots {
                 for mut piece in self.pieces(shot, textures) {
                     for bone in &mut piece.bones {
                         *bone = product(&stand, bone);
@@ -401,6 +417,11 @@ impl Zoo {
             props.extend(self.tool(&tool, grid, textures));
         }
         let props: Arc<[Prop]> = props.into();
+        let twin = self.props.values().find(|known| **known == props);
+        let props = twin
+            .filter(|_| item.contains('@'))
+            .cloned()
+            .unwrap_or(props);
         self.props.insert(key, props.clone());
         props
     }

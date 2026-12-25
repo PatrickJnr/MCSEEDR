@@ -322,7 +322,8 @@ impl Vm {
             }
             ("java/util/Objects", "hashCode") => Ok(Value::Int(self.hash(first)?)),
             ("java/util/Objects", "requireNonNullElse") if first.id() == 0 => Ok(args[1]),
-            ("java/util/Objects", "requireNonNull" | "requireNonNullElse") => Ok(first),
+            ("java/util/Objects", "requireNonNull" | "requireNonNullElse")
+            | ("org/apache/commons/lang3/Validate", "notNull") => Ok(first),
             ("java/util/Objects", "isNull") => Ok(Value::Int((first.id() == 0).into())),
             ("java/util/Objects", "nonNull") => Ok(Value::Int((first.id() != 0).into())),
             ("java/util/Arrays", "asList" | "stream") => {

@@ -222,6 +222,14 @@ fn look_of(tag: &Compound) -> Option<String> {
         traits.push(("tame", "true".to_string()));
         traits.extend(dye(tag, "CollarColor").map(|color| ("collar", color.to_string())));
     }
+    if kind.ends_with("item_frame") {
+        let place = match tag.get_i32("Facing") {
+            Some(0) => Some("ceiling"),
+            Some(1) => Some("floor"),
+            _ => None,
+        };
+        traits.extend(place.map(|place| ("hangs_on", place.to_string())));
+    }
     let carried = tag.get_compound("carriedBlockState");
     let shown = tag.get_compound("Item").and_then(|item| item.get_str("id"));
     for (name, value) in [
@@ -352,6 +360,25 @@ pub(crate) fn spawner_look(block: &str, tag: &Compound) -> Option<String> {
     (plain(block) == "spawner").then(|| format!("spawner/{mob}"))
 }
 
+pub(crate) fn trial_look(
+    block: &str,
+    tag: &Compound,
+    read: impl Fn(&str) -> Option<Tag>,
+) -> Option<String> {
+    if plain(block) != "trial_spawner" {
+        return None;
+    }
+    let file = tag.get_str("normal_config").and_then(read);
+    let config = match &file {
+        Some(file) => file.as_compound()?,
+        None => tag.get_compound("normal_config")?,
+    };
+    let mobs = config.get_list("spawn_potentials")?.compounds();
+    let usual = mobs.min_by_key(|one| -one.get_i32("weight").unwrap_or(1))?;
+    let mob = look_of(usual.get_compound("data")?.get_compound("entity")?)?;
+    Some(format!("trial_spawner/{mob}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,6 +410,31 @@ mod tests {
         let look = spawner_look("minecraft:spawner", &spawner);
         assert_eq!(look.as_deref(), Some("spawner/cow[variant=cold]"));
         assert!(spawner_look("minecraft:trial_spawner", &spawner).is_none());
+        let mut choices = List::new();
+        for (size, weight) in [(1, 1), (2, 3), (0, 3)] {
+            let (mut slime, mut data, mut choice) =
+                (Compound::new(), Compound::new(), Compound::new());
+            slime.insert("id", "minecraft:slime");
+            slime.insert("Size", size);
+            data.insert("entity", slime);
+            choice.insert("data", data);
+            choice.insert("weight", weight);
+            choices.push(choice);
+        }
+        let (mut config, mut inline, mut named) =
+            (Compound::new(), Compound::new(), Compound::new());
+        config.insert("spawn_potentials", choices);
+        inline.insert("normal_config", config.clone());
+        named.insert("normal_config", "minecraft:slime/normal");
+        for trial in [inline, named] {
+            let read = |name: &str| {
+                assert_eq!(name, "minecraft:slime/normal");
+                Some(Tag::Compound(config.clone()))
+            };
+            let look = trial_look("minecraft:trial_spawner", &trial, read);
+            assert_eq!(look.as_deref(), Some("trial_spawner/slime[size=big]"));
+            assert_eq!(trial_look("minecraft:spawner", &trial, read), None);
+        }
         let mobs = mobs_of(&cow, [32.0, 16.0]);
         assert_eq!(mobs.len(), 1);
         assert_eq!(&*mobs[0].look, "cow[variant=cold]");
@@ -445,6 +497,30 @@ mod tests {
             assert_eq!(caged.frames, 24, "{version}");
             let inside = (0..3).all(|axis| caged.low[axis] > -0.5 && caged.high[axis] < 1.0);
             assert!(inside, "{version} {:?} {:?}", caged.low, caged.high);
+            for (archer, more) in [
+                ("skeleton[mainhand=bow", 3),
+                ("pillager[mainhand=crossbow", 2),
+            ] {
+                let clip = |way: &str| textures.mob_clip(&format!("{archer}{way}]"), Motion::Idle);
+                let (calm, shoots) = (clip("").unwrap(), clip(",aggressive=true").unwrap());
+                assert_eq!(shoots.frames, 180, "{version} {archer}");
+                let models = shoots.layers.len() - calm.layers.len();
+                assert_eq!(models, more, "{version} {archer}");
+            }
+            let tall = ["wall", "floor", "ceiling"].map(|place| {
+                let look = format!("item_frame[item=diamond,hangs_on={place}]");
+                let clip = textures.mob_clip(&look, Motion::Idle).unwrap();
+                let middle = [0, 1, 2].map(|axis| clip.high[axis] + clip.low[axis]);
+                assert!(
+                    middle.iter().all(|at| at.abs() < 0.1),
+                    "{version} {middle:?}"
+                );
+                clip.high[1] - clip.low[1]
+            });
+            assert!(
+                tall[0] > 0.7 && tall[1] < 0.2 && tall[2] < 0.2,
+                "{version} {tall:?}"
+            );
         }
     }
 

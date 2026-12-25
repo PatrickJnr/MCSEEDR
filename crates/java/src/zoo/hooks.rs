@@ -181,8 +181,11 @@ const HOOKS: &[(&str, &str, Hook)] = &[
     ("BlockItemStateProperties.apply", "", given),
     ("ItemStack.isEmpty", "", stack_empty),
     ("ItemStack.is", "", stack_is),
+    ("TypedInstance.is", "", typed_is),
     ("ItemStack.getItem", "", stack_item),
     ("ItemStack.hasFoil", "", nothing),
+    ("CrossbowItem.isCharged", "", loaded),
+    ("CrossbowItem.getChargeDuration", "", charge_time),
     ("ItemStack.copy", "", itself),
     ("DataComponentHolder.has", "", stack_has),
     ("DataComponentHolder.get", "", stack_part),
@@ -717,7 +720,22 @@ fn item_of(vm: &mut Vm, stack: Value) -> Option<Arc<str>> {
 }
 
 fn any_item(vm: &mut Vm, args: &[Value]) -> Option<Arc<str>> {
-    args.iter().find_map(|arg| item_of(vm, *arg))
+    let item = args.iter().find_map(|arg| item_of(vm, *arg))?;
+    Some(match &vm.stage.using {
+        Some(way) if matches!(&*item, "bow" | "crossbow" | "trident") => {
+            format!("{item}@{way}").into()
+        }
+        _ => item,
+    })
+}
+
+fn loaded(vm: &mut Vm, _: Call, _: &[Value]) -> Outcome {
+    let loaded = vm.stage.using.as_deref() == Some(dress::LOADED);
+    Ok(Value::Int(loaded.into()))
+}
+
+fn charge_time(_: &mut Vm, _: Call, _: &[Value]) -> Outcome {
+    Ok(Value::Int(25))
 }
 
 fn shows_item(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
@@ -781,6 +799,14 @@ fn stack_is(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {
         None => own.starts_with("leather_") && vm.label(args[1]).contains("dyeable"),
     };
     Ok(Value::Int(same.into()))
+}
+
+fn typed_is(vm: &mut Vm, call: Call, args: &[Value]) -> Outcome {
+    if vm.belongs(args[0], "ItemStack") {
+        stack_is(vm, call, args)
+    } else {
+        vm.original(call, args)
+    }
 }
 
 fn stack_item(vm: &mut Vm, _: Call, args: &[Value]) -> Outcome {

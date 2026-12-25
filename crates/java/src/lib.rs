@@ -22,7 +22,7 @@ pub use textures::{
 pub use zoo::{Motion, read_look};
 
 use fluids::Fluids;
-use mobs::{banner_look, mobs_of, spawner_look};
+use mobs::{banner_look, mobs_of, spawner_look, trial_look};
 use textures::is_invisible;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -38,6 +38,7 @@ use chunker_worldgen::registry::WorldgenRegistries;
 use chunker_worldgen::structure::StructureGenerator;
 use chunker_worldgen::structure::build::{PieceStates, decorate_step, writable_area};
 use chunker_worldgen::structure::cache::{StartCache, beardifier, structures_nbt};
+use chunker_worldgen::structure::jigsaw::json_to_nbt;
 use chunker_worldgen::structure::placement::{FrequencyReduction, PlacementKind, SpreadType};
 use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::structure::template::TemplateManager;
@@ -2522,7 +2523,15 @@ impl Java263Generator {
             };
             let entry = block_palette.get(palette_index as usize);
             let kind = entry.map(|entry| entry.name.clone()).unwrap_or_default();
-            if let Some(look) = banner_look(&kind, tag).or_else(|| spawner_look(&kind, tag)) {
+            let config = |name: &str| {
+                let packs = &self.data.registries.packs;
+                let json = packs.read_json("trial_spawner", &Identifier::parse(name)?);
+                json.ok()?.map(|json| json_to_nbt(&json))
+            };
+            let look = banner_look(&kind, tag)
+                .or_else(|| spawner_look(&kind, tag))
+                .or_else(|| trial_look(&kind, tag, config));
+            if let Some(look) = look {
                 let state = BlockState(entry.map_or(0, |entry| entry.state));
                 let mut yaw = 0.0;
                 for (key, value) in registry.properties(state) {
@@ -3559,6 +3568,26 @@ mod tests {
                 assert_eq!(fresh.mobs, used.mobs);
             }
             assert!(used.iter().flat_map(|c| &c.mobs).any(|m| *m.look == *mob));
+        }
+    }
+
+    #[test]
+    fn trial_spawners_show_their_mob() {
+        let cache = default_cache_dir();
+        for (version, tile_x, tile_z) in [("1.21.1", 54, -63), ("26.3", 54, -63)] {
+            let jar = cache.join(version).join(format!("server-{version}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let game = McVersion::parse(version).unwrap();
+            let data = Java263Data::open_version(&cache, game, Some(&jar), false, None).unwrap();
+            let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+            let generator = data.generator(seed, Dimension::Overworld).unwrap();
+            let chunks = generator.generate_tile(tile_x, tile_z).unwrap();
+            let looks = chunks.iter().flat_map(|chunk| &chunk.mobs);
+            let looks: Vec<&str> = looks.map(|mob| &*mob.look).collect();
+            println!("{version} {looks:?}");
+            assert!(looks.iter().any(|look| look.starts_with("trial_spawner/")));
         }
     }
 

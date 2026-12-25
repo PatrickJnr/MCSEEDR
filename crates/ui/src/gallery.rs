@@ -467,7 +467,10 @@ impl McseedrApp {
         let look = gallery.look();
         Subject {
             home: home(kind),
-            lift: lift(kind, alive),
+            lift: match gallery.chosen.get("hangs_on").map(String::as_str) {
+                Some("floor") => 0.04,
+                _ => lift(kind, alive),
+            },
             clip: textures.clip(&look),
             look,
         }

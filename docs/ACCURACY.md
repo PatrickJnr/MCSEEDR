@@ -43,7 +43,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 **Mobs and items**
 
 - [MOBS.md](MOBS.md) lists what the mob pictures leave out.
-- Trial spawners stand still and do not show their mob.
+- Trial spawners with a choice of mobs show the most common one. The game picks it without the seed.
 
 **Particles**
 

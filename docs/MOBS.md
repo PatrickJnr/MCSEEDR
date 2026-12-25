@@ -20,11 +20,13 @@ A look is the entity name with choices in brackets, for example `cow[variant=col
 | Choice | Examples |
 |---|---|
 | Kind and colour | `variant`, `color`, `markings`, `pattern`, `size`, `biome`, `job`, `level`, `wood` |
-| State | `baby`, `sitting`, `sleeping`, `angry`, `sheared`, `tame`, `charged`, `open`, `rolled_up`, `cracks`, `walking` |
+| State | `baby`, `sitting`, `sleeping`, `angry`, `aggressive`, `sheared`, `tame`, `charged`, `open`, `rolled_up`, `cracks`, `hangs_on`, `walking` |
 | Gear | `mainhand`, `head`, `chest`, `legs`, `feet`, `body`, `saddle`, `collar`, `carried` |
 | Contents | `item`, `block`, `text` for dropped items, frames, falling blocks and displays |
 
-Mobs in generated chunks get their look from the entity data that the terrain generator writes: villager type, cat and horse variants, item frame contents, saddles and passengers. Two more looks exist for blocks that show something from the entity renderers: `banner/...` for banners and `spawner/<mob>` for the small spinning mob inside a spawner.
+Mobs in generated chunks get their look from the entity data that the terrain generator writes: villager type, cat and horse variants, item frame contents, saddles and passengers. Three more looks exist for blocks that show something from the entity renderers: `banner/...` for banners, `spawner/<mob>` and `trial_spawner/<mob>` for the small spinning mob inside a spawner.
+
+An aggressive mob with a bow, crossbow or trident uses it with the timing of the game: a bow is drawn for 20 ticks, a crossbow for 25, and the next shot follows after three seconds.
 
 ## In the app
 
@@ -57,6 +59,6 @@ python tools/names.py --check
 - Area effect cloud, interaction and marker have no model in the game, so they have no picture. The command names them, the app leaves them out.
 - A fishing bobber is shown without its line, because the line needs a player at the other end.
 - Text displays show one of four sample words. The game takes the text from the entity data, which only commands create.
-- Bows and crossbows are shown at rest, not drawn.
-- Item frames and paintings that hang on a floor or a ceiling are drawn upright.
+- Item frames also lie on floors and hang from ceilings. Paintings only hang on walls, because the game allows nothing else.
+- A trial spawner that can hold several mobs shows the most common one. The game picks one without the seed.
 - Resource packs change the textures of mobs, not their models.

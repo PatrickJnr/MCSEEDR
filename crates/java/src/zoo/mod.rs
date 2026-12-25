@@ -134,6 +134,7 @@ pub(crate) struct Stage {
     trees: Vec<parts::Tree>,
     owners: FxHashMap<Id, (usize, usize)>,
     worn: Vec<(Arc<str>, Value)>,
+    using: Option<Arc<str>>,
     shapes: Vec<Shape>,
     sprites: Vec<Arc<str>>,
     tools: FxHashMap<&'static str, Value>,
@@ -321,7 +322,7 @@ impl Zoo {
     fn posed(&mut self, look: &str, motion: Motion, textures: &BlockTextures) -> Vec<Piece> {
         let actor = self.meet(look);
         let shots = actor.and_then(|actor| self.shots(&actor, &moment(motion, 4)));
-        let shots = shots.into_iter().flatten();
+        let shots = shots.into_iter().flat_map(|(shots, _)| shots);
         shots.flat_map(|shot| self.pieces(shot, textures)).collect()
     }
 
@@ -388,7 +389,7 @@ impl Zoo {
         })
     }
 
-    fn shots(&mut self, actor: &Actor, moment: &Moment) -> Option<Vec<Shot>> {
+    fn shots(&mut self, actor: &Actor, moment: &Moment) -> Option<(Vec<Shot>, [f32; 3])> {
         let (entity, renderer) = (actor.entity, actor.renderer);
         let vm = &mut self.vm;
         vm.refuel(POSE_FUEL);
@@ -401,20 +402,24 @@ impl Zoo {
         let shown = [entity, part];
         let light = vm.ask(renderer, "EntityRenderer.getPackedLightCoords", &shown);
         let light = light.unwrap_or(Value::Int(0));
-        let done = match self.style {
+        let offset = "EntityRenderer.getRenderOffset";
+        let (done, offset) = match self.style {
             Style::Entity => {
+                let offset = vm.ask(renderer, offset, &shown);
                 let still = Value::Float(0.0);
                 let given = [entity, still, part, stack, self.collector, light];
-                vm.ask(renderer, "EntityRenderer.render", &given)
+                (vm.ask(renderer, "EntityRenderer.render", &given), offset)
             }
             _ => {
                 let state = vm.ask(renderer, "EntityRenderer.createRenderState", &shown);
                 let state = state.ok()?;
+                let offset = vm.ask(renderer, offset, &[state]);
                 let (draw, last) = match self.style {
                     Style::Submit => ("EntityRenderer.submit", self.camera),
                     _ => ("EntityRenderer.render", light),
                 };
-                vm.ask(renderer, draw, &[state, stack, self.collector, last])
+                let given = [state, stack, self.collector, last];
+                (vm.ask(renderer, draw, &given), offset)
             }
         };
         let mut shots = std::mem::take(&mut vm.stage.shots);
@@ -422,7 +427,9 @@ impl Zoo {
             shots.extend(shape.shots(&vm.stage.sprites));
         }
         done.ok()?;
-        Some(shots)
+        let offset = offset.unwrap_or(Value::NULL);
+        let offset = ["Vec3.x", "Vec3.y", "Vec3.z"].map(|axis| vm.fetch(offset, axis).float());
+        Some((shots, offset))
     }
 }
 

@@ -132,6 +132,9 @@ Creaking										cob	cnd	cqo	csz	csz	csz	cxr	cxr	dat
 Creaking.setupAnimationStates										go	gD	gG	gS	gS	gS	gT	gT	hc
 Creeper	blp	bqf	brc	btp	bvm	bvo	ccb	cjr	cjp	cmj	cll	cow	crh	crh	crh	cvz	cvz	czp
 Creeper.DATA_IS_POWERED	c=	c=	c=	c=	c=	c=	c=	c=	c=	b=	b=	b=	b=	b=	b=	b=	b=	b=
+CrossbowItem	btn	byn	bzk	ccf	cef	ceh	clg	cte	ctc	cwg	cvh	czd	dbo	dbo	dbo	dgi	dgi	dkm
+CrossbowItem.getChargeDuration	k	k	k	k(Lcdt;)I	k(Lcfv;)I	k(Lcfz;)I	k(Lcmy;)I	l(Lcur;)I	b(Lcuq;Lbtn;)I	b(Lcxp;Lbwg;)I	b(Lcwq;Lbvi;)I	b(Ldak;Lbyf;)I	b(Ldcv;Lcam;)I	b(Ldcv;Lcam;)I	b(Ldcv;Lcam;)I	b(Ldhp;Lcew;)I	b(Ldhp;Lcew;)I	b(Ldlt;Lchl;)I
+CrossbowItem.isCharged	d(Lbuw;)Z	d(Lcaa;)Z	d(Lcax;)Z	d(Lcdt;)Z	d(Lcfv;)Z	d(Lcfz;)Z	d(Lcmy;)Z	j	i	g	g	g	g	g	g	g	g	g
 CustomHeadLayer	eyt	ffz	fhx	fmc	fqs	fsl	gcd	gmq	goa	gvj	gvy	hbo	hhx	hhx	hhy	hrt	hrt	iao
 CustomHeadLayer.render	a(Ldtm;Leqs;ILaxy;FFFFFF)V a(Ldtm;Leqs;ILaxk;FFFFFF)V	a(Ldzt;Lexu;ILbbf;FFFFFF)V a(Ldzt;Lexu;ILbaq;FFFFFF)V	a(Leaq;Lezs;ILbcc;FFFFFF)V a(Leaq;Lezs;ILbbn;FFFFFF)V	a(Leed;Lfdv;ILbeg;FFFFFF)V a(Leed;Lfdv;ILbdr;FFFFFF)V	a(Lehe;Lfig;ILbfx;FFFFFF)V a(Lehe;Lfig;ILbfh;FFFFFF)V	a(Leij;Lfjx;ILbfz;FFFFFF)V a(Leij;Lfjx;ILbfj;FFFFFF)V	a(Leqb;Lfth;ILbml;FFFFFF)V a(Leqb;Lfth;ILblv;FFFFFF)V	a(Lfaa;Lgdq;ILbtr;FFFFFF)V a(Lfaa;Lgdq;ILbsw;FFFFFF)V	a(Lfbi;Lgez;ILbtn;FFFFFF)V a(Lfbi;Lgez;ILbsr;FFFFFF)V	a(Lfgs;Lgll;ILgyt;FF)V a(Lfgs;Lgll;ILgxv;FF)V	a(Lffv;Lglz;ILgzl;FF)V a(Lffv;Lglz;ILgyl;FF)V	a(Lfld;Lgrn;ILhfe;FF)V a(Lfld;Lgrn;ILhec;FF)V	a(Lfoc;Lgxm;ILhlp;FF)V a(Lfoc;Lgxm;ILhkm;FF)V	a(Lfoc;Lgxm;ILhlp;FF)V a(Lfoc;Lgxm;ILhkm;FF)V	a(Lfod;Lgxn;ILhlq;FF)V a(Lfod;Lgxn;ILhkn;FF)V
 DataComponentHolder								kh	kl	kp	kq	kh	km	km	km	kl	kl	ke
@@ -165,6 +168,7 @@ DefaultedMappedRegistry				gt	gx	gy	ia	jc	jg	jk	jl	ja	jf	jf	jf	je	je	ix
 DefaultedMappedRegistry.getKey				b(Ljava/lang/Object;)Lacf;	b(Ljava/lang/Object;)Ladd;	b(Ljava/lang/Object;)Lacq;	b(Ljava/lang/Object;)Lahg;	b(Ljava/lang/Object;)Lalf;	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
 DefaultedRegistry	gn	gx	gx	gu	gy	gz	ib	jd	jh	jl	jm	jb	jg	jg	jg	jf	jf	iy
 DefaultedRegistry.getKey	b(Ljava/lang/Object;)Lyt;	b(Ljava/lang/Object;)Laaj;	b(Ljava/lang/Object;)Labb;	b	b	b	b	b	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
+Direction	go	gy	gy	gv	gz	ha	ic	je	ji	jm	jn	jc	jh	jh	jh	jg	jg	iz
 Display					bfg	bfi	blu	bsv	bsq	bvi	buk	bxb	bzj	bzj	bzj	cds	cds	cgh
 Display$BlockDisplay					bfg$b	bfi$b	blu$b	bsv$b	bsq$b	bvi$b	buk$b	bxb$b	bzj$b	bzj$b	bzj$b	cds$b	cds$b	cgh$b
 Display$BlockDisplay.DATA_BLOCK_STATE_ID					p=	p=	q=	q=	q=	p=	p=	p=	p=	p=	p=	p=	p=	p=
@@ -204,6 +208,7 @@ EntityRenderDispatcher.cameraOrientation	i= b()Lg;	i= b()Lg;	i= b()Lg;	i= b()Lor
 EntityRenderer	evj	fcm	fek	fip	fnd	fox	fym	giy	gki	grp	gse	gxu	hec	hec	hed	hnx	hnx	hwp
 EntityRenderer.createRenderState										d()Lgxv; b(Lbvk;F)Lgxv;	d()Lgyl; b(Lbum;F)Lgyl;	d()Lhec; b(Lbxe;F)Lhec;	d()Lhkm; b(Lbzm;F)Lhkm;	d()Lhkm; b(Lbzm;F)Lhkm;	d()Lhkn; b(Lbzm;F)Lhkn;	d()Lhuk; b(Lcdv;F)Lhuk;	d()Lhuk; b(Lcdv;F)Lhuk;	d()Lidf; b(Lcgk;F)Lidf;
 EntityRenderer.getPackedLightCoords	b(Laxk;F)I	b(Lbaq;F)I	b(Lbbn;F)I	b(Lbdr;F)I	b(Lbfh;F)I	b(Lbfj;F)I	b(Lblv;F)I	b(Lbsw;F)I	b(Lbsr;F)I	a(Lbvk;F)I	a(Lbum;F)I	a(Lbxe;F)I	a(Lbzm;F)I	a(Lbzm;F)I	a(Lbzm;F)I	a(Lcdv;F)I	a(Lcdv;F)I	a(Lcgk;F)I
+EntityRenderer.getRenderOffset	a(Laxk;F)Ldpo;	a(Lbaq;F)Ldvt;	a(Lbbn;F)Ldwq;	a(Lbdr;F)Leae;	a(Lbfh;F)Lede;	a(Lbfj;F)Leei;	a(Lblv;F)Lelt;	a(Lbsw;F)Levt;	a(Lbsr;F)Lexc;	a(Lgxv;)Lfby;	a(Lgyl;)Lfbb;	a(Lhec;)Lfgc;	a(Lhkm;)Lfis;	a(Lhkm;)Lfis;	a(Lhkn;)Lfis;	a(Lhuk;)Lfoh;	a(Lhuk;)Lfoh;	a(Lidf;)Lftm;
 EntityRenderer.render	a(Laxk;FFLdtm;Leqs;I)V	a(Lbaq;FFLdzt;Lexu;I)V	a(Lbbn;FFLeaq;Lezs;I)V	a(Lbdr;FFLeed;Lfdv;I)V	a(Lbfh;FFLehe;Lfig;I)V	a(Lbfj;FFLeij;Lfjx;I)V	a(Lblv;FFLeqb;Lfth;I)V	a(Lbsw;FFLfaa;Lgdq;I)V	a(Lbsr;FFLfbi;Lgez;I)V	a(Lgxv;Lfgs;Lgll;I)V	a(Lgyl;Lffv;Lglz;I)V	a(Lhec;Lfld;Lgrn;I)V	a(Lhkm;Lfoc;Lgxm;I)V	a(Lhkm;Lfoc;Lgxm;I)V	a(Lhkn;Lfod;Lgxn;I)V
 EntityRenderer.submit																a(Lhuk;Lfua;Lhgy;Libo;)V	a(Lhuk;Lfua;Lhgy;Libo;)V	a(Lidf;Lfzm;Lhpo;Likp;)V
 EntityRendererProvider$Context	evk$a	fcn$a	fel$a	fiq$a	fne$a	foy$a	fyn$a	giz$a	gkj$a	grq$a	gsf$a	gxv$a	hed$a	hed$a	hee$a	hny$a	hny$a	hwq$a
@@ -282,6 +287,7 @@ ItemEntityRenderer	ewf	fdj	ffh	fjm	foa	fpu	fzj	gjv	glf	gsm	gtb	gyr	hfa	hfa	hfb	h
 ItemEntityRenderer.calculateModelBoundingBox												a(Lhhi;)Lffx;
 ItemFrame	blc	bpr	bqo	btb	buy	bva	cbn	cjc	cja	clu	ckw	cog	cqs	cqs	cqs	cvj	cvj	czc
 ItemFrame.DATA_ITEM	ao=	ao=	ao=	ao=	g=	g=	g=	g=	f=	e=	e=	e=	d=	d=	d=	c=	c=	c=
+ItemFrame.setDirection	a(Lgo;)V	a(Lgy;)V	a(Lgy;)V	a(Lgv;)V	a(Lgz;)V	a(Lha;)V	a(Lic;)V	a(Lje;)V	a(Lji;)V	a(Ljm;)V	a(Ljn;)V	a(Ljc;)V	b(Ljh;)V	b(Ljh;)V	b(Ljh;)V	b(Ljg;)V	b(Ljg;)V	b(Liz;)V
 ItemInHandRenderer	eqo	exq	ezo	fdr	fic	fjt	ftd	gdm	gev	gle	glt	grg	gxe	gxe	gxf	hfo	hfo	hof
 ItemInHandRenderer.renderItem	a(Laxy;Lbuw;Lery$b;ZLdtm;Leqs;I)V	a(Lbbf;Lcaa;Leza$b;ZLdzt;Lexu;I)V	a(Lbcc;Lcax;Lfay$b;ZLeaq;Lezs;I)V	a(Lbeg;Lcdt;Lffb$b;ZLeed;Lfdv;I)V	a(Lbfx;Lcfv;Lcfs;ZLehe;Lfig;I)V	a(Lbfz;Lcfz;Lcfw;ZLeij;Lfjx;I)V	a(Lbml;Lcmy;Lcmv;ZLeqb;Lfth;I)V	a(Lbtr;Lcur;Lcuo;ZLfaa;Lgdq;I)V	a(Lbtn;Lcuq;Lcun;ZLfbi;Lgez;I)V	a(Lbwg;Lcxp;Lcxn;ZLfgs;Lgll;I)V	a(Lbvi;Lcwq;Lcwo;ZLffv;Lglz;I)V	a(Lbyf;Ldak;Ldai;Lfld;Lgrn;I)V	a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;I)V	a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;I)V	a(Lcam;Ldcv;Ldct;Lfod;Lgxn;I)V	a(Lcew;Ldhp;Ldhn;Lfua;Lhgy;I)V	a(Lcew;Ldhp;Ldhn;Lfua;Lhgy;I)V	a(Lchl;Ldlt;Ldlr;Lfzm;Lhpo;I)V
 ItemModelResolver											hbn	hhg	hoe	hoe	hof	hyq	hyq	ihk
@@ -384,6 +390,7 @@ LayerDefinitions	ely	ess	eub	eye	fco	feb	fmu	fwz	fyh	gel	gfb	gko	gqj	gqj	gqk	gyl
 LayerDefinitions.createRoots	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;
 LivingEntity	axy	bbf	bcc	beg	bfx	bfz	bml	btr	btn	bwg	bvi	byf	cam	cam	cam	cew	cew	chl
 LivingEntity.DATA_HEALTH_ID	bK=	bK=	bK=	bK=	bF=	bI=	bH=	bK=	bM=	bL=	bK=	by=	bU=	bU=	bU=	cb=	cb=	cd=
+LivingEntity.DATA_LIVING_ENTITY_FLAGS	aB=	aB=	aB=	aB=	t=	u=	t=	aF=	aE=	aC=	aC=	aC=	aZ=	aZ=	aZ=	bj=	bj=	bk=
 LivingEntity.animationPosition	aT=	aT=	aT=	aT=
 LivingEntity.animationSpeed	aS=	aS=	aS=	aS=
 LivingEntity.animationSpeedOld	aR=	aR=	aR=	aR=
@@ -391,6 +398,8 @@ LivingEntity.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcd
 LivingEntity.getMaxHealth	em	eu	et	ez	eE	eI	eM	eR	eN	eS	eS	eU	fa	fa	fa	fj	fj	fq
 LivingEntity.getScale	dF	dK	dJ	dO	dS	dV	dZ	ee	eb	ek	ej	el	eq	eq	eq	eA	eA	eF
 LivingEntity.isAlive	bl()Z	bp()Z	bo()Z	br()Z	bq()Z	bs()Z	bx()Z	bD()Z	bE()Z	bL()Z	bL()Z	bJ()Z	bO()Z	bO()Z	bO()Z	bX()Z	bX()Z	cb()Z
+LivingEntity.useItem	bz=	bz=	bz=	bz=	bu=	bw=	bv=	bz=	bz=	bz=	by=	bm=	bI=	bI=	bI=	bS=	bS=	bT=
+LivingEntity.useItemRemaining	bA=	bA=	bA=	bA=	bv=	bx=	bw=	bA=	bA=	bA=	bz=	bn=	bJ=	bJ=	bJ=	bT=	bT=	bU=
 LivingEntity.walkAnimation					aP=	aR=	aQ=	aU=	aU=	aT=	aT=	aT=	bp=	bp=	bp=	bz=	bz=	bB=
 LivingEntity.yHeadRot	aZ=	aZ=	aZ=	aZ=	aV=	aX=	aW=	ba=	ba=	aZ=	aZ=	aX=	bt=	bt=	bt=	bD=	bD=	bE=
 LivingEntity.yHeadRotO	ba=	ba=	ba=	ba=	aW=	aY=	aX=	bb=	bb=	ba=	ba=	aY=	bu=	bu=	bu=	bE=	bE=	bF=
@@ -469,6 +478,10 @@ Pig.DATA_VARIANT_ID												bJ=	cl=	cl=	cl=	cu=	cu=	cw=
 PigVariant												ckr	cnb	cnb	cnb	cro	cro	cxc
 PigVariants												cks	cnc	cnc	cnc	crp	crp	cxd
 PigVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Piglin	bnf	brv	bss	bvf	bxc	bxe	cdy	clp	cln	col	cnm	cqx	cti	cti	cti	cya	cya	dbj
+Piglin.DATA_IS_CHARGING_CROSSBOW	bX=	bZ=	bZ=	ca=	bV=	bW=	bW=	ca=	ce=	cb=	ca=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+Pillager	bmg	bqw	brt	bug	bwd	bwf	ccs	cki	ckg	cna	cmc	cpn	cry	cry	cry	cwq	cwq	dbd
+Pillager.IS_CHARGING_CROSSBOW	b=	b=	b=	b=	b=	b=	b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
 Player	boj	btf	buc	bwp	bym	byo	cfi	cmz	cmx	cpx	coy	csi	cut	cut	cut	czl	czl	ddm
 Player.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcdt;	c(Lbfm;)Lcfv;	c(Lbfo;)Lcfz;	c(Lbma;)Lcmy;	a(Lbtd;)Lcur;	a(Lbsy;)Lcuq;	a(Lbvs;)Lcxp;	a(Lbuu;)Lcwq;
 PolarBear	bit	bmz	bnw	bqg	bsb	bsd	byq	cfz	cfw	cip	chr	ckt	cnd	cnd	cnd	crq	crq	cxf
@@ -483,6 +496,7 @@ Pufferfish	biu	bna	bnx	bqh	bsc	bse	byr	cga	cfx	ciq	chs	cku	cne	cne	cne	crr	crr	c
 Pufferfish.PUFF_STATE	e=	e=	e=	e=	e=	e=	e=	e=	e=	bZ=	bY=	e=	e=	e=	e=	e=	e=	e=
 Rabbit	biv	bnb	bny	bqi	bsd	bsf	bys	cgb	cfy	cir	cht	ckv	cnf	cnf	cnf	crs	crs	cxh
 Rabbit.DATA_TYPE_ID	ck=	cm=	cm=	cf=	ca=	cb=	cb=	cg=	ci=	cf=	ce=	bO=	cq=	cq=	cq=	cz=	cz=	cB=
+RangedAttackMob	bmh	bqx	bru	buh	bwe	bwg	cct	ckj	ckh	cnb	cmd	cpo	crz	crz	crz	cwr	cwr	dac
 Registry	hb	hm	hm	hm	hq	hr	it	jv	jz	kd	ke	jt	jy	jy	jy	jx	jx	jq
 Registry.getKey	b(Ljava/lang/Object;)Lyt;	b(Ljava/lang/Object;)Laaj;	b(Ljava/lang/Object;)Labb;	b(Ljava/lang/Object;)Lacf;	b(Ljava/lang/Object;)Ladd;	b(Ljava/lang/Object;)Lacq;	b(Ljava/lang/Object;)Lahg;	b(Ljava/lang/Object;)Lalf;	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
 Registry.internalRegister	a(Lys;Lhi;Lhb$a;Lcom/mojang/serialization/Lifecycle;)Lhi;	a(Laai;Lht;Lhm$a;Lcom/mojang/serialization/Lifecycle;)Lht;	a(Laba;Lht;Lhm$a;Lcom/mojang/serialization/Lifecycle;)Lht;
@@ -548,6 +562,10 @@ Turtle	bjc	bni	bof	bqp	bsk	bsm	byz	cgi	cgf	ciy	cia	clc	cnm	cnm	cnm	crz	crz	cxs
 Turtle.HAS_EGG	bZ=	cb=	cb=	cb=	bW=	bX=	bX=	cb=	ce=	cb=	ca=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
 Util	ad	ad	ad	aa	ac	ac	ac	ac	ad	ae	af	ag	ag	ag	ag	ag	ag	bhs
 Util.fetchChoiceType	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;
+Vec3	dpo	dvt	dwq	eae	ede	eei	elt	evt	exc	fby	fbb	fgc	fis	fis	fis	foh	foh	ftm
+Vec3.x	b= a()D	c= a()D	c= a()D	c= a()D	c= a()D	c= a()D	c= a()D	c= a()D	c= a()D	d= a()D	d= a()D	d= a()D	d= a()D	d= a()D	d= a()D	g= a()D	g= a()D	g= a()D	x x()D	x x()D	x x()D	x x()D
+Vec3.y	c= b()D	d= b()D	d= b()D	d= b()D	d= b()D	d= b()D	d= b()D	d= b()D	d= b()D	e= b()D	e= b()D	e= b()D	e= b()D	e= b()D	e= b()D	h= b()D	h= b()D	h= b()D	y y()D	y y()D	y y()D	y y()D
+Vec3.z	d= c()D	e= c()D	e= c()D	e= c()D	e= c()D	e= c()D	e= c()D	e= c()D	e= c()D	f= c()D	f= c()D	f= c()D	f= c()D	f= c()D	f= c()D	i= c()D	i= c()D	i= c()D	z z()D	z z()D	z z()D	z z()D
 VertexConsumer	dtq	dzx	eau	eeh	ehi	ein	eqf	fae	fbm	fgw	ffz	flg	fof	fof	fog	fud	fud	fzp
 VertexConsumer.addVertex	a(DDD)Ldtq; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Ldtq;	a(DDD)Ldzx; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Ldzx;	a(DDD)Leau; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Leau;	a(DDD)Leeh; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Leeh;	a(DDD)Lehi; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Lehi;	a(DDD)Lein; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Lein;	a(DDD)Leqf; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Leqf;	a(DDD)Lfae; a(FFFFFFFFFIIFFF)V a(Lfaa$a;FFF)Lfae; a(Lorg/joml/Matrix4f;FFF)Lfae;	a(FFF)Lfbm; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfbm; a(Lfbi$a;Lorg/joml/Vector3f;)Lfbm; a(Lfbi$a;FFF)Lfbm; a(Lorg/joml/Matrix4f;FFF)Lfbm;	a(FFF)Lfgw; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfgw; a(Lfgs$a;Lorg/joml/Vector3f;)Lfgw; a(Lfgs$a;FFF)Lfgw; a(Lorg/joml/Matrix4f;FFF)Lfgw;	a(FFF)Lffz; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lffz; a(Lffv$a;Lorg/joml/Vector3f;)Lffz; a(Lffv$a;FFF)Lffz; a(Lorg/joml/Matrix4f;FFF)Lffz;	a(FFF)Lflg; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lflg; a(Lfld$a;Lorg/joml/Vector3f;)Lflg; a(Lfld$a;FFF)Lflg; a(Lorg/joml/Matrix4f;FFF)Lflg;	a(FFF)Lfof; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;FFF)Lfof; a(Lorg/joml/Matrix4f;FFF)Lfof;	a(FFF)Lfof; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;FFF)Lfof; a(Lorg/joml/Matrix4f;FFF)Lfof;	a(FFF)Lfog; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfog; a(Lfod$a;Lorg/joml/Vector3f;)Lfog; a(Lfod$a;FFF)Lfog; a(Lorg/joml/Matrix4f;FFF)Lfog;	a(FFF)Lfud; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfud; a(Lfua$a;Lorg/joml/Vector3f;)Lfud; a(Lfua$a;FFF)Lfud; a(Lorg/joml/Matrix4f;FFF)Lfud;	a(FFF)Lfud; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfud; a(Lfua$a;Lorg/joml/Vector3f;)Lfud; a(Lfua$a;FFF)Lfud; a(Lorg/joml/Matrix4f;FFF)Lfud;	a(FFF)Lfzp; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3fc;)Lfzp; a(Lfzm$a;Lorg/joml/Vector3f;)Lfzp; a(Lfzm$a;FFF)Lfzp; a(Lorg/joml/Matrix4fc;FFF)Lfzp;
 VertexConsumer.endVertex	c()V	e	e	e	e	e	e	e

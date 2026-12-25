@@ -640,6 +640,15 @@ const TRAITS: &[Trait] = &[
         },
     ),
     item("ItemFrame.DATA_ITEM"),
+    own(
+        "ItemFrame.DATA_ITEM",
+        "hangs_on",
+        Pick::Of(&["wall", "floor", "ceiling"]),
+        |vm, entity, at, _| {
+            let side = vm.member("Direction", ["SOUTH", "UP", "DOWN"][at]);
+            let _ = vm.ask(entity, "ItemFrame.setDirection", &[side]);
+        },
+    ),
     item("ItemEntity.DATA_ITEM"),
     item("OminousItemSpawner.DATA_ITEM"),
     item("Display$ItemDisplay.DATA_ITEM_STACK_ID"),
@@ -1024,6 +1033,9 @@ pub(super) fn wear(vm: &mut Vm, entity: Value, look: &[(&str, &str)]) -> Vec<(Ar
     worn
 }
 
+pub(super) const AIM: usize = 60;
+pub(super) const LOADED: &str = "loaded";
+
 const TICKS: &[&str] = &[
     "Armadillo.setupAnimationStates",
     "Bat.setupAnimationStates",
@@ -1075,7 +1087,48 @@ fn motors(vm: &mut Vm, entity: Value, ticks: f32) {
     }
 }
 
+fn aim(vm: &mut Vm, entity: Value, ticks: f32) {
+    vm.stage.using = None;
+    let hand = |(slot, _): &&(Arc<str>, Value)| **slot == *"MAINHAND";
+    let Some((_, weapon)) = vm.stage.worn.iter().find(hand).cloned() else {
+        return;
+    };
+    let item = vm.stage.stacks.get(&weapon.id()).cloned();
+    let drawn = match item.as_deref() {
+        Some("bow") => 20,
+        Some("crossbow") => 25,
+        Some("trident") => AIM as i32,
+        _ => return,
+    };
+    let raised = get(vm, entity, "Mob.DATA_MOB_FLAGS_ID").int() & 4 != 0;
+    if !raised || !vm.belongs(entity, "RangedAttackMob") {
+        return;
+    }
+    let step = (ticks as i32 + 14).rem_euclid(AIM as i32);
+    let pulls = step < drawn;
+    let crossbow = item.as_deref() == Some("crossbow");
+    vm.stage.using = match (pulls, crossbow) {
+        (true, _) => Some(step.to_string().into()),
+        (false, true) => Some(LOADED.into()),
+        (false, false) => None,
+    };
+    let flag = "LivingEntity.DATA_LIVING_ENTITY_FLAGS";
+    let flags = get(vm, entity, flag).int() & !1;
+    set(vm, entity, flag, Value::Int(flags | i32::from(pulls)));
+    vm.store(entity, "LivingEntity.useItem", weapon);
+    vm.store(entity, "LivingEntity.useItemRemaining", Value::Int(-step));
+    for key in [
+        "Pillager.IS_CHARGING_CROSSBOW",
+        "Piglin.DATA_IS_CHARGING_CROSSBOW",
+    ] {
+        if vm.belongs(entity, key) {
+            set(vm, entity, key, Value::Int((pulls && crossbow).into()));
+        }
+    }
+}
+
 pub(super) fn wind(vm: &mut Vm, entity: Value, moment: &Moment) {
+    aim(vm, entity, moment.ticks);
     let grown = vm.belongs(entity, "OminousItemSpawner");
     let lived = moment.ticks as i32 + if grown { 48 } else { 0 };
     vm.store(entity, "Entity.tickCount", Value::Int(lived));
@@ -1083,8 +1136,10 @@ pub(super) fn wind(vm: &mut Vm, entity: Value, moment: &Moment) {
     for key in ["LivingEntity.yHeadRot", "LivingEntity.yHeadRotO"] {
         vm.store(entity, key, Value::Float(moment.turn[0]));
     }
-    for key in ["Entity.xRot", "Entity.xRotO"] {
-        vm.store(entity, key, Value::Float(moment.turn[1]));
+    if vm.belongs(entity, "LivingEntity") {
+        for key in ["Entity.xRot", "Entity.xRotO"] {
+            vm.store(entity, key, Value::Float(moment.turn[1]));
+        }
     }
     let walk = vm.fetch(entity, "LivingEntity.walkAnimation");
     let (speed, position) = (Value::Float(moment.speed), Value::Float(moment.walk));

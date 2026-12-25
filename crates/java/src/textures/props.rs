@@ -6,6 +6,7 @@ use mcseedr_core::{ActorFace, ActorFinish, ActorMesh};
 const WHITE: u32 = u32::MAX;
 const LEATHER: u32 = 0xffa0_6540;
 const WATER_POTION: u32 = 0xff38_5dc6;
+const CHARGE: f32 = 25.0;
 const PLACES: [&str; 5] = [
     "thirdperson_righthand",
     "thirdperson_lefthand",
@@ -14,6 +15,16 @@ const PLACES: [&str; 5] = [
     "head",
 ];
 
+const USES: [Option<&str>; 6] = [
+    None,
+    Some("0"),
+    Some("14"),
+    Some("19"),
+    Some("25"),
+    Some("loaded"),
+];
+
+#[derive(PartialEq)]
 pub(crate) struct Prop {
     pub(crate) mesh: Arc<ActorMesh>,
     pub(crate) grid: Grid,
@@ -35,7 +46,14 @@ fn list<'a>(value: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
         .flatten()
 }
 
-fn shown<'a>(value: &'a Value, place: &str, found: &mut Vec<&'a Value>) {
+fn least(value: &Value) -> f32 {
+    value.as_f64().unwrap_or(0.0) as f32
+}
+
+fn shown<'a>(value: &'a Value, place: &str, using: Option<&str>, found: &mut Vec<&'a Value>) {
+    let ticks: Option<f32> = using.and_then(|using| using.parse().ok());
+    let loaded = using == Some("loaded");
+    let property = word(value, "property");
     let next = match word(value, "type") {
         "model" | "special" => {
             found.push(value);
@@ -43,40 +61,78 @@ fn shown<'a>(value: &'a Value, place: &str, found: &mut Vec<&'a Value>) {
         }
         "composite" => {
             for part in list(value, "models") {
-                shown(part, place, found);
+                shown(part, place, using, found);
             }
             None
         }
+        "condition" if property == "using_item" && ticks.is_some() => value.get("on_true"),
         "condition" => value.get("on_false"),
         "select" => {
-            let named = |when: &Value| match when {
-                Value::Array(names) => names.iter().any(|name| name == place),
-                name => name == place,
+            let state = match property {
+                "display_context" => place,
+                "charge_type" if loaded => "arrow",
+                _ => "",
             };
-            let placed = word(value, "property") == "display_context";
+            let named = |when: &Value| match when {
+                Value::Array(names) => names.iter().any(|name| name == state),
+                name => name == state,
+            };
             let mut cases = list(value, "cases");
-            let case = cases.find(|case| placed && case.get("when").is_some_and(named));
+            let case = cases.find(|case| case.get("when").is_some_and(named));
             case.and_then(|case| case.get("model"))
                 .or_else(|| value.get("fallback"))
         }
         "range_dispatch" => {
-            let start = |entry: &&Value| entry["threshold"].as_f64().unwrap_or(0.0) <= 0.0;
+            let scale = value.get("scale").map_or(1.0, least);
+            let state = match property {
+                "use_duration" => ticks.unwrap_or(0.0) * scale,
+                "crossbow/pull" => ticks.unwrap_or(0.0) / CHARGE * scale,
+                _ => 0.0,
+            };
+            let start = |entry: &&Value| least(&entry["threshold"]) <= state;
             let entry = list(value, "entries").filter(start).last();
             entry
                 .and_then(|entry| entry.get("model"))
                 .or_else(|| value.get("fallback"))
         }
+        "overrides" => {
+            let state = |name: &str| match name {
+                "pulling" => f32::from(u8::from(ticks.is_some())),
+                "pull" => ticks.unwrap_or(0.0) / value.get("full").map_or(1.0, least),
+                "charged" => f32::from(u8::from(loaded)),
+                _ => 0.0,
+            };
+            let fits = |one: &&Value| {
+                let asked = one["predicate"].as_object().into_iter().flatten();
+                asked
+                    .into_iter()
+                    .all(|(name, want)| state(name) >= least(want))
+            };
+            let one = list(value, "overrides").filter(fits).last();
+            one.and_then(|one| one.get("model"))
+                .or_else(|| value.get("fallback"))
+        }
         _ => None,
     };
     if let Some(next) = next {
-        shown(next, place, found);
+        shown(next, place, using, found);
     }
+}
+
+#[cfg(test)]
+pub(super) fn model_shown(tree: &Value, using: Option<&str>) -> String {
+    let mut found = Vec::new();
+    shown(tree, PLACES[0], using, &mut found);
+    normalize_model_ref(word(found[0], "model"))
 }
 
 pub(super) fn item_model_names(tree: &Value) -> Vec<String> {
     let mut found = Vec::new();
-    for place in PLACES {
-        shown(tree, place, &mut found);
+    for (place, using) in PLACES
+        .iter()
+        .flat_map(|place| USES.map(|using| (place, using)))
+    {
+        shown(tree, place, using, &mut found);
     }
     let names = found.into_iter().flat_map(|one| {
         ["model", "base"]
@@ -89,7 +145,7 @@ pub(super) fn item_model_names(tree: &Value) -> Vec<String> {
     names
 }
 
-pub(super) fn plain_item_tree(item: &str) -> Value {
+pub(super) fn plain_item_tree(item: &str, file: Option<Value>) -> Value {
     let model =
         |name: &str| serde_json::json!({ "type": "model", "model": format!("item/{name}") });
     let special = |base: &str| {
@@ -99,13 +155,31 @@ pub(super) fn plain_item_tree(item: &str) -> Value {
             "model": { "type": item }
         })
     };
+    let overrides = file.and_then(|mut file| file.get_mut("overrides").map(Value::take));
+    if let Some(Value::Array(mut overrides)) = overrides {
+        for one in &mut overrides {
+            let name = one["model"].take();
+            one["model"] = serde_json::json!({ "type": "model", "model": name });
+        }
+        return serde_json::json!({
+            "type": "overrides",
+            "full": if item == "bow" { 20.0 } else { CHARGE },
+            "overrides": overrides,
+            "fallback": model(item)
+        });
+    }
     match item {
         "shield" => special("shield"),
         "trident" => serde_json::json!({
             "type": "select",
             "property": "display_context",
             "cases": [{ "when": ["gui", "ground", "fixed"], "model": model("trident") }],
-            "fallback": special("trident_in_hand")
+            "fallback": {
+                "type": "condition",
+                "property": "using_item",
+                "on_false": special("trident_in_hand"),
+                "on_true": special("trident_throwing")
+            }
         }),
         _ => model(item),
     }
@@ -186,10 +260,14 @@ impl BlockTextures {
     pub(crate) fn item_props(&self, item: &str, place: &str) -> (Vec<Prop>, Vec<(String, Grid)>) {
         let place = place.to_lowercase().replace("_person_", "person_");
         let place = place.replace("_hand", "hand");
+        let (item, using) = match item.split_once('@') {
+            Some((item, using)) => (item, Some(using)),
+            None => (item, None),
+        };
         let (mut props, mut tools) = (Vec::new(), Vec::new());
         let mut found = Vec::new();
         if let Some(tree) = self.items.get(item) {
-            shown(tree, &place, &mut found);
+            shown(tree, &place, using, &mut found);
         }
         for one in found {
             let special = one.get("base").and_then(Value::as_str);

@@ -1,6 +1,41 @@
 use super::*;
 
 #[test]
+fn a_drawn_bow_changes_its_model_in_both_file_formats() {
+    let model = |name: &str| serde_json::json!({ "type": "minecraft:model", "model": name });
+    let new = serde_json::json!({
+        "type": "minecraft:condition",
+        "property": "minecraft:using_item",
+        "on_false": model("minecraft:item/bow"),
+        "on_true": {
+            "type": "minecraft:range_dispatch",
+            "property": "minecraft:use_duration",
+            "scale": 0.05,
+            "entries": [
+                { "threshold": 0.65, "model": model("minecraft:item/half") },
+                { "threshold": 0.9, "model": model("minecraft:item/full") }
+            ],
+            "fallback": model("minecraft:item/start")
+        }
+    });
+    let old = serde_json::json!({ "overrides": [
+        { "predicate": { "pulling": 1 }, "model": "item/start" },
+        { "predicate": { "pulling": 1, "pull": 0.65 }, "model": "item/half" },
+        { "predicate": { "pulling": 1, "pull": 0.9 }, "model": "item/full" }
+    ] });
+    for tree in [new, props::plain_item_tree("bow", Some(old))] {
+        let shown = |ticks: Option<&str>| props::model_shown(&tree, ticks);
+        assert_eq!(shown(None), "item/bow");
+        assert_eq!(shown(Some("0")), "item/start");
+        assert_eq!(shown(Some("12")), "item/start");
+        assert_eq!(shown(Some("13")), "item/half");
+        assert_eq!(shown(Some("17")), "item/half");
+        assert_eq!(shown(Some("18")), "item/full");
+        assert_eq!(props::item_model_names(&tree).len(), 4);
+    }
+}
+
+#[test]
 fn loads_client_assets_when_available() {
     let Some(textures) = BlockTextures::load() else {
         eprintln!("skipping texture asset check: no Minecraft client assets found");

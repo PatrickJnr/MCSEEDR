@@ -255,7 +255,7 @@ impl std::fmt::Debug for Resolved {
 
 /// Converts data pack JSON (processor lists, features given inline) to NBT the way `JsonOps` →
 /// codec → `NbtOps` would for the vanilla cases: strings, lists and objects; integral numbers as ints.
-pub(crate) fn json_to_nbt(v: &Value) -> Tag {
+pub fn json_to_nbt(v: &Value) -> Tag {
     match v {
         Value::String(s) => Tag::String(s.clone()),
         Value::Bool(b) => Tag::Byte(*b as i8),

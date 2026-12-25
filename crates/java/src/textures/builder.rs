@@ -287,7 +287,9 @@ impl Builder {
         }
         for item in names {
             let tree = if plain {
-                Some(plain_item_tree(&item))
+                let drawn = matches!(&*item, "bow" | "crossbow");
+                let file = drawn.then(|| self.read_json(&format!("models/item/{item}")));
+                Some(plain_item_tree(&item, file.flatten()))
             } else {
                 let json = self.read_json(&format!("items/{item}"));
                 json.and_then(|mut json| json.get_mut("model").map(Value::take))
