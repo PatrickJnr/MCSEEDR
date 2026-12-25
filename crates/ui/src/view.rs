@@ -486,7 +486,8 @@ impl McseedrApp {
             rain_columns: self.rain_columns(eye),
             patch: None,
             end_flash,
-            motes: floating.filter(|_| lens.ortho.is_none()),
+            motes: floating.filter(|_| self.prefs.particles && lens.ortho.is_none()),
+            particles: self.prefs.particles,
             lines: match &self.hover {
                 Some(hit) if !hit.block.is_empty() && !self.shell.hidden() => block_outline(hit),
                 _ => Vec::new(),

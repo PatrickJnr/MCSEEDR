@@ -129,6 +129,7 @@ pub(super) enum Pipe {
     Water,
     Glass,
     Cloud,
+    Speck,
     Fall,
     Mote,
     Line,
@@ -147,7 +148,7 @@ pub(super) enum Pipe {
     Present,
 }
 
-const PIPES: [Pipe; 27] = [
+const PIPES: [Pipe; 28] = [
     Pipe::Solid,
     Pipe::Cutout,
     Pipe::Actor,
@@ -159,6 +160,7 @@ const PIPES: [Pipe; 27] = [
     Pipe::Water,
     Pipe::Glass,
     Pipe::Cloud,
+    Pipe::Speck,
     Pipe::Fall,
     Pipe::Mote,
     Pipe::Line,
@@ -452,6 +454,12 @@ impl Pipelines {
                 depth: Some((false, nearer)),
                 samples: SAMPLES,
                 ..screen
+            },
+            Pipe::Speck => Recipe {
+                vertex: "vs_speck",
+                fragment: Some("fs_speck"),
+                groups: [globals, shadow, None, None],
+                ..effect
             },
             Pipe::Fall => Recipe {
                 vertex: "vs_fall",

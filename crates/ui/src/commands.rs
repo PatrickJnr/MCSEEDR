@@ -131,7 +131,7 @@ const COMMANDS: [(&str, &str, &str, &str, Command); 15] = [
     ),
 ];
 
-const SWITCHES: [(&str, &str, &str, &str, Switch); 11] = [
+const SWITCHES: [(&str, &str, &str, &str, Switch); 12] = [
     (icons::SUN, "Let time pass", "", "day night", |prefs| {
         &mut prefs.time_cycle
     }),
@@ -168,6 +168,13 @@ const SWITCHES: [(&str, &str, &str, &str, Switch); 11] = [
     (icons::DROP, "Fog", "", "distance haze", |prefs| {
         &mut prefs.fog_enabled
     }),
+    (
+        icons::FIRE,
+        "Particles",
+        "",
+        "smoke flames leaves sparks",
+        |prefs| &mut prefs.particles,
+    ),
     (icons::MAP_TRIFOLD, "Small map", "N", "minimap", |prefs| {
         &mut prefs.minimap
     }),

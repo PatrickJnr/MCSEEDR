@@ -33,5 +33,5 @@ pub use raster::{
     write_png, write_png_rgba,
 };
 pub use sky::end_flash_state;
-pub use voxel::{GpuChunkMesh, GpuMesh, GpuMeshOptions, mesh_gpu_chunk};
+pub use voxel::{GpuChunkMesh, GpuMesh, GpuMeshOptions, SpraySpot, mesh_gpu_chunk};
 pub use water::{AUTO_WARMUP_FRAMES, WaterParams, WaterQuality, auto_preset_for_p95};

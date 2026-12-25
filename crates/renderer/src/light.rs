@@ -227,6 +227,10 @@ impl LightVolume {
             && self.loaded[((z + 16) / 16 * 3 + (x + 16) / 16) as usize]
     }
 
+    pub(crate) fn any(&self, wanted: impl Fn(&Cell) -> bool) -> bool {
+        self.palette.iter().any(wanted)
+    }
+
     pub(crate) fn cell(&self, [x, y, z]: [i32; 3]) -> &Cell {
         self.index(x, y, z).map_or(&Cell::AIR, |index| {
             &self.palette[self.cells[index] as usize]

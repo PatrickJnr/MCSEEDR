@@ -295,6 +295,7 @@ pub struct UiSettings {
     pub lod_range: i32,
     pub fog_enabled: bool,
     pub animations: bool,
+    pub particles: bool,
     pub chunk_animation: bool,
     #[serde(alias = "lighting_full")]
     pub smooth_lighting: bool,
@@ -350,6 +351,7 @@ impl Default for UiSettings {
             lod_range: crate::stream::LOD_RANGE_DEFAULT,
             fog_enabled: true,
             animations: true,
+            particles: true,
             chunk_animation: true,
             smooth_lighting: true,
             brightness: 0.5,

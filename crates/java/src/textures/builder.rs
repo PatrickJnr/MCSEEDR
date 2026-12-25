@@ -220,6 +220,10 @@ impl Builder {
         let white_v = white_u;
         let flow_tiles = ["water_flow", "lava_flow", "water_overlay"]
             .map(|name| self.tile_for_texture(name).unwrap_or(0));
+        let speck_tiles = SPECK_FILES
+            .iter()
+            .map(|name| self.speck_tiles(name))
+            .collect();
         self.fill_sheet_levels();
         let atlas = AtlasImage {
             id: NEXT_ATLAS_ID.fetch_add(1, Ordering::Relaxed),
@@ -236,6 +240,7 @@ impl Builder {
             texture_count: self.texture_count,
             animations: std::mem::take(&mut self.animations),
             flow_tiles,
+            speck_tiles,
             end_sky,
             end_portal,
             clouds,
@@ -260,6 +265,18 @@ impl Builder {
             mobs: Mobs::default(),
         });
         Some(textures)
+    }
+
+    fn speck_tiles(&mut self, name: &str) -> Vec<u16> {
+        let json = self.read_json(&format!("particles/{name}"));
+        let names = json.as_ref().and_then(|json| json["textures"].as_array());
+        let names = names.into_iter().flatten().filter_map(Value::as_str);
+        names
+            .filter_map(|name| {
+                let name = name.strip_prefix("minecraft:").unwrap_or(name);
+                self.tile_for_texture(&format!("particle/{name}"))
+            })
+            .collect()
     }
 
     fn load_items(&mut self) {
@@ -606,18 +623,14 @@ impl Builder {
     }
 
     fn read_texture_png(&self, name: &str) -> Option<Vec<u8>> {
-        let rels = if let Some(item) = name.strip_prefix("item/") {
-            vec![
-                format!("assets/minecraft/textures/item/{item}.png"),
-                format!("textures/item/{item}.png"),
-            ]
-        } else if let Some(entity) = name.strip_prefix("entity/") {
-            vec![
-                format!("assets/minecraft/textures/entity/{entity}.png"),
-                format!("textures/entity/{entity}.png"),
+        let own_folder = ["item/", "entity/", "particle/"];
+        let rels = if own_folder.iter().any(|folder| name.starts_with(folder)) {
+            [
+                format!("assets/minecraft/textures/{name}.png"),
+                format!("textures/{name}.png"),
             ]
         } else {
-            vec![
+            [
                 format!("assets/minecraft/textures/block/{name}.png"),
                 format!("assets/minecraft/textures/blocks/{name}.png"),
             ]

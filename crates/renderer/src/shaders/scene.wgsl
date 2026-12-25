@@ -199,6 +199,41 @@ fn fs_cloud(in: ScreenPoint, @builtin(sample_index) index: u32) -> CloudPixel {
     return CloudPixel(cloud_shade(hit, ray), clamp(clip.z / clip.w, 0.0, 1.0));
 }
 
+struct Speck {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) at: vec2<f32>,
+    @location(1) rel: vec3<f32>,
+    @location(2) @interpolate(flat) look: vec4<f32>,
+    @location(3) @interpolate(flat) color: vec4<f32>,
+};
+
+@vertex
+fn vs_speck(@builtin(vertex_index) index: u32, @location(0) place: vec4<f32>, @location(1) look: vec4<f32>, @location(2) color: vec4<f32>) -> Speck {
+    let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
+    let c = cos(look.x);
+    let s = sin(look.x);
+    let flat_corner = (corner * 2.0 - 1.0) * place.w;
+    let turned = vec2<f32>(flat_corner.x * c - flat_corner.y * s, flat_corner.x * s + flat_corner.y * c);
+    let rel = place.xyz + globals.right.xyz * turned.x + globals.up.xyz * turned.y;
+    return Speck(globals.view_proj * vec4<f32>(rel, 1.0), vec2<f32>(corner.x, 1.0 - corner.y), rel, look, color);
+}
+
+@fragment
+fn fs_speck(in: Speck) -> @location(0) vec4<f32> {
+    let texel = sprite_texel(tile_corner(u32(in.look.w)) + in.at * 16.0, dpdx(in.at) * 16.0, dpdy(in.at) * 16.0);
+    let alpha = texel.a * in.color.a;
+    if (alpha < 0.004) {
+        discard;
+    }
+    let colour = texel.rgb * in.color.rgb;
+    let block = min(in.look.z, 1.0);
+    if (!EFFECTS) {
+        return vec4<f32>(atmosphere(colour * lightmap(in.look.y, block), in.rel), alpha);
+    }
+    let m = Material(to_linear(colour), vec3<f32>(0.0, 1.0, 0.0), 1.0, 1.0, in.look.y, block, max(in.look.z - 1.0, 0.0), 1.0);
+    return vec4<f32>(atmosphere(shade_surface(m, in.rel, in.clip.xy).rgb, in.rel), alpha);
+}
+
 struct Fall {
     @builtin(position) clip: vec4<f32>,
     @location(0) texel: vec2<f32>,

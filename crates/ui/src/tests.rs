@@ -220,6 +220,7 @@ fn ui_settings_round_trip_and_sanitize() {
         lod_enabled: false,
         fog_enabled: false,
         animations: false,
+        particles: false,
         chunk_animation: false,
         smooth_lighting: false,
         time_of_day: 0.5,
@@ -275,6 +276,7 @@ fn ui_settings_defaults_max_graphics() {
     assert_eq!(defaults.lod_range, crate::stream::LOD_RANGE_DEFAULT);
     assert!(defaults.fog_enabled);
     assert!(defaults.animations);
+    assert!(defaults.particles);
     assert!(defaults.chunk_animation);
     assert!(defaults.smooth_lighting);
     assert!(defaults.light_shafts);

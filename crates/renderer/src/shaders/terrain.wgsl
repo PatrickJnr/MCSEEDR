@@ -91,9 +91,12 @@ fn surface_normal(rel: vec3<f32>) -> vec3<f32> {
     return n * select(1.0, -1.0, dot(n, view_ray(rel).xyz) > 0.0);
 }
 
+fn tile_corner(tile: u32) -> vec2<f32> {
+    return vec2<f32>(vec2<u32>(tile & 127u, tile >> 7u) * 32u + 8u);
+}
+
 fn block_sprite(at: vec2<f32>, tile: u32) -> vec4<f32> {
-    let corner = vec2<f32>(vec2<u32>(tile & 127u, tile >> 7u) * 32u + 8u);
-    return sprite_texel(corner + fract(at) * 16.0, dpdx(at) * 16.0, dpdy(at) * 16.0);
+    return sprite_texel(tile_corner(tile) + fract(at) * 16.0, dpdx(at) * 16.0, dpdy(at) * 16.0);
 }
 
 fn far_colour(in: Surface) -> vec4<f32> {

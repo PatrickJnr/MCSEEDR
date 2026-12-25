@@ -225,10 +225,13 @@ fn compress(c: vec3<f32>) -> vec3<f32> {
         return c;
     }
     let room = 1.0 - start;
-    let new_peak = 1.0 - room * room / (peak + room - start);
-    let mixed = c * (new_peak / peak);
+    let shoulder = 1.0 - room * room / (max(c, vec3<f32>(start)) + room - start);
+    let each = select(shoulder, c, c < vec3<f32>(start));
+    let new_peak = max(each.r, max(each.g, each.b));
     let fade = 1.0 - 1.0 / (0.05 * (peak - new_peak) + 1.0);
-    return mix(mixed, vec3<f32>(new_peak), fade);
+    let even = mix(c * (new_peak / peak), vec3<f32>(new_peak), fade);
+    let warmth = 1.0 - c.b / max(c.r, 1e-4);
+    return mix(even, each, smoothstep(0.6, 0.9, warmth));
 }
 
 @fragment

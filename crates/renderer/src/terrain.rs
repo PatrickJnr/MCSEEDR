@@ -3,11 +3,11 @@ use crate::mesh::Vertex;
 use crate::pack::{
     KIND_GATEWAY, KIND_LAVA, KIND_PORTAL, KIND_WATER_SIDE, KIND_WATER_TOP, LEAF_SWAY,
 };
-use crate::voxel::{FACES, GpuChunkMesh, WHITE_QUAD, quad, unit_byte};
+use crate::voxel::{FACES, GpuChunkMesh, SpraySpot, WHITE_QUAD, quad, unit_byte};
 use mcseedr_core::{
-    AtlasMapping, Cell, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY, TRAIT_FULL_BRIGHT,
-    TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY,
-    TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource,
+    AtlasMapping, Cell, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY, Spray,
+    TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID,
+    TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource,
 };
 use std::collections::HashMap;
 
@@ -26,9 +26,11 @@ const TILE_UV: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 const FLUID_INSET: f32 = 0.001;
 pub(crate) const WATER_SWELL: f32 = 0.42;
 const SHORE_REACH: i32 = 4;
+const SOURCE: u8 = 8;
 const OPEN_STEPS: i32 = 4;
 const PLANT_SWAY: f32 = 100.0;
 const RIM_DEPTH: i32 = 4;
+const DEEPEST_FALL: i32 = 40;
 
 type Corners = [[f32; 3]; 4];
 
@@ -68,6 +70,7 @@ pub(crate) struct Terrain<'a> {
     light: &'a LightVolume,
     mapping: Option<AtlasMapping>,
     smooth: bool,
+    falls: bool,
     tints: HashMap<(u8, i32), Option<TintLayer>>,
     shores: HashMap<[i32; 3], [f32; 3]>,
 }
@@ -219,6 +222,7 @@ impl<'a> Terrain<'a> {
             light,
             mapping,
             smooth,
+            falls: light.any(falls),
             tints: HashMap::new(),
             shores: HashMap::new(),
         }
@@ -322,6 +326,13 @@ impl<'a> Terrain<'a> {
         push_layer(mesh, pos.map(|value| value as f32), voxel.layer);
         let (origin_x, origin_z) = center.chunk_origin();
         let world = [origin_x as i32 + x, y, origin_z as i32 + z];
+        self.sprays(
+            mesh,
+            pos,
+            &cell,
+            &voxel,
+            cell.traits.offset.at(world[0], world[2]),
+        );
         let model = center
             .model(voxel.model_id)
             .filter(|model| !model.is_empty());
@@ -341,6 +352,81 @@ impl<'a> Terrain<'a> {
             None => fallback_quads(&voxel)
                 .iter()
                 .for_each(|quad| self.quad(mesh, &mut block, quad)),
+        }
+    }
+
+    fn sprays(
+        &self,
+        mesh: &mut GpuChunkMesh,
+        pos: [i32; 3],
+        cell: &Cell,
+        voxel: &VoxelBlock,
+        offset: [f32; 3],
+    ) {
+        let near = |face: usize| self.light.cell(step(pos, face));
+        let open = |[x, y, z]: [i32; 3]| {
+            let cell = self.light.cell([x, y, z]);
+            !cell.has(TRAIT_FULL_COLLISION) && cell.fluid == VoxelFluid::None
+        };
+        let mut add = |kind, way, foot: [i32; 3], from: [i32; 3]| {
+            let [x, y, z] = from;
+            let falls = (0..DEEPEST_FALL).take_while(|fall| open([x, y - fall, z]));
+            let floor = y + 1 - falls.count() as i32;
+            let (sky, glow) = self.light.levels(from);
+            mesh.sprays.push(SpraySpot {
+                at: std::array::from_fn(|axis| foot[axis] as f32 + offset[axis]),
+                kind,
+                way,
+                drop: (foot[1] - floor).max(0) as u8,
+                light: [sky, glow].map(|level| f32::from(level) / 15.0),
+                tint: voxel.tint,
+            });
+        };
+        let below = step(pos, DOWN);
+        if cell.fluid != VoxelFluid::None
+            && self.light.cell(below).has(TRAIT_FULL_COLLISION)
+            && open(step(below, DOWN))
+        {
+            let lava = u8::from(cell.fluid == VoxelFluid::Lava);
+            add(Spray::Ceiling, lava, below, step(below, DOWN));
+        }
+        if self.falls && falls(cell) && !falls(self.light.cell(below)) {
+            let side = SIDES.into_iter().find(|side| near(*side).air);
+            if let Some(side) = side {
+                let [x, y, z] = pos;
+                let above = (1..16).take_while(|up| falls(self.light.cell([x, y + up, z])));
+                add(Spray::Waterfall, above.count() as u8, pos, step(pos, side));
+            }
+        }
+        match voxel.spray {
+            Spray::None => {}
+            Spray::Leaves | Spray::Stalactite => {
+                if open(below) {
+                    add(voxel.spray, voxel.way, pos, below);
+                }
+            }
+            Spray::Lava | Spray::Mycelium => {
+                if near(UP).air {
+                    add(voxel.spray, voxel.way, pos, step(pos, UP));
+                }
+            }
+            Spray::CryingObsidian => {
+                for face in (0..6).filter(|face| *face != UP && !near(*face).hides(*face)) {
+                    add(voxel.spray, face as u8, pos, step(pos, face));
+                }
+            }
+            Spray::SporeBlossom => {
+                add(voxel.spray, 0, pos, pos);
+                for corner in 0..8 {
+                    let back = [corner & 1, corner >> 1 & 1, corner >> 2].map(|half| half * 10);
+                    let foot = [pos[0] - back[0], pos[1] - 5 - back[1] / 2, pos[2] - back[2]];
+                    let middle = [foot[0] + 5, foot[1] + 2, foot[2] + 5];
+                    if open(middle) {
+                        add(Spray::Spores, 0, foot, middle);
+                    }
+                }
+            }
+            kind => add(kind, voxel.way, pos, pos),
         }
     }
 
@@ -446,7 +532,8 @@ impl<'a> Terrain<'a> {
         let sides = AO_CORNERS[dir];
         let face_shade = unit_byte(self.face_shade(quad.shade));
         let emission = f32::from(quad.emission);
-        let glow_byte = quad.emission.max(cell.emission).min(15) * 17;
+        let own = if quad.dull { 0 } else { cell.emission };
+        let glow_byte = quad.emission.max(own).min(15) * 17;
         let mut bright = [0.0; 4];
         let vertices: [Vertex; 4] = std::array::from_fn(|index| {
             let corner = quad.corners[index];
@@ -567,19 +654,26 @@ impl<'a> Terrain<'a> {
         }
         let [x, y, z] = corner;
         let wet = |at: [i32; 3]| self.light.cell(at).fluid == VoxelFluid::Water;
+        let around = [(-1, -1), (0, -1), (-1, 0), (0, 0)].map(|(dx, dz)| [x + dx, y, z + dz]);
         let mut depth = 0.0;
-        for (dx, dz) in [(-1, -1), (0, -1), (-1, 0), (0, 0)] {
-            depth += (0..16)
-                .take_while(|down| wet([x + dx, y - down, z + dz]))
-                .count() as f32
-                / 4.0;
+        for [x, y, z] in around {
+            let column = (0..16).take_while(|down| wet([x, y - down, z]));
+            depth += column.count() as f32 / 4.0;
         }
-        let mut nearest = SHORE_REACH as f32;
+        let source = |at: [i32; 3]| self.light.cell(at).traits.fluid_level == SOURCE;
+        let pool = self.falls && around.into_iter().any(source);
+        let [mut nearest, mut churned] = [SHORE_REACH as f32; 2];
         for dz in -SHORE_REACH..SHORE_REACH {
             for dx in -SHORE_REACH..SHORE_REACH {
-                if self.light.loaded(x + dx, z + dz) && !wet([x + dx, y, z + dz]) {
+                let at = [x + dx, y, z + dz];
+                let dry = self.light.loaded(at[0], at[2]) && !wet(at);
+                let hit =
+                    pool && [at, step(at, UP)].map(|at| falls(self.light.cell(at))) != [false; 2];
+                if dry || hit {
                     let gap = |delta: i32| delta.max(-1 - delta).max(0) as f32;
-                    nearest = nearest.min(gap(dx).hypot(gap(dz)));
+                    let away = gap(dx).hypot(gap(dz));
+                    nearest = nearest.min(away);
+                    churned = if hit { churned.min(away) } else { churned };
                 }
             }
         }
@@ -594,7 +688,7 @@ impl<'a> Terrain<'a> {
         let shore = [
             depth,
             1.0 - nearest / SHORE_REACH as f32,
-            open.clamp(0.0, 1.0),
+            open.clamp(0.0, 1.0).max(1.0 - churned / 2.0),
         ];
         self.shores.insert(corner, shore);
         shore
@@ -734,6 +828,10 @@ impl<'a> Terrain<'a> {
             }
         }
     }
+}
+
+fn falls(cell: &Cell) -> bool {
+    cell.fluid == VoxelFluid::Water && cell.traits.fluid_level & FLUID_FALLING != 0
 }
 
 fn sway(cell: &Cell, height: f32) -> u8 {

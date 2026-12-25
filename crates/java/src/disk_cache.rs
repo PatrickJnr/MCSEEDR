@@ -2,7 +2,7 @@ use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, Stru
 use mcseedr_core::cache::{CacheSize, remove_folder};
 use mcseedr_core::{
     BlockModel, BlockTraits, ChunkPos, Dimension, Mob, ModelOffset, ModelQuad, NO_FACE, Seed,
-    StructureKind,
+    Spray, StructureKind,
 };
 use std::fs;
 use std::io::Read;
@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 pub const CHUNK_CACHE_REVISION: u32 = 23;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const FORMAT: u32 = 6;
+const FORMAT: u32 = 8;
 const MAX_PAYLOAD: u64 = 256 << 20;
 const HASH_START: u64 = 0xcbf29ce484222325;
 const OBSOLETE_FOLDERS: [&str; 3] = ["atlas-cache", "entity-captures", "mesh-cache"];
@@ -480,6 +480,7 @@ fn encode_quads(writer: &mut Writer, quads: &[ModelQuad]) {
         writer.u8(quad.dir);
         writer.u8(quad.cull);
         writer.u8(quad.emission);
+        writer.bool(quad.dull);
         writer.u8(quad.tint_index as u8);
         writer.bool(quad.translucent);
     }
@@ -503,6 +504,7 @@ fn decode_quads(reader: &mut Reader) -> Option<Vec<ModelQuad>> {
         quad.dir = reader.u8().filter(|dir| *dir < NO_FACE)?;
         quad.cull = reader.u8().filter(|cull| *cull <= NO_FACE)?;
         quad.emission = reader.u8()?;
+        quad.dull = reader.bool()?;
         quad.tint_index = reader.u8()? as i8;
         quad.translucent = reader.bool()?;
         quads.push(quad);
@@ -546,6 +548,8 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.u8(block.emission);
         writer.u16(block.fluid_tile);
         writer.u8(block.layer);
+        writer.u8(block.spray as u8);
+        writer.u8(block.way);
         writer.u8(block.tint_kind);
         writer.rgb(block.fixed_tint);
         let traits = block.traits;
@@ -654,6 +658,8 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let emission = reader.u8()?;
         let fluid_tile = reader.u16()?;
         let layer = reader.u8()?;
+        let spray = *Spray::ALL.get(reader.u8()? as usize)?;
+        let way = reader.u8()?;
         let tint_kind = reader.u8()?;
         let fixed_tint = reader.rgb()?;
         let traits = BlockTraits {
@@ -682,6 +688,8 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             emission,
             fluid_tile,
             layer,
+            spray,
+            way,
             tint_kind,
             fixed_tint,
             traits,

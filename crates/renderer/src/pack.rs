@@ -1,6 +1,6 @@
 use crate::actors::MobSpot;
 use crate::mesh::Vertex;
-use crate::voxel::{GpuChunkMesh, GpuMesh, unit_byte};
+use crate::voxel::{GpuChunkMesh, GpuMesh, SpraySpot, unit_byte};
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{ATLAS_CELL, ATLAS_PAD, ATLAS_SIZE, AtlasImage, SHEET_TOP};
 use std::f32::consts::TAU;
@@ -63,6 +63,7 @@ pub struct PackedMesh {
     pub bounds_max: [f32; 3],
     pub blocks: Vec<BlockVertex>,
     pub mobs: Vec<MobSpot>,
+    pub sprays: Vec<SpraySpot>,
     pub sections: Vec<Section>,
     pub blend: [u32; 2],
     pub water_level: [f32; 2],
@@ -199,6 +200,7 @@ impl PackedMesh {
             bounds_min: mesh.bounds_min,
             bounds_max: mesh.bounds_max,
             mobs: mesh.mobs.clone(),
+            sprays: mesh.sprays.clone(),
             ..Self::grouped(found, |_| 0)
         }
     }

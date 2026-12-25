@@ -1,7 +1,7 @@
 use mcseedr_core::{
     ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_PAD, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasAnimation,
     AtlasImage, BlockModel, DetailTexture, ModelOption, ModelQuad, NO_FACE, SHEET_BOTTOM,
-    SHEET_TOP, atlas_source_texel,
+    SHEET_TOP, SPECK_FILES, atlas_source_texel,
 };
 use serde_json::Value;
 use std::cell::RefCell;

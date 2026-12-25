@@ -44,9 +44,9 @@ use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
 use mcseedr_core::{
     BlockModel, BlockTraits, Cell, ChunkPos, Dimension, FLUID_FALLING, Mob, ModelOffset,
-    SKIP_VERTICAL_ONLY, Seed, StructureKind, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES,
-    TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid,
-    VoxelSource,
+    SKIP_VERTICAL_ONLY, Seed, Spray, StructureKind, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION,
+    TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock,
+    VoxelFluid, VoxelSource,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -90,6 +90,8 @@ pub struct BlockEntry {
     pub emission: u8,
     pub fluid_tile: u16,
     pub layer: u8,
+    pub spray: Spray,
+    pub way: u8,
     pub tint_kind: u8,
     pub fixed_tint: [u8; 3],
     pub traits: BlockTraits,
@@ -307,7 +309,7 @@ impl ChunkData {
     }
 }
 
-fn tint_property<'a>(properties: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
+fn property<'a>(properties: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
     properties
         .iter()
         .find(|(key, _)| *key == name)
@@ -337,7 +339,7 @@ fn tint_info(path: &str, properties: &[(&str, &str)]) -> (u8, [u8; 3]) {
         "grass_block" => (1, white),
         "grass" | "short_grass" | "fern" | "bush" | "potted_fern" | "sugar_cane" => (2, white),
         "tall_grass" | "large_fern" => {
-            if tint_property(properties, "half") == Some("upper") {
+            if property(properties, "half") == Some("upper") {
                 (12, white)
             } else {
                 (2, white)
@@ -353,13 +355,13 @@ fn tint_info(path: &str, properties: &[(&str, &str)]) -> (u8, [u8; 3]) {
         "lily_pad" => (8, [32, 128, 48]),
         "attached_melon_stem" | "attached_pumpkin_stem" => (9, [224, 199, 28]),
         "melon_stem" | "pumpkin_stem" => {
-            let age = tint_property(properties, "age")
+            let age = property(properties, "age")
                 .and_then(|value| value.parse::<i32>().ok())
                 .unwrap_or(0);
             (10, stem_color(age))
         }
         "redstone_wire" => {
-            let power = tint_property(properties, "power")
+            let power = property(properties, "power")
                 .and_then(|value| value.parse::<i32>().ok())
                 .unwrap_or(0);
             (11, redstone_power_color(power))
@@ -496,6 +498,8 @@ impl BlockEntry {
             emission: self.emission,
             fluid_tile: self.fluid_tile,
             layer: self.layer,
+            spray: self.spray,
+            way: self.way,
             tint_kind: self.tint_kind,
             traits: self.traits,
         }
@@ -620,6 +624,7 @@ fn describe_block(
         "campfire" | "soul_campfire" => 5,
         _ => 0,
     };
+    let (spray, way) = spray_of(path, &properties);
     let (mut tint_kind, fixed_tint) = tint_info(path, &properties);
     if tint_kind == 1
         && properties
@@ -646,9 +651,62 @@ fn describe_block(
         emission: if air { 0 } else { flags.light_emission() },
         fluid_tile,
         layer,
+        spray,
+        way,
         tint_kind,
         fixed_tint,
         traits: block_traits(registry, state, path, &properties),
+    }
+}
+
+fn spray_of(path: &str, properties: &[(&str, &str)]) -> (Spray, u8) {
+    let value = |name| property(properties, name).unwrap_or_default();
+    let lit = value("lit") == "true";
+    let facing = match value("facing") {
+        "east" => 0,
+        "west" => 1,
+        "down" => 3,
+        "south" => 4,
+        "north" => 5,
+        _ => 2,
+    };
+    match path {
+        "torch" | "wall_torch" => (Spray::Torch, facing),
+        "redstone_torch" | "redstone_wall_torch" if lit => (Spray::RedstoneTorch, facing),
+        "campfire" if lit => (Spray::Campfire, u8::from(value("signal_fire") == "true")),
+        "fire" | "soul_fire" => (Spray::Fire, 0),
+        "spawner" => (Spray::Spawner, 0),
+        "trial_spawner" if value("trial_spawner_state") == "waiting_for_players" => {
+            (Spray::TrialSpawner, 0)
+        }
+        "vault" => (Spray::Vault, 0),
+        "brewing_stand" => (Spray::BrewingStand, 0),
+        "end_rod" => (Spray::EndRod, facing),
+        "ender_chest" => (Spray::EnderChest, 0),
+        "firefly_bush" => (Spray::FireflyBush, 0),
+        "spore_blossom" => (Spray::SporeBlossom, 0),
+        "mycelium" => (Spray::Mycelium, 0),
+        "crying_obsidian" => (Spray::CryingObsidian, 0),
+        "pointed_dripstone"
+            if value("vertical_direction") == "down"
+                && value("thickness") == "tip"
+                && value("waterlogged") == "false" =>
+        {
+            (Spray::Stalactite, 0)
+        }
+        "cherry_leaves" => (Spray::Leaves, 1),
+        "pale_oak_leaves" => (Spray::Leaves, 2),
+        "red_poplar_leaves" => (Spray::Leaves, 3),
+        "orange_poplar_leaves" => (Spray::Leaves, 4),
+        "yellow_poplar_leaves" => (Spray::Leaves, 5),
+        "azalea_leaves" | "flowering_azalea_leaves" => (Spray::Leaves, 6),
+        "lava" => (Spray::Lava, 0),
+        _ if path == "candle" || path.ends_with("_candle") => {
+            let count = value("candles").parse().unwrap_or(0);
+            (if lit { Spray::Candle } else { Spray::None }, count)
+        }
+        _ if is_leaves(path) => (Spray::Leaves, 0),
+        _ => (Spray::None, 0),
     }
 }
 
@@ -2951,6 +3009,8 @@ mod tests {
                     emission: 0,
                     fluid_tile: 0,
                     layer: 0,
+                    spray: Spray::None,
+                    way: 0,
                     tint_kind: 0,
                     fixed_tint: [255, 255, 255],
                     traits: BlockTraits::cube(false),
@@ -2973,6 +3033,8 @@ mod tests {
                     emission: 0,
                     fluid_tile: 0,
                     layer: 0,
+                    spray: Spray::None,
+                    way: 0,
                     tint_kind: 1,
                     fixed_tint: [255, 255, 255],
                     traits: BlockTraits::cube(true),

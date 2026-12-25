@@ -1,4 +1,5 @@
 use crate::actor::Mob;
+use crate::particle::Spray;
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -50,6 +51,7 @@ pub struct ModelQuad {
     pub dir: u8,
     pub cull: u8,
     pub emission: u8,
+    pub dull: bool,
     pub tint_index: i8,
     pub translucent: bool,
 }
@@ -64,6 +66,7 @@ impl Default for ModelQuad {
             dir: 2,
             cull: NO_FACE,
             emission: 0,
+            dull: false,
             tint_index: -1,
             translucent: false,
         }
@@ -277,6 +280,8 @@ pub struct VoxelBlock {
     pub emission: u8,
     pub fluid_tile: u16,
     pub layer: u8,
+    pub spray: Spray,
+    pub way: u8,
     pub tint_kind: u8,
     pub traits: BlockTraits,
 }
@@ -330,6 +335,8 @@ impl VoxelBlock {
             emission: 0,
             fluid_tile: 0,
             layer: 0,
+            spray: Spray::None,
+            way: 0,
             tint_kind: 0,
             traits: match fluid {
                 VoxelFluid::None => BlockTraits::cube(opaque),
@@ -356,6 +363,8 @@ impl VoxelBlock {
             emission: 0,
             fluid_tile: 0,
             layer: 0,
+            spray: Spray::None,
+            way: 0,
             tint_kind: 0,
             traits: BlockTraits::cube(false),
         }
@@ -497,6 +506,7 @@ pub struct AtlasImage {
     pub texture_count: u32,
     pub animations: Vec<AtlasAnimation>,
     pub flow_tiles: [u16; 3],
+    pub speck_tiles: Vec<Vec<u16>>,
     pub end_sky: Option<DetailTexture>,
     pub end_portal: Option<DetailTexture>,
     pub clouds: Option<DetailTexture>,

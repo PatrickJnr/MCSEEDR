@@ -4,6 +4,7 @@ mod chunks;
 mod frame;
 mod photo;
 mod pipelines;
+mod specks;
 mod targets;
 mod textures;
 mod timing;
@@ -609,7 +610,14 @@ impl VoxelRenderer {
                 ]
             })
             .collect();
-        let (streak_buffer, line_buffer) = (
+        let sprites = atlas
+            .filter(|_| view.particles)
+            .map(|atlas| &atlas.speck_tiles[..]);
+        let specks = sprites.map_or_else(Vec::new, |sprites| {
+            specks::specks(view, &frame, chunks, sprites)
+        });
+        let (speck_buffer, streak_buffer, line_buffer) = (
+            strip_buffer("specks", &specks),
             strip_buffer("weather", &streaks),
             strip_buffer("lines", &lines),
         );
@@ -641,6 +649,7 @@ impl VoxelRenderer {
             draw_clouds(&mut pass);
         }
         let strips = [
+            (Pipe::Speck, &speck_buffer, specks.len()),
             (Pipe::Fall, &streak_buffer, streaks.len()),
             (Pipe::Line, &line_buffer, lines.len()),
         ];

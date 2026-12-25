@@ -287,6 +287,12 @@ impl McseedrApp {
         );
         toggle(
             ui,
+            &mut prefs.particles,
+            "Particles",
+            "Flames, smoke, sparks, falling leaves, drips and spores.",
+        );
+        toggle(
+            ui,
             &mut prefs.chunk_animation,
             "Chunks rise into place",
             "New terrain slides in instead of popping up.",

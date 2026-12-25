@@ -109,6 +109,7 @@ pub struct FrameGlobals {
     pub rain_columns: Vec<RainColumn>,
     pub end_flash: [f32; 3],
     pub motes: Option<Motes>,
+    pub particles: bool,
     pub lines: Vec<Line>,
     pub patch: Option<Arc<AtlasPatch>>,
 }
@@ -148,6 +149,7 @@ impl Default for FrameGlobals {
             rain_columns: Vec::new(),
             end_flash: [0.0; 3],
             motes: None,
+            particles: false,
             lines: Vec::new(),
             patch: None,
         }

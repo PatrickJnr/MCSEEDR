@@ -2,7 +2,7 @@ use crate::actors::MobSpot;
 use crate::light::LightVolume;
 use crate::mesh::Vertex;
 use crate::terrain::Terrain;
-use mcseedr_core::{AtlasMapping, VoxelSource};
+use mcseedr_core::{AtlasMapping, Spray, VoxelSource};
 
 #[derive(Clone, Debug, Default)]
 pub struct GpuMesh {
@@ -28,6 +28,17 @@ pub struct GpuChunkMesh {
     pub opaque: GpuMesh,
     pub translucent: GpuMesh,
     pub mobs: Vec<MobSpot>,
+    pub sprays: Vec<SpraySpot>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SpraySpot {
+    pub at: [f32; 3],
+    pub kind: Spray,
+    pub way: u8,
+    pub drop: u8,
+    pub light: [f32; 2],
+    pub tint: [u8; 3],
 }
 
 impl GpuChunkMesh {
@@ -186,6 +197,7 @@ pub fn mesh_gpu_chunk(
         options.smooth_lighting,
     )
     .mesh(&mut mesh);
+    mesh.sprays.sort_by_key(|spot| (spot.kind as u8, spot.way));
     let seen = |height: f32| options.max_y.is_none_or(|top| height < (top + 1) as f32);
     let mobs = center.mobs().iter().filter(|mob| seen(mob.at[1]));
     mesh.mobs = mobs
@@ -208,7 +220,8 @@ mod tests {
     use super::*;
     use crate::pack::{KIND_PORTAL, KIND_WATER_TOP};
     use mcseedr_core::{
-        AtlasMapping, BlockModel, BlockTraits, Mob, ModelQuad, VoxelBlock, VoxelFluid,
+        AtlasMapping, BlockModel, BlockTraits, FLUID_FALLING, Mob, ModelQuad, VoxelBlock,
+        VoxelFluid,
     };
 
     #[derive(Default)]
@@ -431,6 +444,27 @@ mod tests {
         };
         assert_eq!(openness(7, 8), 0.0);
         assert_eq!(openness(0, 16), 1.0);
+    }
+
+    #[test]
+    fn a_fall_churns_the_pool_it_lands_in() {
+        let mut falling = water();
+        falling.traits.fluid_level |= FLUID_FALLING;
+        let ditch = (0..16).map(|z| (7, 2, z, water()));
+        let fall = (3..6).map(|y| (7, y, 12, falling));
+        let mesh = meshed(&scene(ditch.chain(fall).collect()));
+        let foam = |z: f32| {
+            let tops = water_tops(&mesh).into_iter();
+            let edge = tops.filter(|vertex| vertex.position[2] == z);
+            edge.map(|vertex| vertex.water[2]).fold(0.0, f32::max)
+        };
+        assert_eq!([foam(12.0), foam(11.0), foam(8.0)], [1.0, 0.5, 0.0]);
+        let splashes: Vec<_> = mesh
+            .sprays
+            .iter()
+            .map(|spot| (spot.kind, spot.way))
+            .collect();
+        assert_eq!(splashes, [(Spray::Waterfall, 2)]);
     }
 
     #[test]

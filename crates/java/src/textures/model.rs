@@ -311,25 +311,35 @@ impl Baker<'_> {
     pub(super) fn model(&self, raw: &RawModel, reference: &ModelRef) -> Vec<ModelQuad> {
         let mut quads = Vec::new();
         for element in raw.elements.iter().flatten() {
-            self.element(
-                raw,
-                element,
-                rotation_matrix(reference.angles.map(|angle| -f64::from(angle))),
-                reference.uvlock,
-                &mut quads,
-            );
+            self.element(raw, element, reference, &mut quads);
+        }
+        if quads.iter().all(|quad| quad.dull) {
+            quads.iter_mut().for_each(|quad| quad.dull = false);
         }
         quads
     }
 
-    pub(super) fn element(
+    fn shines(&self, texture: &str, tile: u16, model: &str) -> bool {
+        const LIT: [&str; 4] = ["_on", "_lit", "_active", "_emissive"];
+        let last = |path: &str| path.rsplit('/').next().map(str::to_owned);
+        LIT.iter().any(|end| texture.ends_with(end))
+            || last(texture) == last(model)
+            || self
+                .atlas
+                .animations
+                .iter()
+                .any(|animation| animation.tile == tile)
+    }
+
+    fn element(
         &self,
         raw: &RawModel,
         element: &Value,
-        rotation: Matrix,
-        uvlock: bool,
+        reference: &ModelRef,
         quads: &mut Vec<ModelQuad>,
     ) {
+        let rotation = rotation_matrix(reference.angles.map(|angle| -f64::from(angle)));
+        let uvlock = reference.uvlock;
         let (Some(from), Some(to)) = (vec3(element.get("from")), vec3(element.get("to"))) else {
             return;
         };
@@ -420,6 +430,7 @@ impl Baker<'_> {
                         nearest_face(transform(&rotation, FACE_NORMALS[cull as usize]))
                     }),
                 emission,
+                dull: !self.shines(&texture, sprite.tile, &reference.name),
                 tint_index: definition
                     .get("tintindex")
                     .and_then(Value::as_i64)
@@ -571,16 +582,15 @@ mod tests {
 
     fn bake(element: Value, angles: [i32; 3], uvlock: bool) -> Vec<ModelQuad> {
         let mut raw = RawModel::default();
-        raw.textures
-            .insert("all".to_string(), "block/stone".to_string());
+        let sprites = HashMap::from([("stone", 7), ("oven_front_on", 9)].map(|(name, tile)| {
+            let size = [16, 16];
+            (name.to_string(), Sprite { tile, size })
+        }));
+        for (key, name) in [("all", "stone"), ("front", "oven_front_on")] {
+            raw.textures
+                .insert(key.to_string(), format!("block/{name}"));
+        }
         raw.elements = Some(vec![element]);
-        let sprites = HashMap::from([(
-            "stone".to_string(),
-            Sprite {
-                tile: 7,
-                size: [16, 16],
-            },
-        )]);
         Baker {
             sprites: &sprites,
             atlas: &atlas(),
@@ -619,6 +629,18 @@ mod tests {
             assert_eq!(quad.dir, quad.cull);
             assert_eq!(quad.shade, FACE_SHADES[quad.dir as usize]);
         }
+    }
+
+    #[test]
+    fn only_the_lit_texture_of_a_block_shines() {
+        let plain = block([0.0; 3], [16.0; 3]);
+        let mut oven = plain.clone();
+        oven["faces"]["north"]["texture"] = "#front".into();
+        let shining = |element: Value| {
+            let quads = bake(element, [0; 3], false).into_iter();
+            quads.filter(|quad| !quad.dull).count()
+        };
+        assert_eq!([shining(plain), shining(oven)], [6, 1]);
     }
 
     #[test]
