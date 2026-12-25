@@ -2,9 +2,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::McVersion;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use mcseedr_core::{
-    Aspect, BiomeId, Dimension, Edition, Seed, StructureKind, VersionEntry, VoxelSource,
-    default_cache_dir, find, for_edition, is_bedrock_slime_chunk, is_slime_chunk, jar_version_ids,
-    matrix_markdown,
+    Aspect, BiomeId, DEFAULT_JAVA_VERSION, Dimension, Edition, Seed, StructureKind, VersionEntry,
+    VoxelSource, default_cache_dir, find, for_edition, is_bedrock_slime_chunk, is_slime_chunk,
+    jar_version_ids, matrix_markdown,
 };
 use mcseedr_cubiomes::{
     BiomeGrid, CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest,
@@ -36,38 +36,51 @@ const LABEL_HEIGHT: usize = 20;
 #[command(
     name = "mcseedr",
     version,
-    about = "MCSEEDR seed explorer and real terrain generator"
+    about = "Explore Minecraft seeds without starting the game",
+    after_help = "Without a command MCSEEDR draws a map from above:\n  mcseedr --ver 26.3 --seed dasboot --chunksize 16 --out map.png"
 )]
 struct Cli {
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true, help = "Number or text")]
     seed: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Game version, or all")]
     ver: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "overworld, nether or end")]
     dimension: Option<String>,
-    #[arg(long)]
+    #[arg(long, help = "Chunks along each side of the map")]
     chunksize: Option<u32>,
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = "Centre of the map in blocks, for example 0,0"
+    )]
     pos: Option<String>,
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = "PNG file, or a folder with --ver all"
+    )]
     out: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Pixels per block")]
     scale: Option<u32>,
-    #[arg(long)]
+    #[arg(long, help = "Folder with the downloaded game files")]
     jars_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Cache folder")]
     cache_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Server file to use")]
     server_jar: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Client file to use")]
     client_jar: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Number of worker threads")]
     threads: Option<usize>,
-    #[arg(long)]
+    #[arg(long, help = "Never download game files")]
     no_download: bool,
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = "Time in seconds for moving textures"
+    )]
     time: Option<f32>,
-    #[arg(long)]
+    #[arg(long, help = "Let mobs and textures move with the time")]
     animate: bool,
     #[command(subcommand)]
     command: Option<Command>,
@@ -75,283 +88,391 @@ struct Cli {
 
 #[derive(Args, Debug, Clone, Default)]
 struct DataArgs {
-    #[arg(long)]
+    #[arg(long, help = "Cache folder")]
     cache_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Server file to use")]
     server_jar: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Download missing game files from Mojang")]
     allow_download: bool,
 }
 
 #[derive(Args, Debug, Clone)]
 struct EntityArgs {
-    #[arg(long)]
+    #[arg(long, help = "Game version, for example 26.3")]
     version: String,
-    #[arg(long)]
+    #[arg(long, help = "Folder with the downloaded game files")]
     jars_dir: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "Client file to use")]
     client_jar: Option<PathBuf>,
-    #[arg(long)]
+    #[arg(long, help = "PNG file to write")]
     out: Option<PathBuf>,
-    #[arg(long, default_value_t = 128)]
+    #[arg(long, default_value_t = 128, help = "Size of one picture in pixels")]
     cell: usize,
-    #[arg(long)]
+    #[arg(
+        long,
+        help = "Mob to draw, for example \"fox[variant=snow]\", can be repeated"
+    )]
     look: Vec<String>,
-    #[arg(long)]
+    #[arg(long, help = "Also draw every variant")]
     variants: bool,
-    #[arg(long)]
+    #[arg(long, help = "Print JSON")]
     json: bool,
 }
 
 #[derive(Args, Debug, Clone)]
 struct RenderArgs {
-    #[arg(long)]
+    #[arg(long, help = "Game version, for example 26.3")]
     version: String,
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(long, allow_hyphen_values = true, help = "Number or text")]
     seed: String,
-    #[arg(long, default_value = "overworld")]
+    #[arg(long, default_value = "overworld", help = "overworld, nether or end")]
     dimension: String,
-    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        allow_hyphen_values = true,
+        help = "Chunk position"
+    )]
     chunk_x: i64,
-    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        default_value_t = 0,
+        allow_hyphen_values = true,
+        help = "Chunk position"
+    )]
     chunk_z: i64,
-    #[arg(long, default_value_t = 3)]
+    #[arg(long, default_value_t = 3, help = "Chunks around the centre")]
     chunk_radius: i64,
-    #[arg(long, default_value_t = 35.0, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        default_value_t = 35.0,
+        allow_hyphen_values = true,
+        help = "Direction of the camera in degrees"
+    )]
     yaw: f64,
-    #[arg(long, default_value_t = 26.0, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        default_value_t = 26.0,
+        allow_hyphen_values = true,
+        help = "Tilt of the camera in degrees"
+    )]
     pitch: f64,
-    #[arg(long, default_value_t = 115.0)]
+    #[arg(
+        long,
+        default_value_t = 115.0,
+        help = "Distance of the camera in blocks"
+    )]
     distance: f64,
-    #[arg(long, default_value_t = 60.0)]
+    #[arg(long, default_value_t = 60.0, help = "Field of view in degrees")]
     fov: f64,
-    #[arg(long, default_value_t = 1280)]
+    #[arg(long, default_value_t = 1280, help = "Width in pixels")]
     width: u32,
-    #[arg(long, default_value_t = 720)]
+    #[arg(long, default_value_t = 720, help = "Height in pixels")]
     height: u32,
-    #[arg(long, default_value_t = 90.0)]
+    #[arg(long, default_value_t = 90.0, help = "Distance where fog starts")]
     fog_start: f64,
-    #[arg(long, default_value_t = 360.0)]
+    #[arg(
+        long,
+        default_value_t = 360.0,
+        help = "Distance where fog hides everything"
+    )]
     fog_end: f64,
-    #[arg(long, default_value_t = 6000.0)]
+    #[arg(
+        long,
+        default_value_t = 6000.0,
+        help = "Time of day in game ticks, 6000 is noon"
+    )]
     daytime: f64,
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(
+        long,
+        default_value_t = 0.0,
+        help = "Time in seconds for moving mobs and textures"
+    )]
     time: f64,
-    #[arg(long)]
+    #[arg(long, help = "Let mobs and textures move with the time")]
     animate: bool,
-    #[arg(long, allow_hyphen_values = true)]
+    #[arg(
+        long,
+        allow_hyphen_values = true,
+        help = "Leave out everything above this height"
+    )]
     cut_y: Option<i32>,
-    #[arg(long)]
+    #[arg(long, help = "PNG file to write")]
     out: PathBuf,
     #[command(flatten)]
     data: DataArgs,
-    #[arg(long)]
+    #[arg(long, help = "Print JSON")]
     json: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
 enum Command {
+    #[command(about = "List the supported versions")]
     Versions {
-        #[arg(long)]
+        #[arg(long, help = "java or bedrock")]
         edition: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "Print the table of the documentation")]
         matrix: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Show the number behind a text seed")]
     Seed {
-        #[arg(long, default_value = "java")]
+        #[arg(long, default_value = "java", help = "java or bedrock")]
         edition: String,
+        #[arg(help = "Seed as typed into the game")]
         input: String,
     },
+    #[command(about = "Name the biome at a position")]
     Biome {
-        #[arg(long, default_value = "java")]
+        #[arg(long, default_value = "java", help = "java or bedrock")]
         edition: String,
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
-        #[arg(long, default_value = "overworld")]
+        #[arg(long, default_value = "overworld", help = "overworld, nether or end")]
         dimension: String,
-        #[arg(long, default_value_t = 63)]
+        #[arg(long, default_value_t = 63, help = "Height in blocks")]
         y: i32,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, help = "1 for blocks, 4 for biome cells")]
         scale: i32,
-        #[arg(long)]
+        #[arg(long, help = "World type Large Biomes")]
         large_biomes: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
-        #[arg(allow_hyphen_values = true)]
+        #[arg(allow_hyphen_values = true, help = "Position in blocks")]
         x: i32,
-        #[arg(allow_hyphen_values = true)]
+        #[arg(allow_hyphen_values = true, help = "Position in blocks")]
         z: i32,
     },
+    #[command(about = "Draw or print a biome map")]
     Biomes {
-        #[arg(long, default_value = "java")]
+        #[arg(long, default_value = "java", help = "java or bedrock")]
         edition: String,
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
-        #[arg(long, default_value = "overworld")]
+        #[arg(long, default_value = "overworld", help = "overworld, nether or end")]
         dimension: String,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, help = "Left edge in blocks")]
         #[arg(allow_hyphen_values = true)]
         x: i32,
-        #[arg(long, default_value_t = 0)]
+        #[arg(long, default_value_t = 0, help = "Top edge in blocks")]
         #[arg(allow_hyphen_values = true)]
         z: i32,
-        #[arg(long, default_value_t = 63)]
+        #[arg(long, default_value_t = 63, help = "Height in blocks")]
         y: i32,
-        #[arg(long, default_value_t = 4)]
+        #[arg(
+            long,
+            default_value_t = 4,
+            help = "Blocks per cell: 1, 4, 16, 64 or 256"
+        )]
         scale: i32,
-        #[arg(long, default_value_t = 128)]
+        #[arg(long, default_value_t = 128, help = "Cells from left to right")]
         width: usize,
-        #[arg(long, default_value_t = 128)]
+        #[arg(long, default_value_t = 128, help = "Cells from top to bottom")]
         height: usize,
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 4, help = "Pixels per cell")]
         cell_size: u32,
-        #[arg(long)]
+        #[arg(long, help = "World type Large Biomes")]
         large_biomes: bool,
-        #[arg(long)]
+        #[arg(long, help = "Shade hills")]
         relief: bool,
-        #[arg(long)]
+        #[arg(long, help = "PNG file to write")]
         png: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Find structures around a position")]
     Structures {
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
-        #[arg(long, default_value = "village")]
+        #[arg(long, default_value = "village", help = "Structure to look for")]
         kind: String,
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0.0,
+            allow_hyphen_values = true,
+            help = "Centre of the search in blocks"
+        )]
         center_x: f64,
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0.0,
+            allow_hyphen_values = true,
+            help = "Centre of the search in blocks"
+        )]
         center_z: f64,
-        #[arg(long, default_value_t = 2000.0)]
+        #[arg(long, default_value_t = 2000.0, help = "Search radius in blocks")]
         radius: f64,
-        #[arg(long)]
+        #[arg(long, help = "List every place the game tries, also those that fail")]
         attempts_only: bool,
-        #[arg(long)]
+        #[arg(long, help = "List the kinds of this version")]
         list: bool,
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, help = "Most results to list")]
         limit: usize,
-        #[arg(long)]
+        #[arg(long, help = "Generate the nearest one and count its blocks")]
         verify: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Look for seeds with a structure near a position")]
     Search {
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "First seed to try")]
         start: String,
-        #[arg(long, default_value_t = 1000)]
+        #[arg(long, default_value_t = 1000, help = "Number of seeds to try")]
         count: u64,
-        #[arg(long, default_value = "village")]
+        #[arg(long, default_value = "village", help = "Structure to look for")]
         kind: String,
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0.0,
+            allow_hyphen_values = true,
+            help = "Centre of the search in blocks"
+        )]
         center_x: f64,
-        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0.0,
+            allow_hyphen_values = true,
+            help = "Centre of the search in blocks"
+        )]
         center_z: f64,
-        #[arg(long, default_value_t = 1024.0)]
+        #[arg(long, default_value_t = 1024.0, help = "Search radius in blocks")]
         radius: f64,
-        #[arg(long, default_value_t = 0.0)]
+        #[arg(long, default_value_t = 0.0, help = "Skip structures closer than this")]
         min_distance: f64,
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 1, help = "Most results to list")]
         limit: usize,
-        #[arg(long)]
+        #[arg(long, help = "Number of worker threads")]
         threads: Option<usize>,
-        #[arg(long)]
+        #[arg(
+            long,
+            help = "Print matches as they are found instead of in seed order"
+        )]
         unordered: bool,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Find the world spawn")]
     Spawn {
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
         #[command(flatten)]
         data: DataArgs,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "List slime chunks")]
     Slime {
-        #[arg(long, default_value = "java")]
+        #[arg(long, default_value = "java", help = "java or bedrock")]
         edition: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_hyphen_values = true,
+            help = "Centre in chunks"
+        )]
         center_chunk_x: i32,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_hyphen_values = true,
+            help = "Centre in chunks"
+        )]
         center_chunk_z: i32,
-        #[arg(long, default_value_t = 16)]
+        #[arg(long, default_value_t = 16, help = "Search radius in chunks")]
         radius: i32,
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, help = "Most results to list")]
         limit: usize,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Generate one chunk and describe it")]
     Terrain {
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true, help = "Number or text")]
         seed: String,
-        #[arg(long, default_value = "overworld")]
+        #[arg(long, default_value = "overworld", help = "overworld, nether or end")]
         dimension: String,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_hyphen_values = true,
+            help = "Chunk position"
+        )]
         chunk_x: i64,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            default_value_t = 0,
+            allow_hyphen_values = true,
+            help = "Chunk position"
+        )]
         chunk_z: i64,
         #[command(flatten)]
         data: DataArgs,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
-        #[arg(long)]
+        #[arg(long, help = "Add every block to the JSON")]
         blocks: bool,
     },
+    #[command(about = "Draw a 3D picture without a graphics card")]
     Render(RenderArgs),
+    #[command(about = "Download the official server file of a version")]
     ServerJar {
+        #[arg(long, default_value = DEFAULT_JAVA_VERSION, help = "Game version, for example 26.3")]
+        version: String,
         #[command(flatten)]
         data: DataArgs,
     },
+    #[command(about = "Check the block models and textures of a version")]
     Textures {
-        #[arg(long)]
+        #[arg(long, help = "Game version, for example 26.3")]
         version: String,
-        #[arg(long)]
+        #[arg(long, help = "Folder with the downloaded game files")]
         jars_dir: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "Client file to use")]
         client_jar: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "PNG file for the texture atlas")]
         out: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Draw the mobs of a version")]
     Entities(EntityArgs),
+    #[command(about = "Export a map for every saved seed")]
     SavedExport {
-        #[arg(long)]
+        #[arg(long, help = "File with saved seeds, otherwise that of the app")]
         file: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "Folder for the maps")]
         out: PathBuf,
-        #[arg(long, default_value_t = 4)]
+        #[arg(long, default_value_t = 4, help = "Chunks along each side of the map")]
         chunksize: u32,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
+    #[command(about = "Show or clear the stored files")]
     Cache {
-        #[arg(long, default_value = "stats")]
+        #[arg(long, default_value = "stats", help = "stats, trim or clear")]
         action: String,
-        #[arg(long)]
+        #[arg(long, help = "Category to clear, safe or all")]
         category: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "Cache folder")]
         cache_dir: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, help = "Size limit for trim")]
         max_bytes: Option<u64>,
-        #[arg(long)]
+        #[arg(long, help = "Print JSON")]
         json: bool,
     },
 }
@@ -2167,9 +2288,9 @@ fn client_jar_candidates(version_id: &str, dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn cmd_server_jar(data: &DataArgs) -> Result<()> {
-    let world = load_data(data, "26.3")?;
-    println!("Minecraft 26.3 server data: {}", world.jar_origin());
+fn cmd_server_jar(version: &str, data: &DataArgs) -> Result<()> {
+    let world = load_data(data, version)?;
+    println!("Minecraft {version} server data: {}", world.jar_origin());
     Ok(())
 }
 
@@ -2747,7 +2868,7 @@ fn run(cli: Cli) -> Result<()> {
         Command::Render(args) => {
             cmd_render(&args, cli.client_jar.as_deref(), cli.jars_dir.as_deref())
         }
-        Command::ServerJar { data } => cmd_server_jar(&data),
+        Command::ServerJar { version, data } => cmd_server_jar(&version, &data),
         Command::Textures {
             version,
             jars_dir,
