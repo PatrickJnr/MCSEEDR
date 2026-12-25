@@ -19,7 +19,6 @@ $files = @(
     @{ Source = 'target/release/mcseedr.exe'; Name = 'mcseedr.exe' },
     @{ Source = 'native/dxc/x64/dxcompiler.dll'; Name = 'dxcompiler.dll' },
     @{ Source = 'tools/package/README.txt'; Name = 'README.txt' },
-    @{ Source = 'tools/package/ASSETS.txt'; Name = 'ASSETS.txt' },
     @{ Source = 'LICENSE'; Name = 'LICENSE' },
     @{ Source = 'THIRD_PARTY_NOTICES.md'; Name = 'THIRD_PARTY_NOTICES.md' }
 )
@@ -34,7 +33,7 @@ $zip = Join-Path $dist "MCSEEDR-$version-windows-x64.zip"
 Get-ChildItem -Path $dist -Force | Where-Object { $_.FullName -ne $zip } | Remove-Item -Recurse -Force
 if (Test-Path $zip) { Remove-Item $zip -Force }
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
-$expectedNames = @('mcseedr-ui.exe', 'mcseedr.exe', 'dxcompiler.dll', 'README.txt', 'ASSETS.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md') | Sort-Object
+$expectedNames = @('mcseedr-ui.exe', 'mcseedr.exe', 'dxcompiler.dll', 'README.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md') | Sort-Object
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
 try {

@@ -1,29 +1,41 @@
-MCSEEDR for Windows x64
-=======================
+MCSEEDR for Windows
+===================
 
-MCSEEDR is a Minecraft seed explorer and 3D world viewer with real Java chunker-worldgen terrain, vanilla box-model entities, a full structure finder and Bedrock 1.18 to 1.21 biome maps.
+Type a Minecraft seed. Walk through its world.
 
-Requirements
+Start
+-----
+1. Unpack the whole folder. dxcompiler.dll has to stay next to the programs.
+2. Double-click mcseedr-ui.exe.
+3. Type a seed, choose a version and press Load.
+
+The first time you use a version, MCSEEDR downloads its official game files
+from Mojang, about 100 MB. After that it works offline.
+
+You need Windows 10 or 11 and a graphics card that supports Direct3D 12.
+You need neither Minecraft nor Java.
+
+Good to know
 ------------
-- Windows 10 or 11 x64 with a desktop GPU and a graphics driver supported by wgpu.
-- No Java runtime is needed.
-- Internet access only when you choose to download an official Mojang server jar for real Java terrain.
+- F1 lists all keys. Ctrl+K finds structures, biomes, mobs and commands.
+- F2 takes a picture. Pictures and maps go to Pictures\MCSEEDR.
+- Settings, saved seeds and game files are in %LOCALAPPDATA%\MCSEEDR.
+  Delete that folder to remove everything MCSEEDR has stored.
+- If the program ever stops by itself, it writes a log to that folder and
+  shows you where.
 
-Run
----
-- Double-click mcseedr-ui.exe to open the viewer. Select a version, keep the default seed dasboot or enter your own, choose a dimension, then press Load.
-- Run mcseedr.exe from a terminal for CLI queries. Run mcseedr.exe --help for the command list. Example:
+Command line
+------------
+mcseedr.exe does the same work without a window:
 
-    mcseedr.exe terrain --version 26.4 --seed dasboot --chunk-x 0 --chunk-z 0
-    mcseedr.exe versions --edition java --matrix
+    mcseedr.exe --help
+    mcseedr.exe --ver 26.3 --seed dasboot --chunksize 16 --out map.png
+    mcseedr.exe structures --version 26.3 --seed dasboot --kind village
 
-Data and assets
----------------
-- Raw game assets, server jars and worlds are not included in this package. See ASSETS.txt for where MCSEEDR reads or downloads them.
-- Textured blocks and entity models use your local Minecraft assets or an official client jar at runtime. Without assets, blocks use registry map colours and entities use coloured stand-ins.
-- MCSEEDR is not affiliated with Mojang or Microsoft. Minecraft is a trademark of Mojang Synergies AB / Microsoft.
-- License: MIT. Third-party notices are in THIRD_PARTY_NOTICES.md and LICENSE.
+Licence
+-------
+MCSEEDR is published under the MIT licence, see LICENSE. The licences of the
+libraries are in THIRD_PARTY_NOTICES.md.
 
-Documentation
--------------
-The full README, accuracy notes, research notes and generated version support matrix are in the MCSEEDR repository.
+No Minecraft files are part of this package. Minecraft is a trademark of
+Mojang Synergies AB. MCSEEDR is not affiliated with Mojang or Microsoft.
