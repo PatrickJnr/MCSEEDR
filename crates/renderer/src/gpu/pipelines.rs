@@ -1,5 +1,5 @@
-use super::chunks::vertex_layouts;
 use super::targets::{DEPTH, OUTPUT, SAMPLES, SCENE};
+use super::{actors, chunks};
 use rayon::prelude::*;
 use wgpu::{
     BindGroupLayout, BlendComponent, BlendFactor, BlendOperation, BlendState, CompareFunction,
@@ -9,9 +9,9 @@ use wgpu::{
 pub(super) const SHADER: &str = concat!(
     include_str!("../shaders/common.wgsl"),
     include_str!("../shaders/sky.wgsl"),
-    include_str!("../shaders/motion.wgsl"),
     include_str!("../shaders/light.wgsl"),
     include_str!("../shaders/terrain.wgsl"),
+    include_str!("../shaders/actors.wgsl"),
     include_str!("../shaders/water.wgsl"),
     include_str!("../shaders/scene.wgsl"),
     include_str!("../shaders/shadow.wgsl"),
@@ -25,6 +25,7 @@ pub(super) struct Layouts {
     pub(super) samples: BindGroupLayout,
     pub(super) scene: BindGroupLayout,
     pub(super) source: BindGroupLayout,
+    pub(super) bones: BindGroupLayout,
 }
 
 fn uniform(stages: ShaderStages, dynamic: bool) -> (ShaderStages, wgpu::BindingType) {
@@ -100,6 +101,17 @@ impl Layouts {
                 &[smooth, image(exact, flat, false), smooth, smooth],
             ),
             source: layout("source", &[smooth; 2]),
+            bones: layout(
+                "bones",
+                &[(
+                    ShaderStages::VERTEX,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                )],
+            ),
         }
     }
 }
@@ -109,6 +121,8 @@ pub(super) enum Pipe {
     Solid,
     Cutout,
     Actor,
+    ActorBlend,
+    ActorGlow,
     Sky,
     Star,
     Soften,
@@ -133,10 +147,12 @@ pub(super) enum Pipe {
     Present,
 }
 
-const PIPES: [Pipe; 25] = [
+const PIPES: [Pipe; 27] = [
     Pipe::Solid,
     Pipe::Cutout,
     Pipe::Actor,
+    Pipe::ActorBlend,
+    Pipe::ActorGlow,
     Pipe::Sky,
     Pipe::Star,
     Pipe::Soften,
@@ -193,6 +209,10 @@ const fn mix(src_factor: BlendFactor, dst_factor: BlendFactor) -> BlendState {
 const ADD: BlendState = mix(BlendFactor::One, BlendFactor::One);
 const OVER: BlendState = mix(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
 const MULTIPLY: BlendState = mix(BlendFactor::Dst, BlendFactor::Zero);
+const VEIL: BlendState = BlendState {
+    color: OVER.color,
+    alpha: mix(BlendFactor::Zero, BlendFactor::One).alpha,
+};
 
 fn build(
     device: &wgpu::Device,
@@ -301,8 +321,8 @@ impl Pipelines {
     ) -> wgpu::RenderPipeline {
         let look = [("EFFECTS", f64::from(u8::from(effects)))];
         let bloom = [("BLOOM_FIRST", 1.0)];
-        let blocks = vertex_layouts(false);
-        let actors = vertex_layouts(true);
+        let blocks = chunks::vertex_layouts();
+        let actors = actors::vertex_layouts();
         let star = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32];
         let stars = [Some(wgpu::VertexBufferLayout {
             array_stride: 16,
@@ -317,6 +337,7 @@ impl Pipelines {
         let samples = Some(&layouts.samples);
         let scene = Some(&layouts.scene);
         let source = Some(&layouts.source);
+        let bones = Some(&layouts.bones);
         let (nearer, farther) = (CompareFunction::Greater, CompareFunction::GreaterEqual);
         let surface = Recipe {
             vertex: "vs_block",
@@ -361,18 +382,31 @@ impl Pipelines {
             samples: 1,
             ..surface
         };
+        let actor = Recipe {
+            vertex: "vs_actor",
+            fragment: Some("fs_actor"),
+            groups: [globals, shadow, None, bones],
+            buffers: &actors,
+            cull: false,
+            ..surface
+        };
         let recipe = match pipe {
             Pipe::Solid => surface,
             Pipe::Cutout => Recipe {
                 fragment: Some("fs_cutout"),
                 ..surface
             },
-            Pipe::Actor => Recipe {
-                vertex: "vs_actor",
-                fragment: Some("fs_cutout"),
-                buffers: &actors,
-                cull: false,
-                ..surface
+            Pipe::Actor => actor,
+            Pipe::ActorBlend => Recipe {
+                fragment: Some("fs_actor_blend"),
+                blend: Some(VEIL),
+                ..actor
+            },
+            Pipe::ActorGlow => Recipe {
+                fragment: Some("fs_actor_glow"),
+                blend: Some(ADD),
+                depth: Some((false, nearer)),
+                ..actor
             },
             Pipe::Sky => Recipe {
                 fragment: Some("fs_sky"),
@@ -442,6 +476,8 @@ impl Pipelines {
             Pipe::CastCutout => cast,
             Pipe::CastActor => Recipe {
                 vertex: "vs_cast_actor",
+                fragment: Some("fs_cast_actor"),
+                groups: [globals, cascade, None, bones],
                 buffers: &actors,
                 ..cast
             },

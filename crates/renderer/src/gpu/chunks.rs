@@ -1,6 +1,5 @@
 use super::arena::{Arena, Spot};
 use super::frame::{Frame, FrameGlobals};
-use crate::mesh::Vertex;
 use crate::pack::{BlockVertex, PackedMesh};
 use rustc_hash::FxHashMap;
 use std::ops::Range;
@@ -25,7 +24,6 @@ pub struct RenderChunk {
 struct GpuChunk {
     mesh: Arc<PackedMesh>,
     blocks: Option<Spot>,
-    actors: Option<Spot>,
     order: Option<wgpu::Buffer>,
     ordered: Vec<Range<u32>>,
     sorted_from: [f64; 3],
@@ -61,13 +59,11 @@ pub(super) enum Layer {
     Solid,
     Cutout,
     Water,
-    Actors,
 }
 
 #[derive(Default)]
 pub(super) struct Batch {
     runs: Vec<(usize, Range<u32>)>,
-    actors: bool,
     pub(super) triangles: u64,
 }
 
@@ -103,7 +99,6 @@ impl Commands {
 pub(super) struct Chunks {
     live: FxHashMap<u64, GpuChunk>,
     blocks: Arena,
-    actors: Arena,
     commands: Vec<[u32; 5]>,
     command_buffer: Option<wgpu::Buffer>,
     stamp: u64,
@@ -111,6 +106,7 @@ pub(super) struct Chunks {
     index_quads: u32,
     instances: wgpu::Buffer,
     instance_room: usize,
+    places: Vec<[f32; 4]>,
     pub(super) placed: Vec<Placed>,
     pub(super) generation: u64,
     pub(super) uploaded_total: usize,
@@ -196,7 +192,6 @@ impl Chunks {
         Self {
             live: FxHashMap::default(),
             blocks: Arena::new("chunk blocks", size_of::<BlockVertex>(), usage),
-            actors: Arena::new("chunk actors", size_of::<Vertex>(), usage),
             commands: Vec::new(),
             command_buffer: None,
             stamp: 0,
@@ -204,6 +199,7 @@ impl Chunks {
             index_quads: quads,
             instances: instance_buffer(device, room),
             instance_room: room,
+            places: Vec::new(),
             placed: Vec::new(),
             generation: 0,
             uploaded_total: 0,
@@ -248,7 +244,7 @@ impl Chunks {
                 activity.queued = waiting.len() - index;
                 break;
             }
-            let quads = (chunk.mesh.blocks.len().max(chunk.mesh.actors.len()) / 4) as u32;
+            let quads = (chunk.mesh.blocks.len() / 4) as u32;
             if quads > self.index_quads {
                 self.index_quads = quads.next_power_of_two();
                 self.indices = quad_indices(device, self.index_quads);
@@ -256,7 +252,6 @@ impl Chunks {
             let shown_at = match self.live.remove(&chunk.id) {
                 Some(old) => {
                     self.blocks.release(old.blocks);
-                    self.actors.release(old.actors);
                     old.shown_at
                 }
                 None => chunk.fade_in.then_some(now),
@@ -266,9 +261,6 @@ impl Chunks {
                 blocks: self
                     .blocks
                     .store(device, queue, bytemuck::cast_slice(&mesh.blocks)),
-                actors: self
-                    .actors
-                    .store(device, queue, bytemuck::cast_slice(&mesh.actors)),
                 order: None,
                 ordered: Vec::new(),
                 sorted_from: [f64::INFINITY; 3],
@@ -295,7 +287,6 @@ impl Chunks {
         }
         for old in gone.iter().filter_map(|id| self.live.remove(id)) {
             self.blocks.release(old.blocks);
-            self.actors.release(old.actors);
         }
         if activity.uploaded > 0 || !gone.is_empty() {
             self.generation += 1;
@@ -314,7 +305,7 @@ impl Chunks {
         activity: &mut Activity,
     ) {
         let now = Instant::now();
-        let mut places: Vec<[f32; 4]> = Vec::with_capacity(self.live.len());
+        self.places.clear();
         self.placed.clear();
         self.commands.clear();
         if self.covered_at != Some(self.generation) {
@@ -337,7 +328,7 @@ impl Chunks {
             let within = distance <= view.far;
             self.placed.push(Placed {
                 id: *id,
-                slot: places.len() as u32,
+                slot: self.places.len() as u32,
                 distance,
                 visible: fade > 0.0 && shown && within && frame.sees(bounds.0, bounds.1),
                 settled: fade >= 1.0,
@@ -345,18 +336,27 @@ impl Chunks {
                 bounds,
             });
             activity.moving += usize::from(fade < 1.0 || chunk.left_at.is_some());
-            places.push([offset(0), offset(1) - rise, offset(2), fade]);
+            self.places
+                .push([offset(0), offset(1) - rise, offset(2), fade]);
         }
         if activity.moving > 0 {
             self.covered_at = None;
         }
         self.placed
             .sort_by(|left, right| left.distance.total_cmp(&right.distance));
-        if places.len() > self.instance_room {
-            self.instance_room = places.len().next_power_of_two();
+        if self.places.len() > self.instance_room {
+            self.instance_room = self.places.len().next_power_of_two();
             self.instances = instance_buffer(device, self.instance_room);
         }
-        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&places));
+        queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(&self.places));
+    }
+
+    pub(super) fn herds(&self) -> impl Iterator<Item = (&PackedMesh, [f32; 4])> {
+        self.placed.iter().filter_map(|placed| {
+            let mesh = &*self.live[&placed.id].mesh;
+            let place = self.places[placed.slot as usize];
+            (!mesh.mobs.is_empty() && place[3] > 0.0).then_some((mesh, place))
+        })
     }
 
     fn cover(&mut self, now: Instant, animated: bool) {
@@ -482,17 +482,10 @@ impl Chunks {
             }
             let chunk = &self.live[&placed.id];
             let mesh = &chunk.mesh;
-            let mut active: [bool; N] = std::array::from_fn(|at| {
+            let active: [bool; N] = std::array::from_fn(|at| {
                 let settled = wanted[at].1;
                 settled.is_none_or(|settled| settled == placed.settled)
             });
-            for at in 0..N {
-                if active[at] && wanted[at].0 == Layer::Actors {
-                    active[at] = false;
-                    let quads = mesh.actors.len() as u32 / 4;
-                    lists[at].add(chunk.actors.as_ref(), placed.slot, [0, quads]);
-                }
-            }
             if !active.contains(&true) {
                 continue;
             }
@@ -515,11 +508,8 @@ impl Chunks {
                 }
             }
         }
-        let mut at = 0;
         lists.map(|list| {
-            at += 1;
             let mut batch = Batch {
-                actors: wanted[at - 1].0 == Layer::Actors,
                 triangles: list.quads * 2,
                 ..Batch::default()
             };
@@ -553,13 +543,8 @@ impl Chunks {
     }
 
     pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, batch: &Batch) -> u64 {
-        let arena = if batch.actors {
-            &self.actors
-        } else {
-            &self.blocks
-        };
         for (page, range) in &batch.runs {
-            pass.set_vertex_buffer(0, arena.buffer(*page).slice(..));
+            pass.set_vertex_buffer(0, self.blocks.buffer(*page).slice(..));
             if let Some(buffer) = &self.command_buffer {
                 let offset = u64::from(range.start) * size_of::<[u32; 5]>() as u64;
                 pass.multi_draw_indexed_indirect(buffer, offset, range.end - range.start);
@@ -598,25 +583,13 @@ impl Chunks {
 pub(super) const BLOCK_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3, 1 => Unorm16x2, 2 => Unorm8x4, 3 => Unorm8x4, 4 => Unorm8x4
 ];
-pub(super) const ACTOR_ATTRIBUTES: [wgpu::VertexAttribute; 9] = wgpu::vertex_attr_array![
-    0 => Float32x3, 1 => Unorm8x4, 2 => Float32x2, 3 => Float32x3, 4 => Float32x3,
-    6 => Float32x3, 7 => Float32x4, 8 => Float32x4, 9 => Unorm8x4
-];
 const PLACE_ATTRIBUTES: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![5 => Float32x4];
 
-pub(super) fn vertex_layouts(actors: bool) -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
-    let vertices = if actors {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<Vertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &ACTOR_ATTRIBUTES,
-        }
-    } else {
-        wgpu::VertexBufferLayout {
-            array_stride: size_of::<BlockVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &BLOCK_ATTRIBUTES,
-        }
+pub(super) fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 2] {
+    let vertices = wgpu::VertexBufferLayout {
+        array_stride: size_of::<BlockVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &BLOCK_ATTRIBUTES,
     };
     let places = wgpu::VertexBufferLayout {
         array_stride: 16,
@@ -654,11 +627,8 @@ mod tests {
 
     #[test]
     fn vertex_attributes_match_the_packed_structs() {
-        let end = |attributes: &[wgpu::VertexAttribute]| {
-            let last = attributes.last().unwrap();
-            last.offset + last.format.size()
-        };
-        assert_eq!(end(&BLOCK_ATTRIBUTES), size_of::<BlockVertex>() as u64);
-        assert_eq!(end(&ACTOR_ATTRIBUTES), size_of::<Vertex>() as u64);
+        let last = BLOCK_ATTRIBUTES.last().unwrap();
+        let end = last.offset + last.format.size();
+        assert_eq!(end, size_of::<BlockVertex>() as u64);
     }
 }

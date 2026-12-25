@@ -79,22 +79,14 @@ pub struct ShPiece {
     pub base: PieceBase,
     pub entry_door: Door,
     pub kind: ShKind,
-    /// `hasPlacedChest` / `hasPlacedSpawner` as changed by `postProcess`.
-    pub flag: std::sync::atomic::AtomicBool,
 }
 
 impl ShPiece {
     pub fn new(base: PieceBase, entry_door: Door, kind: ShKind) -> Self {
-        let flag = match kind {
-            ShKind::ChestCorridor { chest } => chest,
-            ShKind::PortalRoom { spawner } => spawner,
-            _ => false,
-        };
         Self {
             base,
             entry_door,
             kind,
-            flag: std::sync::atomic::AtomicBool::new(flag),
         }
     }
 }
@@ -620,7 +612,6 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext) -> Option<Stub<'c>> {
 
 use super::build::{BlockSelector, PieceCtx};
 use chunker_data::blocks::BlockState;
-use std::sync::atomic::Ordering::Relaxed;
 
 /// `StrongholdPieces.SmoothStoneSelector`.
 struct SmoothStone {
@@ -727,7 +718,7 @@ impl ShPiece {
             cave_air: cave_air.s(),
         };
         match &self.kind {
-            ShKind::ChestCorridor { .. } => {
+            ShKind::ChestCorridor { chest } => {
                 ctx.generate_box_selector(b, 0, 0, 0, 4, 4, 6, true, random, &mut smooth);
                 small_door(ctx, b, self.entry_door, 1, 1, 0);
                 small_door(ctx, b, Door::Opening, 1, 1, 6);
@@ -753,8 +744,7 @@ impl ShPiece {
                 }
 
                 let chest_pos = b.world_pos(3, 2, 3);
-                if !self.flag.load(Relaxed) && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
-                    self.flag.store(true, Relaxed);
+                if !*chest && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
                     ctx.create_chest(b, random, 3, 2, 3, "minecraft:chests/stronghold_corridor");
                 }
             }

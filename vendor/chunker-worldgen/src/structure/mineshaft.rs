@@ -33,8 +33,6 @@ pub struct MsPiece {
     /// `MineshaftStructure.Type` ordinal: 0 normal, 1 mesa.
     pub mesa: bool,
     pub kind: MsKind,
-    /// `MineShaftCorridor.hasPlacedSpider` as changed by `postProcess`.
-    pub spider_placed: std::sync::atomic::AtomicBool,
 }
 
 impl super::start::Piece for MsPiece {
@@ -164,7 +162,6 @@ impl Gen<'_> {
                     direction: d,
                     two_floored: b.y_span() > 3,
                 },
-                spider_placed: Default::default(),
             })
         } else if selection >= 70 {
             let b = self.find_stairs(x, y, z, d)?;
@@ -172,7 +169,6 @@ impl Gen<'_> {
                 base: PieceBase::new(depth, b, Some(d)),
                 mesa,
                 kind: MsKind::Stairs,
-                spider_placed: Default::default(),
             })
         } else {
             let b = self.find_corridor(x, y, z, d)?;
@@ -192,7 +188,6 @@ impl Gen<'_> {
                     has_placed_spider: false,
                     num_sections,
                 },
-                spider_placed: Default::default(),
             })
         }
     }
@@ -458,7 +453,6 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, mesa: bool) -> Option<Stu
             kind: MsKind::Room {
                 entrances: Vec::new(),
             },
-            spider_placed: Default::default(),
         };
         let mut g = Gen {
             pieces: vec![room],
@@ -582,12 +576,11 @@ impl MsPiece {
                     if random.next_int_bounded(100) == 0 {
                         self.create_chest(ctx, random, 0, 0, z + 1);
                     }
-                    if *spider_corridor && !self.spider_placed.load(std::sync::atomic::Ordering::Relaxed) {
+                    if *spider_corridor && !ctx.piece_state(|s| s.spider) {
                         let new_z = z - 1 + random.next_int_bounded(3);
                         let pos = b.world_pos(1, 0, new_z);
                         if ctx.chunk_bb.is_inside(pos.x, pos.y, pos.z) && ctx.is_interior(b, 1, 0, new_z) {
-                            self.spider_placed
-                                .store(true, std::sync::atomic::Ordering::Relaxed);
+                            ctx.piece_state(|s| s.spider = true);
                             let spawner = ctx.bs("spawner").s();
                             ctx.region.set(pos, spawner, 2);
                             if let Some(be) = ctx.region.block_entity(pos)

@@ -1,7 +1,8 @@
+use crate::actors::MobSpot;
 use crate::mesh::Vertex;
 use crate::voxel::{GpuChunkMesh, GpuMesh, unit_byte};
 use bytemuck::{Pod, Zeroable};
-use mcseedr_core::{ATLAS_CELL, ATLAS_PAD, ATLAS_SIZE, AtlasImage, EQUIPMENT_ATLAS_BASE_Y};
+use mcseedr_core::{ATLAS_CELL, ATLAS_PAD, ATLAS_SIZE, AtlasImage, SHEET_TOP};
 use std::f32::consts::TAU;
 
 pub(crate) const KIND_PLAIN: u8 = 0;
@@ -13,6 +14,8 @@ pub(crate) const KIND_PLANT: u8 = 5;
 pub(crate) const KIND_LEAVES: u8 = 6;
 pub(crate) const KIND_GATEWAY: u8 = 7;
 pub(crate) const KIND_FAR: u8 = 8;
+pub(crate) const KIND_CULLED: u8 = 16;
+pub(crate) const KIND_GLOW: u8 = 17;
 pub(crate) const LEAF_SWAY: u8 = 30;
 pub(crate) const WATER_DEPTH_SPAN: f32 = 16.0;
 const SECTION_HEIGHT: f32 = 16.0;
@@ -59,7 +62,7 @@ pub struct PackedMesh {
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub blocks: Vec<BlockVertex>,
-    pub actors: Vec<Vertex>,
+    pub mobs: Vec<MobSpot>,
     pub sections: Vec<Section>,
     pub blend: [u32; 2],
     pub water_level: [f32; 2],
@@ -81,9 +84,7 @@ impl SolidTiles {
                     .all(|x| pixels.get(((y * atlas.width + x) * 4 + 3) as usize) == Some(&255))
             })
         };
-        let mut solid: Vec<bool> = (0..EQUIPMENT_ATLAS_BASE_Y / ATLAS_CELL * columns)
-            .map(opaque)
-            .collect();
+        let mut solid: Vec<bool> = (0..SHEET_TOP / ATLAS_CELL * columns).map(opaque).collect();
         for animation in &atlas.animations {
             let see_through = animation.frames.iter().any(|frame| {
                 let [width, height] = animation.size.map(|side| side as usize);
@@ -110,20 +111,11 @@ fn unit_word(value: f32) -> u16 {
     (value * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
-fn is_actor(vertex: &Vertex) -> bool {
-    vertex.anim_entity[0] > 0.5 || (vertex.anim > 21.5 && vertex.anim < 44.5)
-}
-
 fn kind_of(corners: &[Vertex]) -> u8 {
-    match corners[0].anim as i32 {
-        2 if corners[0].anim_pivot[2] > 0.5 => KIND_WATER_TOP,
-        2 => KIND_WATER_SIDE,
-        3 => KIND_LAVA,
-        50 => KIND_PORTAL,
-        51 => KIND_GATEWAY,
-        _ if corners.iter().all(|vertex| vertex.shade[2] == LEAF_SWAY) => KIND_LEAVES,
-        _ if corners.iter().any(|vertex| vertex.shade[2] != 0) => KIND_PLANT,
-        _ => KIND_PLAIN,
+    match corners[0].kind {
+        KIND_PLAIN if corners.iter().all(|vertex| vertex.shade[2] == LEAF_SWAY) => KIND_LEAVES,
+        KIND_PLAIN if corners.iter().any(|vertex| vertex.shade[2] != 0) => KIND_PLANT,
+        kind => kind,
     }
 }
 
@@ -131,9 +123,9 @@ fn pack_vertex(vertex: &Vertex, kind: u8) -> BlockVertex {
     let mut shade = vertex.shade;
     let mut flow = 0;
     if kind == KIND_WATER_TOP {
-        shade[2] = unit_byte(vertex.anim_pivot[0] / WATER_DEPTH_SPAN);
-        shade[3] = unit_byte(vertex.anim_pivot[1]);
-        let [x, z, _] = vertex.anim_parent;
+        shade[2] = unit_byte(vertex.water[0] / WATER_DEPTH_SPAN);
+        shade[3] = unit_byte(vertex.water[1]);
+        let [x, z] = vertex.flow;
         if x != 0.0 || z != 0.0 {
             flow = 1 + (z.atan2(x).rem_euclid(TAU) / TAU * 254.0).round() as u8;
         }
@@ -179,7 +171,6 @@ fn quads(mesh: &GpuMesh) -> impl Iterator<Item = [Vertex; 4]> + '_ {
 
 impl PackedMesh {
     pub fn new(mesh: &GpuChunkMesh, solid: &SolidTiles) -> Self {
-        let mut actors = Vec::new();
         let mut found: Vec<LayeredQuad> =
             Vec::with_capacity((mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) / 4);
         let mut add = |layer: Option<Layer>, corners: [Vertex; 4]| {
@@ -196,20 +187,16 @@ impl PackedMesh {
             found.push((layer, section, packed));
         };
         for corners in quads(&mesh.opaque) {
-            if is_actor(&corners[0]) {
-                actors.extend_from_slice(&corners);
-            } else if solid.covers(&corners) {
-                add(Some(Layer::Solid), corners);
-            } else {
-                add(Some(Layer::Cutout), corners);
-            }
+            let covers = solid.covers(&corners);
+            let layer = if covers { Layer::Solid } else { Layer::Cutout };
+            add(Some(layer), corners);
         }
         quads(&mesh.translucent).for_each(|corners| add(None, corners));
         Self {
             origin: mesh.origin,
             bounds_min: mesh.bounds_min,
             bounds_max: mesh.bounds_max,
-            actors,
+            mobs: mesh.mobs.clone(),
             ..Self::grouped(found, |_| 0)
         }
     }
@@ -264,16 +251,15 @@ impl PackedMesh {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.blocks.is_empty() && self.actors.is_empty()
+        self.blocks.is_empty() && self.mobs.is_empty()
     }
 
     pub fn triangle_count(&self) -> usize {
-        (self.blocks.len() + self.actors.len()) / 2
+        self.blocks.len() / 2
     }
 
     pub fn byte_size(&self) -> usize {
         std::mem::size_of_val(self.blocks.as_slice())
-            + std::mem::size_of_val(self.actors.as_slice())
     }
 }
 
@@ -281,11 +267,11 @@ impl PackedMesh {
 mod tests {
     use super::*;
 
-    fn square(y: f32, uv: f32, anim: f32) -> [Vertex; 4] {
+    fn square(y: f32, uv: f32, kind: u8) -> [Vertex; 4] {
         [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(|[x, z]| Vertex {
             position: [x, y, z],
             uv: [uv; 2],
-            anim,
+            kind,
             ..Vertex::default()
         })
     }
@@ -298,25 +284,19 @@ mod tests {
         tiles[0] = true;
         let tiles = SolidTiles(tiles);
         let mut mesh = GpuChunkMesh::default();
-        mesh.push(false, square(40.0, solid_uv, 0.0), true);
-        mesh.push(false, square(2.0, cutout_uv, 0.0), false);
-        mesh.push(false, square(3.0, solid_uv, 0.0), false);
-        let mut actor = square(1.0, 0.9, 0.0);
-        actor
-            .iter_mut()
-            .for_each(|vertex| vertex.anim_entity[0] = 1.0);
-        mesh.push(false, actor, false);
-        mesh.push(true, square(9.0, solid_uv, 0.0), false);
-        let mut water = square(8.0, solid_uv, 2.0);
+        mesh.push(false, square(40.0, solid_uv, KIND_PLAIN), true);
+        mesh.push(false, square(2.0, cutout_uv, KIND_PLAIN), false);
+        mesh.push(false, square(3.0, solid_uv, KIND_PLAIN), false);
+        mesh.push(true, square(9.0, solid_uv, KIND_PLAIN), false);
+        let mut water = square(8.0, solid_uv, KIND_WATER_TOP);
         for vertex in &mut water {
-            vertex.anim_pivot = [8.0, 1.0, 1.0];
-            vertex.anim_parent = [0.0, 1.0, 0.0];
+            vertex.water = [8.0, 1.0];
+            vertex.flow = [0.0, 1.0];
         }
         mesh.push(true, water, false);
         let packed = PackedMesh::new(&mesh, &tiles);
-        assert_eq!(packed.actors.len(), 4);
         assert_eq!(packed.blocks.len(), 20);
-        assert_eq!(packed.triangle_count(), 12);
+        assert_eq!(packed.triangle_count(), 10);
         let [low, high] = packed.sections[..] else {
             panic!("expected two sections");
         };

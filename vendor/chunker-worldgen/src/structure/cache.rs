@@ -23,6 +23,8 @@ pub struct StartCache {
     empty: ChunkStarts,
     pub min_y: i32,
     pub height: i32,
+    /// Changes to the pieces for jobs that decorate every chunk once.
+    pub piece_states: super::build::PieceStates,
 }
 
 /// A start referenced by a chunk (`structure_references`).
@@ -48,6 +50,7 @@ impl StartCache {
             empty: Arc::new(Vec::new()),
             min_y,
             height,
+            piece_states: Default::default(),
         }
     }
 

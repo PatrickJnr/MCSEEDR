@@ -2,27 +2,30 @@ mod disk_cache;
 mod display;
 mod environment;
 mod far;
+mod jvm;
+mod mobs;
 mod structures;
 mod textures;
+mod zoo;
 
 pub use disk_cache::{
     CHUNK_CACHE_REVISION, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, StructureCacheRequest,
     chunk_cache_key, jar_fingerprint, structure_cache_key,
 };
 pub use environment::EnvironmentColors;
+pub use mobs::MobTraits;
 pub use structures::ChunkArea;
 pub use textures::{
-    BlockAppearance, BlockTextures, EntityVariantTexture, Picture, StateAppearance,
-    entity_texture_path, equipment_texture_path, jar_pictures, legacy_block_name,
-    load_entity_variants,
+    BlockAppearance, BlockTextures, Picture, StateAppearance, jar_pictures, jar_words,
 };
+pub use zoo::{Motion, read_look};
 
+use mobs::{banner_look, mobs_of, spawner_look};
 use textures::is_invisible;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
-use chunker_nbt::Tag;
 use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
@@ -31,17 +34,17 @@ use chunker_worldgen::feature::{FeatureEnv, FeatureRegistry, Region as FeatureRe
 use chunker_worldgen::random_state::RandomState;
 use chunker_worldgen::registry::WorldgenRegistries;
 use chunker_worldgen::structure::StructureGenerator;
-use chunker_worldgen::structure::build::{decorate_step, writable_area};
+use chunker_worldgen::structure::build::{PieceStates, decorate_step, writable_area};
 use chunker_worldgen::structure::cache::{StartCache, beardifier, structures_nbt};
 use chunker_worldgen::structure::placement::{FrequencyReduction, PlacementKind, SpreadType};
 use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
 use mcseedr_core::{
-    BannerInfo, BannerPattern, BlockModel, BlockTraits, Cell, ChunkPos, Dimension, FLUID_FALLING,
-    ModelOffset, SKIP_VERTICAL_ONLY, Seed, SimpleEntity, StructureKind, TRAIT_FULL_BRIGHT,
-    TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY,
-    TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
+    BlockModel, BlockTraits, Cell, ChunkPos, Dimension, FLUID_FALLING, Mob, ModelOffset,
+    SKIP_VERTICAL_ONLY, Seed, StructureKind, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES,
+    TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid,
+    VoxelSource,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -111,7 +114,6 @@ pub struct BlockEntityEntry {
     pub y: i32,
     pub z: i32,
     pub kind: String,
-    pub banner: Option<BannerInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,7 +188,7 @@ pub struct ChunkData {
     pub surface_heights: Vec<i32>,
     pub models: Vec<Arc<BlockModel>>,
     pub block_entities: Vec<BlockEntityEntry>,
-    pub entities: Vec<SimpleEntity>,
+    pub mobs: Vec<Mob>,
 }
 
 impl ChunkData {
@@ -806,15 +808,8 @@ impl VoxelSource for ChunkData {
         self.models.get(id as usize).map(|model| model.as_ref())
     }
 
-    fn banner(&self, local_x: i32, y: i32, local_z: i32) -> Option<BannerInfo> {
-        self.block_entities
-            .iter()
-            .find(|entry| entry.x == local_x && entry.y == y && entry.z == local_z)
-            .and_then(|entry| entry.banner.clone())
-    }
-
-    fn entities(&self) -> &[SimpleEntity] {
-        &self.entities
+    fn mobs(&self) -> &[Mob] {
+        &self.mobs
     }
 }
 
@@ -1655,11 +1650,9 @@ fn radial_spawn_search(
 
 #[derive(Clone, Debug)]
 pub struct SurfaceTile {
-    pub base_block_x: i64,
-    pub base_block_z: i64,
     pub size: usize,
     pub columns: Vec<SurfaceColumn>,
-    pub entities: Vec<SimpleEntity>,
+    pub mobs: Vec<Mob>,
 }
 
 const TERRAIN_CACHE_CELLS: usize = 1024;
@@ -2060,40 +2053,13 @@ impl Java263Generator {
             depth: 0,
         };
         let mut columns = vec![fallback; side * side];
-        let mut entities = Vec::new();
+        let mut mobs = Vec::new();
+        let corner = [base_chunk_x, base_chunk_z].map(|chunk| (chunk * 16) as f64);
         let top_y = self.min_y + self.height - 1;
         for oz in 0..t {
             for ox in 0..t {
                 let chunk = &chunks[((oz + 2) * terrain_side + (ox + 2)) as usize];
-                for tag in &chunk.entities {
-                    let id = tag.get_str("id").unwrap_or("");
-                    let kind = id.strip_prefix("minecraft:").unwrap_or(id);
-                    if kind.is_empty() {
-                        continue;
-                    }
-                    let Some(pos) = tag.get_list("Pos") else {
-                        continue;
-                    };
-                    let px = pos.get(0).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-                    let py = pos.get(1).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-                    let pz = pos.get(2).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-                    if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
-                        continue;
-                    }
-                    let yaw = tag
-                        .get_list("Rotation")
-                        .and_then(|list| list.get(0))
-                        .and_then(Tag::as_f64)
-                        .unwrap_or(0.0) as f32;
-                    let collar = if kind == "cat" || kind == "wolf" {
-                        parse_collar(tag)
-                    } else {
-                        255
-                    };
-                    entities.push(parse_entity_look(
-                        tag, kind, px as f32, py as f32, pz as f32, yaw, 255, collar,
-                    ));
-                }
+                mobs.extend(chunk.entities.iter().flat_map(|tag| mobs_of(tag, corner)));
                 for z in 0..16 {
                     for x in 0..16 {
                         let world_x = (cx0 + ox) * 16 + x;
@@ -2178,11 +2144,9 @@ impl Java263Generator {
             }
         }
         Ok(SurfaceTile {
-            base_block_x: base_chunk_x * 16,
-            base_block_z: base_chunk_z * 16,
             size: side,
             columns,
-            entities,
+            mobs,
         })
     }
 
@@ -2219,6 +2183,7 @@ impl Java263Generator {
         work: impl Fn(&mut FeatureRegion),
     ) {
         let side = (size + 4) as usize;
+        let pieces = PieceStates::default();
         for dz in 0..size + 2 {
             for dx in 0..size + 2 {
                 let first = dz as usize * side + dx as usize;
@@ -2228,6 +2193,7 @@ impl Java263Generator {
                     .expect("a chunk and its neighbors are distinct");
                 let (cx, cz) = (cx0 + dx - 1, cz0 + dz - 1);
                 let mut region = FeatureRegion::new(&self.features, cx, cz, refs.into(), [true; 9]);
+                region.piece_states = pieces.clone();
                 work(&mut region);
             }
         }
@@ -2472,6 +2438,7 @@ impl Java263Generator {
         }
 
         let mut block_entities = Vec::new();
+        let mut mobs = Vec::new();
         let registry = &self.data.registries.blocks;
         for (&(bx, by, bz), tag) in &chunk.block_entities {
             if (bx >> 4) != cx || (bz >> 4) != cz {
@@ -2486,157 +2453,41 @@ impl Java263Generator {
             let Some(&palette_index) = blocks.get(index) else {
                 continue;
             };
-            let palette = block_palette.get(palette_index as usize);
-            let kind = palette.map(|entry| entry.name.clone()).unwrap_or_default();
-            let banner = palette.and_then(|entry| {
-                let raw = kind.strip_prefix("minecraft:").unwrap_or(&kind);
-                if !raw.ends_with("banner") {
-                    return None;
-                }
-                let wall = raw.ends_with("wall_banner");
-                let base_name = if wall {
-                    raw.strip_suffix("_wall_banner")
-                } else {
-                    raw.strip_suffix("_banner")
-                }?;
-                let base = dye_color_index(base_name)?;
-                let mut facing = 0u8;
-                let mut rotation = 0u8;
-                for (key, value) in registry.properties(BlockState(entry.state)) {
-                    if key == "facing" {
-                        facing = match value {
-                            "east" => 1,
-                            "south" => 2,
-                            "west" => 3,
-                            _ => 0,
-                        };
-                    } else if key == "rotation" {
-                        rotation = value.parse().unwrap_or(0);
-                    }
-                }
-                let mut patterns = Vec::new();
-                for layer in tag
-                    .get_list("patterns")
-                    .into_iter()
-                    .flat_map(|list| list.compounds())
-                {
-                    let Some(pattern) = layer.get_str("pattern").and_then(banner_pattern_index)
-                    else {
-                        continue;
+            let entry = block_palette.get(palette_index as usize);
+            let kind = entry.map(|entry| entry.name.clone()).unwrap_or_default();
+            if let Some(look) = banner_look(&kind, tag).or_else(|| spawner_look(&kind, tag)) {
+                let state = BlockState(entry.map_or(0, |entry| entry.state));
+                let mut yaw = 0.0;
+                for (key, value) in registry.properties(state) {
+                    yaw = match (key, value) {
+                        ("rotation", steps) => steps.parse().unwrap_or(0.0) * 22.5,
+                        ("facing", "west") => 90.0,
+                        ("facing", "north") => 180.0,
+                        ("facing", "east") => 270.0,
+                        _ => yaw,
                     };
-                    let color = layer
-                        .get_str("color")
-                        .and_then(dye_color_index)
-                        .or_else(|| {
-                            layer
-                                .get_i32("color")
-                                .and_then(|value| u8::try_from(value).ok())
-                                .filter(|value| *value < 16)
-                        })
-                        .unwrap_or(0);
-                    patterns.push(BannerPattern { pattern, color });
                 }
-                Some(BannerInfo {
-                    base,
-                    wall,
-                    facing,
-                    rotation,
-                    patterns,
-                })
-            });
+                mobs.push(Mob {
+                    look: look.into(),
+                    at: [local_x as f32 + 0.5, by as f32, local_z as f32 + 0.5],
+                    yaw,
+                });
+            }
             block_entities.push(BlockEntityEntry {
                 x: local_x as i32,
                 y: by,
                 z: local_z as i32,
                 kind,
-                banner,
             });
         }
-        let mut entities = Vec::new();
-        let mut biome_cache: HashMap<u16, BiomeEntry> = HashMap::new();
+        let corner = [chunk_x, chunk_z].map(|place| (place * 16) as f64);
         for tag in &chunk.entities {
-            let kind = tag
-                .get_str("id")
-                .unwrap_or("")
-                .strip_prefix("minecraft:")
-                .unwrap_or_else(|| tag.get_str("id").unwrap_or(""));
-            if kind.is_empty() {
-                continue;
-            }
-            let base_kind = kind.to_string();
-            let mut kind = base_kind.clone();
-            if kind == "villager" {
-                let profession = tag
-                    .get_compound("VillagerData")
-                    .and_then(|data| data.get_str("profession"))
-                    .unwrap_or("")
-                    .strip_prefix("minecraft:")
-                    .unwrap_or("");
-                if matches!(
-                    profession,
-                    "armorer"
-                        | "butcher"
-                        | "cartographer"
-                        | "cleric"
-                        | "farmer"
-                        | "fisherman"
-                        | "fletcher"
-                        | "leatherworker"
-                        | "librarian"
-                        | "mason"
-                        | "nitwit"
-                        | "shepherd"
-                        | "toolsmith"
-                        | "weaponsmith"
-                ) {
-                    kind = format!("villager_{profession}");
-                }
-            }
-            let Some(pos) = tag.get_list("Pos") else {
-                continue;
+            let inside = |mob: &Mob| {
+                [0, 2]
+                    .iter()
+                    .all(|axis| (0.0..16.0).contains(&mob.at[*axis]))
             };
-            let px = pos.get(0).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-            let py = pos.get(1).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-            let pz = pos.get(2).and_then(Tag::as_f64).unwrap_or(f64::NAN);
-            if !px.is_finite() || !py.is_finite() || !pz.is_finite() {
-                continue;
-            }
-            if (px.floor() as i64).div_euclid(16) != chunk_x
-                || (pz.floor() as i64).div_euclid(16) != chunk_z
-            {
-                continue;
-            }
-            let yaw = tag
-                .get_list("Rotation")
-                .and_then(|list| list.get(0))
-                .and_then(Tag::as_f64)
-                .unwrap_or(0.0) as f32;
-            let mut biome = 255u8;
-            if base_kind == "villager" {
-                let entry = self.biome_at_world(
-                    chunk,
-                    px.floor() as i32,
-                    py.floor() as i32,
-                    pz.floor() as i32,
-                    &mut biome_cache,
-                );
-                biome = villager_biome_type(&entry.name);
-            }
-            let collar = if base_kind == "cat" || base_kind == "wolf" {
-                parse_collar(tag)
-            } else {
-                255
-            };
-            entities.push(parse_entity_look(
-                tag,
-                &kind,
-                (px - (chunk_x * 16) as f64) as f32,
-                py as f32,
-                (pz - (chunk_z * 16) as f64) as f32,
-                yaw,
-                biome,
-                collar,
-            ));
+            mobs.extend(mobs_of(tag, corner).into_iter().filter(inside));
         }
         Ok(ChunkData {
             position: ChunkPos::new(chunk_x, chunk_z),
@@ -2650,7 +2501,7 @@ impl Java263Generator {
             surface_heights,
             models,
             block_entities,
-            entities,
+            mobs,
         })
     }
 }
@@ -2694,273 +2545,6 @@ fn place_bubble_columns(chunk: &mut ProtoChunk, registry: &chunker_data::blocks:
             }
         }
     }
-}
-
-fn villager_biome_type(name: &str) -> u8 {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    if name == "desert" {
-        0
-    } else if name == "jungle" || name == "sparse_jungle" || name == "bamboo_jungle" {
-        1
-    } else if name == "savanna" || name == "savanna_plateau" || name == "windswept_savanna" {
-        3
-    } else if name == "swamp" || name == "mangrove_swamp" {
-        5
-    } else if name == "taiga"
-        || name == "old_growth_pine_taiga"
-        || name == "old_growth_spruce_taiga"
-    {
-        6
-    } else if name.contains("snow") || name.contains("frozen") || name == "ice_spikes" {
-        4
-    } else if name == "plains" || name == "sunflower_plains" || name == "meadow" {
-        2
-    } else {
-        255
-    }
-}
-
-fn dye_color_index(name: &str) -> Option<u8> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    Some(match name {
-        "white" => 0,
-        "orange" => 1,
-        "magenta" => 2,
-        "light_blue" => 3,
-        "yellow" => 4,
-        "lime" => 5,
-        "pink" => 6,
-        "gray" => 7,
-        "light_gray" => 8,
-        "cyan" => 9,
-        "purple" => 10,
-        "blue" => 11,
-        "brown" => 12,
-        "green" => 13,
-        "red" => 14,
-        "black" => 15,
-        _ => return None,
-    })
-}
-
-fn nbt_bool(tag: &chunker_nbt::Compound, key: &str) -> bool {
-    matches!(tag.get(key), Some(Tag::Byte(value)) if *value != 0)
-        || tag.get_i32(key).is_some_and(|value| value != 0)
-}
-
-fn dye_name_index(name: &str) -> Option<u8> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let name = name
-        .strip_suffix("_carpet")
-        .or_else(|| name.strip_suffix("_wool"))
-        .unwrap_or(name);
-    dye_color_index(name)
-}
-
-fn item_code(id: &str) -> u8 {
-    let id = id.strip_prefix("minecraft:").unwrap_or(id);
-    if let Some(color) = dye_name_index(id)
-        && id.contains("carpet")
-    {
-        return 16 + color;
-    }
-    match id {
-        "iron_helmet" | "iron_chestplate" | "iron_leggings" | "iron_boots" => 1,
-        "golden_helmet" | "golden_chestplate" | "golden_leggings" | "golden_boots"
-        | "golden_axe" => 2,
-        "diamond_helmet" | "diamond_chestplate" | "diamond_leggings" | "diamond_boots" => 3,
-        "chainmail_helmet" | "chainmail_chestplate" | "chainmail_leggings" | "chainmail_boots" => 4,
-        "leather_helmet" | "leather_chestplate" | "leather_leggings" | "leather_boots" => 5,
-        "copper_helmet" | "copper_chestplate" | "copper_leggings" | "copper_boots" => 6,
-        "netherite_helmet" | "netherite_chestplate" | "netherite_leggings" | "netherite_boots" => 7,
-        "turtle_helmet" => 8,
-        "trident" => 11,
-        "fishing_rod" => 12,
-        "nautilus_shell" => 13,
-        "saddle" => 50,
-        "leather_horse_armor" => 80,
-        "copper_horse_armor" => 81,
-        "iron_horse_armor" => 82,
-        "golden_horse_armor" => 83,
-        "diamond_horse_armor" => 84,
-        "netherite_horse_armor" => 85,
-        "bow" => 14,
-        "crossbow" => 15,
-        "iron_sword" => 60,
-        "stone_axe" | "stone_sword" => 61,
-        "wooden_axe" => 62,
-        "diamond_pickaxe" => 63,
-        "stone_pickaxe" => 64,
-        "wooden_sword" => 65,
-        "diamond_sword" => 66,
-        "iron_pickaxe" => 67,
-        "wooden_pickaxe" => 68,
-        "oak_planks" => 69,
-        "torch" => 70,
-        "apple" => 71,
-        "bread" => 72,
-        "stick" => 73,
-        "iron_axe" => 74,
-        _ => 0,
-    }
-}
-
-fn equipment_id(tag: &chunker_nbt::Compound, slot: &str) -> Option<String> {
-    tag.get_compound("equipment")
-        .and_then(|equipment| equipment.get_compound(slot))
-        .and_then(|stack| stack.get_str("id"))
-        .map(str::to_string)
-}
-
-fn equipment_item(tag: &chunker_nbt::Compound, slot: &str) -> u8 {
-    equipment_id(tag, slot)
-        .map(|id| item_code(&id))
-        .unwrap_or(0)
-}
-
-fn variant_name_index(name: &str) -> Option<u8> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let index = match name {
-        "all_black" => 0,
-        "black" => 1,
-        "british_shorthair" => 2,
-        "calico" => 3,
-        "jellie" => 4,
-        "persian" => 5,
-        "ragdoll" => 6,
-        "red" => 7,
-        "siamese" => 8,
-        "tabby" => 9,
-        "white" => 10,
-        _ => return None,
-    };
-    Some(index)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn parse_entity_look(
-    tag: &chunker_nbt::Compound,
-    kind: &str,
-    x: f32,
-    y: f32,
-    z: f32,
-    yaw: f32,
-    biome: u8,
-    collar: u8,
-) -> SimpleEntity {
-    let mut entity = SimpleEntity::new(kind, x, y, z, yaw);
-    entity.biome = biome;
-    entity.collar = collar;
-    let variant_raw = tag
-        .get_i32("Variant")
-        .or_else(|| tag.get_i32("variant"))
-        .unwrap_or(0);
-    match kind {
-        "mooshroom" => {
-            entity.variant = if tag.get_i32("Type").unwrap_or(0) == 1
-                || tag
-                    .get_str("variant")
-                    .is_some_and(|value| value.contains("brown"))
-            {
-                1
-            } else {
-                0
-            };
-        }
-        "horse" => {
-            entity.variant = (variant_raw & 0xff) as u8;
-            entity.marking = ((variant_raw >> 8) & 0xff) as u8;
-        }
-        "llama" | "trader_llama" => {
-            entity.variant = (variant_raw & 3) as u8;
-            entity.strength = tag.get_i32("Strength").unwrap_or(1).clamp(0, 5) as u8;
-        }
-        "sheep" => {
-            entity.color = tag.get_i32("Color").unwrap_or(0).clamp(0, 15) as u8;
-            if nbt_bool(tag, "Sheared") {
-                entity.flags |= mcseedr_core::ENTITY_FLAG_SHEARED;
-            }
-        }
-        "rabbit" => {
-            entity.variant = match tag.get_i32("RabbitType").unwrap_or(0) {
-                1 => 1,
-                2 => 2,
-                3 => 3,
-                4 => 4,
-                5 => 5,
-                99 => 6,
-                _ => 0,
-            };
-        }
-        "parrot" => {
-            entity.variant = (variant_raw & 7).min(4) as u8;
-        }
-        "fox" => {
-            entity.variant = u8::from(
-                tag.get_str("Type")
-                    .is_some_and(|value| value.contains("snow"))
-                    || tag
-                        .get_str("variant")
-                        .is_some_and(|value| value.contains("snow")),
-            );
-        }
-        "panda" => {
-            entity.variant = tag.get_i32("MainGene").unwrap_or(0).clamp(0, 6) as u8;
-        }
-        "cat" => {
-            entity.variant = tag
-                .get_str("variant")
-                .or_else(|| tag.get_str("Variant"))
-                .and_then(variant_name_index)
-                .unwrap_or(1);
-        }
-        _ => {}
-    }
-    if tag.get_i32("Age").is_some_and(|age| age < 0) || nbt_bool(tag, "IsBaby") {
-        entity.flags |= mcseedr_core::ENTITY_FLAG_BABY;
-    }
-    if nbt_bool(tag, "Tame") || nbt_bool(tag, "tame") {
-        entity.flags |= mcseedr_core::ENTITY_FLAG_TAME;
-    }
-    if nbt_bool(tag, "Saddle") || nbt_bool(tag, "saddle") {
-        entity.flags |= mcseedr_core::ENTITY_FLAG_SADDLE;
-    }
-    if nbt_bool(tag, "Chest") || nbt_bool(tag, "chest") {
-        entity.flags |= mcseedr_core::ENTITY_FLAG_CHEST;
-    }
-    for (index, slot) in [
-        "head", "chest", "legs", "feet", "mainhand", "offhand", "body", "saddle",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        entity.equipment[index] = equipment_item(tag, slot);
-    }
-    for (index, slot) in ["mainhand", "offhand"].into_iter().enumerate() {
-        if let Some(id) = equipment_id(tag, slot) {
-            entity.held_items[index] = mcseedr_core::item_model_code(&id);
-        }
-    }
-    if entity.saddle() {
-        entity.equipment[7] = 50;
-    }
-    entity
-}
-
-fn parse_collar(tag: &chunker_nbt::Compound) -> u8 {
-    for key in ["CollarColor", "collar"] {
-        if let Some(value) = tag.get_i32(key)
-            && (0..16).contains(&value)
-        {
-            return value as u8;
-        }
-        if let Some(name) = tag.get_str(key)
-            && let Some(index) = dye_color_index(name)
-        {
-            return index;
-        }
-    }
-    255
 }
 
 #[cfg(test)]
@@ -3311,7 +2895,7 @@ mod tests {
             assert_eq!(cached.surface_heights, fresh.surface_heights);
             assert_eq!(cached.models, fresh.models);
             assert_eq!(cached.block_entities, fresh.block_entities);
-            assert_eq!(cached.entities, fresh.entities);
+            assert_eq!(cached.mobs, fresh.mobs);
             for y in fresh.min_y..fresh.min_y + fresh.height {
                 for z in 0..16 {
                     for x in 0..16 {
@@ -3404,42 +2988,11 @@ mod tests {
                 y: -63,
                 z: 7,
                 kind: "minecraft:white_wall_banner".to_string(),
-                banner: Some(BannerInfo {
-                    base: 0,
-                    wall: true,
-                    facing: 3,
-                    rotation: 0,
-                    patterns: vec![
-                        BannerPattern {
-                            pattern: 22,
-                            color: 9,
-                        },
-                        BannerPattern {
-                            pattern: 0,
-                            color: 15,
-                        },
-                    ],
-                }),
             }],
-            entities: vec![SimpleEntity {
-                kind: "cow".to_string(),
-                x: 1.0,
-                y: 2.0,
-                z: 3.0,
+            mobs: vec![Mob {
+                look: "cow[variant=cold]".into(),
+                at: [1.0, 2.0, 3.0],
                 yaw: 90.0,
-                biome: 255,
-                collar: 255,
-                variant: 0,
-                marking: 0,
-                color: 0,
-                flags: 0,
-                strength: 0,
-                equipment: [0; 8],
-                held_items: [0; 2],
-                held_use: [0.0; 2],
-                held_charge: [0; 2],
-                carried: 0,
-                age: 0.0,
             }],
         };
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
@@ -3479,8 +3032,7 @@ mod tests {
         assert_eq!(loaded.blocks, chunk.blocks);
         assert_eq!(loaded.block_palette, chunk.block_palette);
         assert_eq!(loaded.biome_palette, chunk.biome_palette);
-        assert_eq!(loaded.entities.len(), 1);
-        assert_eq!(loaded.entities[0].kind, "cow");
+        assert_eq!(loaded.mobs, chunk.mobs);
         assert_eq!(loaded.block_entities, chunk.block_entities);
         let stats = cache.stats();
         assert_eq!(stats.files, 1);
@@ -3868,14 +3420,14 @@ mod tests {
             let mut evokers = 0usize;
             let mut allays = 0usize;
             for chunk in [&hall, &outside] {
-                for entity in &chunk.entities {
-                    if entity.kind.contains("vindicator") {
+                for mob in &chunk.mobs {
+                    if mob.look.contains("vindicator") {
                         vindicators += 1;
                     }
-                    if entity.kind.contains("evoker") {
+                    if mob.look.contains("evoker") {
                         evokers += 1;
                     }
-                    if entity.kind.contains("allay") {
+                    if mob.look.contains("allay") {
                         allays += 1;
                     }
                 }
@@ -3884,39 +3436,58 @@ mod tests {
             assert!(evokers >= 1, "{name} evokers {evokers}");
             assert!(allays >= 8, "{name} allays {allays}");
             if name == "26.3" {
-                let near = |kind: &str, x: f32, z: f32| {
-                    hall.entities
-                        .iter()
-                        .chain(outside.entities.iter())
-                        .any(|e| {
-                            e.kind.contains(kind)
-                                && ((e.x + 23.0 * 16.0 - x).abs() < 0.01
-                                    || (e.x + 22.0 * 16.0 - x).abs() < 0.01)
-                                && ((e.z + 190.0 * 16.0 - z).abs() < 0.01
-                                    || (e.z + 189.0 * 16.0 - z).abs() < 0.01)
-                        })
+                let near = |chunk: &ChunkData, kind: &str, x: f32, z: f32| {
+                    let corner = [chunk.position.block_x(), chunk.position.block_z()];
+                    let gap =
+                        |at: f32, corner: i64, wanted: f32| (at + corner as f32 - wanted).abs();
+                    chunk.mobs.iter().any(|mob| {
+                        mob.look.starts_with(kind)
+                            && gap(mob.at[0], corner[0], x) < 0.01
+                            && gap(mob.at[2], corner[1], z) < 0.01
+                    })
                 };
-                assert!(near("vindicator", 375.5, 3049.5), "{name} hall vindicator");
-                assert!(near("evoker", 370.5, 3050.5), "{name} hall evoker");
-                assert!(near("allay", 357.5, 3035.5), "{name} outside allay");
-                let forest_entities = generator.generate(22, 187).unwrap();
-                let v1 = forest_entities.entities.iter().any(|e| {
-                    e.kind.contains("vindicator")
-                        && (e.x + 22.0 * 16.0 - 355.5).abs() < 0.01
-                        && (e.z + 187.0 * 16.0 - 3001.5).abs() < 0.01
-                });
-                let v2 = forest_entities.entities.iter().any(|e| {
-                    e.kind.contains("vindicator")
-                        && (e.x + 22.0 * 16.0 - 355.5).abs() < 0.01
-                        && (e.z + 187.0 * 16.0 - 3003.5).abs() < 0.01
-                });
-                let ev = forest_entities.entities.iter().any(|e| {
-                    e.kind.contains("evoker")
-                        && (e.x + 22.0 * 16.0 - 362.5).abs() < 0.01
-                        && (e.z + 187.0 * 16.0 - 3002.5).abs() < 0.01
-                });
-                assert!(v1 && v2 && ev, "{name} mansion entity positions");
+                let forest = generator.generate(22, 187).unwrap();
+                for (chunk, kind, x, z) in [
+                    (&hall, "vindicator", 375.5, 3049.5),
+                    (&hall, "evoker", 370.5, 3050.5),
+                    (&outside, "allay", 357.5, 3035.5),
+                    (&forest, "vindicator", 355.5, 3001.5),
+                    (&forest, "vindicator", 355.5, 3003.5),
+                    (&forest, "evoker", 362.5, 3002.5),
+                ] {
+                    assert!(near(chunk, kind, x, z), "{name} {kind} at {x} {z}");
+                }
             }
+        }
+    }
+
+    #[test]
+    fn tiles_do_not_depend_on_what_was_generated_before() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        for (dimension, tile_x, tile_z, mob) in [
+            (Dimension::Nether, -11, 3, "spawner/blaze"),
+            (Dimension::Overworld, 23, -54, "spawner/cave_spider"),
+        ] {
+            let fresh = data.generator(seed, dimension).unwrap();
+            let fresh = fresh.generate_tile(tile_x, tile_z).unwrap();
+            let used = data.generator(seed, dimension).unwrap();
+            for (dx, dz) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
+                used.generate_tile(tile_x + dx, tile_z + dz).unwrap();
+            }
+            let used = used.generate_tile(tile_x, tile_z).unwrap();
+            for (fresh, used) in fresh.iter().zip(&used) {
+                assert_eq!(fresh.blocks, used.blocks);
+                assert_eq!(fresh.block_entities, used.block_entities);
+                assert_eq!(fresh.mobs, used.mobs);
+            }
+            assert!(used.iter().flat_map(|c| &c.mobs).any(|m| *m.look == *mob));
         }
     }
 
@@ -4706,131 +4277,5 @@ mod tests {
     fn biome_entries_match_jar_effects_and_colormaps() {
         audit_biome_entries_against_jar("26.3");
         audit_biome_entries_against_jar("1.20.1");
-    }
-    #[test]
-    fn capture_reads_mooshroom_variant() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Type", 1i32);
-        assert_eq!(
-            parse_entity_look(&tag, "mooshroom", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
-            1
-        );
-    }
-
-    #[test]
-    fn capture_reads_horse_marking_and_saddle() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Variant", 4i32 | (2i32 << 8));
-        tag.insert("Saddle", true);
-        let entity = parse_entity_look(&tag, "horse", 0.0, 0.0, 0.0, 0.0, 255, 255);
-        assert_eq!(entity.variant, 4);
-        assert_eq!(entity.marking, 2);
-        assert!(entity.saddle());
-    }
-
-    #[test]
-    fn capture_reads_llama_variant_strength_and_carpet() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Variant", 2i32);
-        tag.insert("Strength", 4i32);
-        let mut equipment = chunker_nbt::Compound::new();
-        let mut stack = chunker_nbt::Compound::new();
-        stack.insert("id", "minecraft:red_carpet");
-        equipment.insert("body", stack);
-        tag.insert("equipment", equipment);
-        let entity = parse_entity_look(&tag, "trader_llama", 0.0, 0.0, 0.0, 0.0, 255, 255);
-        assert_eq!(entity.variant, 2);
-        assert_eq!(entity.strength, 4);
-        assert_eq!(entity.equipment[6], 16 + 14);
-    }
-
-    #[test]
-    fn capture_reads_sheep_colour_and_sheared() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Color", 12i32);
-        tag.insert("Sheared", true);
-        let entity = parse_entity_look(&tag, "sheep", 0.0, 0.0, 0.0, 0.0, 255, 255);
-        assert_eq!(entity.color, 12);
-        assert!(entity.sheared());
-    }
-
-    #[test]
-    fn capture_reads_wolf_collar_and_tame() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("CollarColor", 14i32);
-        tag.insert("Tame", true);
-        let collar = parse_collar(&tag);
-        let entity = parse_entity_look(&tag, "wolf", 0.0, 0.0, 0.0, 0.0, 255, collar);
-        assert_eq!(entity.collar, 14);
-        assert!(entity.tame());
-    }
-
-    #[test]
-    fn capture_reads_cat_variant_collar_and_tame() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("variant", "minecraft:calico");
-        tag.insert("CollarColor", 10i32);
-        tag.insert("Tame", true);
-        let collar = parse_collar(&tag);
-        let entity = parse_entity_look(&tag, "cat", 0.0, 0.0, 0.0, 0.0, 255, collar);
-        assert_eq!(entity.variant, 3);
-        assert_eq!(entity.collar, 10);
-        assert!(entity.tame());
-    }
-
-    #[test]
-    fn capture_reads_fox_type() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Type", "snow");
-        assert_eq!(
-            parse_entity_look(&tag, "fox", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
-            1
-        );
-    }
-
-    #[test]
-    fn capture_reads_panda_gene() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("MainGene", 6i32);
-        assert_eq!(
-            parse_entity_look(&tag, "panda", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
-            6
-        );
-    }
-
-    #[test]
-    fn capture_reads_rabbit_type() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("RabbitType", 3i32);
-        assert_eq!(
-            parse_entity_look(&tag, "rabbit", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
-            3
-        );
-    }
-
-    #[test]
-    fn capture_reads_parrot_colour() {
-        let mut tag = chunker_nbt::Compound::new();
-        tag.insert("Variant", 2i32);
-        assert_eq!(
-            parse_entity_look(&tag, "parrot", 0.0, 0.0, 0.0, 0.0, 255, 255).variant,
-            2
-        );
-    }
-
-    #[test]
-    fn capture_reads_equipment_and_held_item() {
-        let mut tag = chunker_nbt::Compound::new();
-        let mut equipment = chunker_nbt::Compound::new();
-        let mut axe = chunker_nbt::Compound::new();
-        axe.insert("id", "minecraft:iron_axe");
-        equipment.insert("mainhand", axe);
-        let mut helmet = chunker_nbt::Compound::new();
-        helmet.insert("id", "minecraft:iron_helmet");
-        equipment.insert("head", helmet);
-        tag.insert("equipment", equipment);
-        let entity = parse_entity_look(&tag, "vindicator", 0.0, 0.0, 0.0, 0.0, 255, 255);
-        assert_eq!(entity.equipment[4], 74);
-        assert_eq!(entity.equipment[0], 1);
     }
 }

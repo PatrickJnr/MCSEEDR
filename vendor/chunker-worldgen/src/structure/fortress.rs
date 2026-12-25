@@ -31,22 +31,11 @@ pub enum NfKind {
 pub struct NfPiece {
     pub base: PieceBase,
     pub kind: NfKind,
-    /// `isNeedingChest` (corridor turns) / `hasPlacedSpawner` (throne) as changed by `postProcess`.
-    pub flag: std::sync::atomic::AtomicBool,
 }
 
 impl NfPiece {
     pub fn new(base: PieceBase, kind: NfKind) -> Self {
-        let flag = match kind {
-            NfKind::SmallCorridorLeftTurn { chest } | NfKind::SmallCorridorRightTurn { chest } => chest,
-            NfKind::MonsterThrone { spawner } => spawner,
-            _ => false,
-        };
-        Self {
-            base,
-            kind,
-            flag: std::sync::atomic::AtomicBool::new(flag),
-        }
+        Self { base, kind }
     }
 }
 
@@ -449,7 +438,6 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext) -> Option<Stub<'c>> {
 // --- postProcess (bodies translated statement by statement from `NetherFortressPieces`) ----------
 
 use super::build::PieceCtx;
-use std::sync::atomic::Ordering::Relaxed;
 
 impl NfPiece {
     fn post_process_nf(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
@@ -1555,7 +1543,7 @@ impl NfPiece {
                     }
                 }
             }
-            NfKind::SmallCorridorLeftTurn { .. } => {
+            NfKind::SmallCorridorLeftTurn { chest } => {
                 ctx.generate_box(
                     b,
                     0,
@@ -1618,8 +1606,7 @@ impl NfPiece {
                 ctx.generate_box(b, 1, 3, 4, 1, 4, 4, we_fence, we_fence, false);
                 ctx.generate_box(b, 3, 3, 4, 3, 4, 4, we_fence, we_fence, false);
                 let chest_pos = b.world_pos(3, 2, 3);
-                if self.flag.load(Relaxed) && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
-                    self.flag.store(false, Relaxed);
+                if *chest && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
                     ctx.create_chest(b, random, 3, 2, 3, "minecraft:chests/nether_bridge");
                 }
 
@@ -1707,7 +1694,7 @@ impl NfPiece {
                     }
                 }
             }
-            NfKind::SmallCorridorRightTurn { .. } => {
+            NfKind::SmallCorridorRightTurn { chest } => {
                 ctx.generate_box(
                     b,
                     0,
@@ -1770,8 +1757,7 @@ impl NfPiece {
                 ctx.generate_box(b, 1, 3, 4, 1, 4, 4, we_fence, we_fence, false);
                 ctx.generate_box(b, 3, 3, 4, 3, 4, 4, we_fence, we_fence, false);
                 let chest_pos = b.world_pos(1, 2, 3);
-                if self.flag.load(Relaxed) && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
-                    self.flag.store(false, Relaxed);
+                if *chest && ctx.chunk_bb.is_inside(chest_pos.x, chest_pos.y, chest_pos.z) {
                     ctx.create_chest(b, random, 1, 2, 3, "minecraft:chests/nether_bridge");
                 }
 
@@ -2252,7 +2238,7 @@ impl NfPiece {
                     }
                 }
             }
-            NfKind::MonsterThrone { .. } => {
+            NfKind::MonsterThrone { spawner } => {
                 ctx.generate_box(b, 0, 2, 0, 6, 7, 7, ctx.bs("air"), ctx.bs("air"), false);
                 ctx.generate_box(
                     b,
@@ -2441,10 +2427,9 @@ impl NfPiece {
                 ctx.place_block(b, ctx.bs("nether_brick_fence").with("east", "true"), 2, 8, 8);
                 ctx.place_block(b, we_fence, 3, 8, 8);
                 ctx.place_block(b, ctx.bs("nether_brick_fence").with("west", "true"), 4, 8, 8);
-                if !self.flag.load(Relaxed) {
+                if !*spawner {
                     let pos = b.world_pos(3, 5, 5);
                     if ctx.chunk_bb.is_inside(pos.x, pos.y, pos.z) {
-                        self.flag.store(true, Relaxed);
                         let spawner = ctx.bs("spawner").s();
                         ctx.region.set(pos, spawner, 2);
                         if let Some(be) = ctx.region.block_entity(pos)

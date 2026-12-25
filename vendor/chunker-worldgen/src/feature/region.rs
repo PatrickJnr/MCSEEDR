@@ -35,6 +35,8 @@ pub struct Region<'a> {
     /// Structures referenced by the center chunk with their piece boxes
     /// (`structureManager().getStructureWithPieceAt`, used by spawn conditions).
     pub structure_pieces: Vec<(chunker_data::Identifier, Vec<BoundingBox>)>,
+    /// Structure pieces changed so far; regions of one job share a clone.
+    pub piece_states: crate::structure::build::PieceStates,
 }
 
 impl<'a> Region<'a> {
@@ -57,6 +59,7 @@ impl<'a> Region<'a> {
             random,
             log: None,
             structure_pieces: Vec::new(),
+            piece_states: Default::default(),
         }
     }
 

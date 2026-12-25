@@ -5,20 +5,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::McVersion;
 use mcseedr_core::cache::{default_jars_dir as core_jars_dir, exports_dir as core_export_dir};
 use mcseedr_core::{
-    Aspect, AtlasImage, AtlasMapping, CapabilityLevel, Dimension, Edition, Seed, VersionEntry,
-    VoxelBlock, default_cache_dir, find, for_edition, manifest_id,
+    ActorClip, Aspect, AtlasImage, AtlasMapping, CapabilityLevel, Dimension, Edition, Mob, Seed,
+    VersionEntry, VoxelBlock, default_cache_dir, find, for_edition, manifest_id,
 };
 use mcseedr_cubiomes::{CubiomesGenerator, GenFlags, GridPos, biome_color, shaded_relief_color};
-use mcseedr_java::{BlockTextures, Java263Data, SurfaceColumn, SurfaceTile};
-use png::{BitDepth, ColorType, Compression, Encoder};
+use mcseedr_java::{BlockTextures, Java263Data, Motion, SurfaceColumn, SurfaceTile};
+use mcseedr_renderer::{render_mob_from_above, write_png};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ const MAX_IMAGE_DIM: u32 = 16384;
 const MAX_IMAGE_PIXELS: u64 = 100_000_000;
 const SHALLOW_WATER: f32 = 0.5;
 const WATER_CLARITY: f32 = 0.86;
+const MOB_SCALE: usize = 6;
 const RELIEF: f32 = 0.035;
 
 #[derive(Clone, Debug)]
@@ -1165,7 +1166,8 @@ fn export_one<F: FnMut(ExportProgress)>(
         .min(total_tiles.max(1) as usize);
     let mut image = vec![0u8; width as usize * height as usize * 3];
     let mut heights = vec![0i32; blocks as usize * blocks as usize];
-    let (tx, rx) = mpsc::sync_channel::<(i64, i64, Result<(Vec<u8>, SurfaceTile), String>)>(
+    let mut figures = Vec::new();
+    let (tx, rx) = mpsc::sync_channel::<(i64, i64, Result<Drawn, String>)>(
         worker_count.saturating_mul(2).max(1),
     );
     let cancelled = std::sync::atomic::AtomicBool::new(false);
@@ -1190,7 +1192,11 @@ fn export_one<F: FnMut(ExportProgress)>(
                     };
                     let result = generator
                         .generate_surface_tile(base_cx, base_cz, tile_chunks, config.dimension)
-                        .map(|tile| (render_surface_tile(&tile, tile_cache), tile))
+                        .map(|tile| Drawn {
+                            pixels: render_surface_tile(&tile, tile_cache),
+                            figures: tile_cache.figures(&tile),
+                            tile,
+                        })
                         .map_err(|err| format!("{err:#}"));
                     if result.is_err() {
                         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1204,7 +1210,11 @@ fn export_one<F: FnMut(ExportProgress)>(
         drop(tx);
         for (base_cx, base_cz, result) in rx {
             match result {
-                Ok((pixels, tile)) => {
+                Ok(Drawn {
+                    pixels,
+                    figures: seen,
+                    tile,
+                }) => {
                     for (index, column) in tile.columns.iter().enumerate() {
                         let x = base_cx * 16 - origin_block_x + (index % tile.size) as i64;
                         let z = base_cz * 16 - origin_block_z + (index / tile.size) as i64;
@@ -1224,6 +1234,10 @@ fn export_one<F: FnMut(ExportProgress)>(
                         offset_x,
                         offset_y,
                     );
+                    figures.extend(seen.into_iter().map(|figure| Figure {
+                        at: [figure.at[0] + offset_x, figure.at[1] + offset_y],
+                        ..figure
+                    }));
                 }
                 Err(error) => {
                     if first_error.is_none() {
@@ -1253,6 +1267,9 @@ fn export_one<F: FnMut(ExportProgress)>(
         bail!("export stopped after {done_tiles}/{total_tiles} tiles");
     }
     shade_relief(&mut image, &heights, blocks as usize, scale as usize);
+    for figure in &figures {
+        figure.stamp(&mut image, width as usize);
+    }
     let out_path = resolve_output_path(config, version_id, &config.seed_text, all_mode);
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -1478,40 +1495,45 @@ fn composite_tile(
     }
 }
 
-pub fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()> {
-    let name = path
-        .file_name()
-        .map(|value| value.to_string_lossy().to_string())
-        .unwrap_or_else(|| "image.png".to_string());
-    let tmp = path.with_file_name(format!("{name}.tmp"));
-    let outcome: Result<()> = (|| {
-        let file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        let mut encoder = Encoder::new(BufWriter::new(file), width, height);
-        encoder.set_color(ColorType::Rgb);
-        encoder.set_depth(BitDepth::Eight);
-        encoder.set_compression(Compression::Fast);
-        let mut writer = encoder
-            .write_header()
-            .with_context(|| format!("writing PNG header for {}", tmp.display()))?;
-        writer
-            .write_image_data(rgb)
-            .with_context(|| format!("writing PNG pixels to {}", tmp.display()))?;
-        Ok(())
-    })();
-    if let Err(err) = outcome {
-        let _ = fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = mcseedr_core::paths::replace_file(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err).with_context(|| format!("moving {} into place", path.display()));
-    }
-    Ok(())
-}
-
 const TOP: usize = 2;
 
+struct Figure {
+    at: [i64; 2],
+    side: usize,
+    rgba: Vec<u8>,
+    clear: f32,
+}
+
+impl Figure {
+    fn stamp(&self, image: &mut [u8], width: usize) {
+        let height = image.len() / 3 / width;
+        for (index, [r, g, b, a]) in self.rgba.as_chunks::<4>().0.iter().enumerate() {
+            let x = usize::try_from(self.at[0] + (index % self.side) as i64);
+            let y = usize::try_from(self.at[1] + (index / self.side) as i64);
+            let (Ok(x), Ok(y)) = (x, y) else {
+                continue;
+            };
+            if x < width && y < height {
+                let part = f32::from(*a) / 255.0 * self.clear;
+                let pixel = &mut image[(y * width + x) * 3..][..3];
+                for (under, over) in pixel.iter_mut().zip([r, g, b]) {
+                    let (low, high) = (f32::from(*under), f32::from(*over));
+                    *under = (low + (high - low) * part).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+struct Drawn {
+    pixels: Vec<u8>,
+    figures: Vec<Figure>,
+    tile: SurfaceTile,
+}
+
 struct TileCache<'a> {
+    textures: &'a BlockTextures,
+    clips: Mutex<HashMap<Arc<str>, Option<Arc<ActorClip>>>>,
     atlas: &'a AtlasImage,
     mapping: AtlasMapping,
     pixels: Cow<'a, [u8]>,
@@ -1528,6 +1550,8 @@ impl<'a> TileCache<'a> {
         let pixels = atlas.mip_levels.get(level as usize);
         let pixels = pixels.map_or(&[][..], Vec::as_slice);
         Self {
+            textures,
+            clips: Mutex::default(),
             mapping: atlas.mapping(),
             pixels: if animate && level == 0 {
                 Cow::Owned(atlas.animated_pixels(pixels, time, true))
@@ -1539,6 +1563,44 @@ impl<'a> TileCache<'a> {
             scale,
             time,
         }
+    }
+
+    fn clip(&self, look: &Arc<str>) -> Option<Arc<ActorClip>> {
+        let mut clips = self.clips.lock().unwrap_or_else(PoisonError::into_inner);
+        let bake = || self.textures.mob_clip(look, Motion::Still).map(Arc::new);
+        clips.entry(look.clone()).or_insert_with(bake).clone()
+    }
+
+    fn figure(&self, tile: &SurfaceTile, mob: &Mob) -> Option<Figure> {
+        let [x, y, z] = mob.at;
+        let inside = |part: f32| (0.0..tile.size as f32).contains(&part);
+        if !inside(x) || !inside(z) {
+            return None;
+        }
+        let column = &tile.columns[z as usize * tile.size + x as usize];
+        let below = column.height - y.floor() as i32;
+        let clear = if below <= 0 {
+            1.0
+        } else if below <= column.depth {
+            SHALLOW_WATER * WATER_CLARITY.powi(below - 1)
+        } else {
+            return None;
+        };
+        let clip = self.clip(&mob.look)?;
+        let scale = self.scale as usize;
+        let (side, rgba) = render_mob_from_above(self.atlas, &clip, mob.yaw, scale.max(MOB_SCALE));
+        let at = [x, z].map(|part| (part * scale as f32).round() as i64 - side as i64 / 2);
+        Some(Figure {
+            at,
+            side,
+            rgba,
+            clear,
+        })
+    }
+
+    fn figures(&self, tile: &SurfaceTile) -> Vec<Figure> {
+        let figures = tile.mobs.iter().map(|mob| self.figure(tile, mob));
+        figures.flatten().collect()
     }
 
     fn texel(&self, tile: u16, at: [f32; 2]) -> [f32; 4] {
@@ -1604,23 +1666,6 @@ fn render_surface_tile(tile: &SurfaceTile, cache: &TileCache) -> Vec<u8> {
                 .copy_from_slice(&color.map(|channel| (channel * 255.0).round() as u8));
         }
     }
-    for entity in &tile.entities {
-        let px = ((entity.x - tile.base_block_x as f32) * scale as f32).floor() as i32;
-        let py = ((entity.z - tile.base_block_z as f32) * scale as f32).floor() as i32;
-        let radius = ((scale as f32 * 0.35).round() as i32).max(1);
-        let color = entity_marker_color(&entity.kind);
-        for dy in -radius..=radius {
-            for dx in -radius..=radius {
-                let x = px + dx;
-                let y = py + dy;
-                if x < 0 || y < 0 || x >= tile_px as i32 || y >= tile_px as i32 {
-                    continue;
-                }
-                let index = (y as usize * tile_px + x as usize) * 3;
-                out[index..index + 3].copy_from_slice(&color);
-            }
-        }
-    }
     out
 }
 
@@ -1640,24 +1685,10 @@ fn shade_relief(image: &mut [u8], heights: &[i32], blocks: usize, scale: usize) 
     }
 }
 
-fn entity_marker_color(kind: &str) -> [u8; 3] {
-    match mcseedr_core::animation_class(kind) {
-        mcseedr_core::AnimationClass::Walk => [232, 128, 64],
-        mcseedr_core::AnimationClass::Humanoid => [230, 64, 64],
-        mcseedr_core::AnimationClass::Swim => [64, 150, 235],
-        mcseedr_core::AnimationClass::Fly => [240, 220, 80],
-        mcseedr_core::AnimationClass::Sit => [80, 200, 120],
-        mcseedr_core::AnimationClass::Hop => [190, 120, 240],
-        mcseedr_core::AnimationClass::Crawl => [140, 90, 60],
-        mcseedr_core::AnimationClass::Float => [80, 220, 220],
-        mcseedr_core::AnimationClass::Idle => [220, 220, 220],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcseedr_core::{SimpleEntity, VoxelFluid};
+    use mcseedr_core::VoxelFluid;
 
     fn column(
         ground: VoxelBlock,
@@ -1730,10 +1761,8 @@ mod tests {
 
     fn tile(size: usize, columns: Vec<SurfaceColumn>) -> SurfaceTile {
         SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
             size,
-            entities: Vec::new(),
+            mobs: Vec::new(),
             columns,
         }
     }
@@ -1958,20 +1987,27 @@ mod tests {
     }
 
     #[test]
-    fn top_down_export_marks_entities_by_animation_class() {
+    fn top_down_export_draws_mobs_that_can_be_seen_from_above() {
         let Some(textures) = BlockTextures::load() else {
             return;
         };
-        let ground = column(textured(&textures, "grass_block"), None, None);
-        let mut scene = tile(2, vec![ground; 4]);
-        let empty = draw(&scene, &textures, 8);
-        scene.entities = vec![
-            SimpleEntity::new("cow", 0.5, 64.0, 0.5, 0.0),
-            SimpleEntity::new("zombie", 1.5, 64.0, 1.5, 0.0),
-        ];
-        let pixels = draw(&scene, &textures, 8);
-        assert_eq!(pixels[4 * 16 + 4], [232, 128, 64]);
-        assert_eq!(pixels[12 * 16 + 12], [230, 64, 64]);
-        assert_ne!(pixels, empty);
+        let sand = VoxelBlock::untextured([219, 207, 163], true, true, VoxelFluid::None);
+        let mut scene = tile(3, vec![column(sand, None, None); 9]);
+        let cow = |y: f32| Mob {
+            look: "cow".into(),
+            at: [1.5, y, 1.5],
+            yaw: 0.0,
+        };
+        scene.mobs = vec![cow(65.0), cow(20.0)];
+        let cache = TileCache::new(&textures, 16, 0.0, false);
+        let figures = cache.figures(&scene);
+        assert_eq!(figures.len(), 1);
+        let mut pixels = render_surface_tile(&scene, &cache);
+        figures[0].stamp(&mut pixels, 48);
+        let changed = |x: usize, y: usize| pixels[(y * 48 + x) * 3..][..3] != [219, 207, 163];
+        assert!(changed(24, 24) && !changed(2, 2) && !changed(8, 24));
+        let long = (0..48).filter(|y| changed(24, *y)).count();
+        let wide = (0..48).filter(|x| changed(*x, 24)).count();
+        assert!(long > wide + 6 && long > 24 && wide > 10, "{long} {wide}");
     }
 }

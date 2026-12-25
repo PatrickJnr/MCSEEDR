@@ -6,10 +6,31 @@ use chunker_data::blocks::{BlockId, BlockState};
 use super::StructureGenerator;
 use super::cache::Reference;
 use super::geom::{BlockPos, BoundingBox, Direction};
+use super::scattered::ScatteredLive;
 use super::start::{PieceBase, StructureStart};
 use crate::chunk::HeightmapKind;
 use crate::feature::Region;
 use crate::random::{RandomSource, WorldgenRandom};
+
+/// What `postProcess` changed on a piece so far. Vanilla mutates the piece object; the starts of
+/// a [`super::cache::StartCache`] are shared, so every job keeps the changes in its own
+/// [`PieceStates`] and its result does not depend on what was generated before.
+#[derive(Clone, Default)]
+pub struct PieceState {
+    /// `MineShaftCorridor.hasPlacedSpider`.
+    pub spider: bool,
+    /// Height, box and placed-chest flags of a scattered piece.
+    pub scattered: Option<ScatteredLive>,
+    /// Template position and shipwreck `heightAdjusted`.
+    pub template: Option<(BlockPos, bool)>,
+}
+
+/// Structure, start chunk and index of a piece.
+pub type PieceKey = (usize, i32, i32, usize);
+
+/// The changed pieces of one generation job.
+#[derive(Clone, Default)]
+pub struct PieceStates(std::sync::Arc<parking_lot::Mutex<rustc_hash::FxHashMap<PieceKey, PieceState>>>);
 
 /// Context of one `postProcess` call.
 pub struct PieceCtx<'r, 'a> {
@@ -23,6 +44,8 @@ pub struct PieceCtx<'r, 'a> {
     pub reference: BlockPos,
     /// `canBeReplaced` override (mineshafts): `placeBlock` keeps these blocks.
     pub keep: Vec<BlockId>,
+    /// The piece being placed.
+    pub piece: PieceKey,
 }
 
 /// `StructurePiece.BlockSelector`.
@@ -105,6 +128,17 @@ impl<'a> PieceCtx<'_, 'a> {
 }
 
 impl PieceCtx<'_, '_> {
+    /// The remembered changes of the piece being placed.
+    pub fn piece_state<R>(&self, f: impl FnOnce(&mut PieceState) -> R) -> R {
+        f(self
+            .region
+            .piece_states
+            .0
+            .lock()
+            .entry(self.piece)
+            .or_default())
+    }
+
     pub fn state(&self, block: BlockId) -> BlockState {
         self.region.env.blocks.block(block).default_state
     }
@@ -436,6 +470,24 @@ pub fn writable_area(region: &Region) -> BoundingBox {
 }
 
 impl StructureStart {
+    fn key(&self, index: usize) -> PieceKey {
+        (self.structure, self.chunk_x, self.chunk_z, index)
+    }
+
+    /// The scattered pieces as `postProcess` of this job changed them, with their piece boxes.
+    pub fn scattered(&self, states: &PieceStates) -> Vec<(BoundingBox, Option<ScatteredLive>)> {
+        let states = states.0.lock();
+        let live = |i| states.get(&self.key(i)).and_then(|s| s.scattered.clone());
+        self.pieces
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let live = live(i);
+                (live.as_ref().map_or(*p.bbox(), |l| l.bbox), live)
+            })
+            .collect()
+    }
+
     /// `StructureStart.placeInChunk`. `chunk_bb` is the decoration's writable area, shared by all
     /// starts of the chunk (ruined portals and nether fossils enlarge it, like vanilla).
     pub fn place_in_chunk(
@@ -456,9 +508,11 @@ impl StructureStart {
             chunk_bb: *chunk_bb,
             reference: BlockPos::new(c.x, center_bb.min_y, c.z),
             keep: Vec::new(),
+            piece: self.key(0),
         };
-        for p in &self.pieces {
+        for (i, p) in self.pieces.iter().enumerate() {
             if p.bbox().intersects(&ctx.chunk_bb) {
+                ctx.piece = self.key(i);
                 p.post_process(&mut ctx, random);
             }
         }
@@ -549,7 +603,8 @@ pub fn decorate_step(
     region.structure_pieces = references
         .iter()
         .map(|r| {
-            let boxes = r.start().pieces.iter().map(|p| p.current_bbox()).collect();
+            let pieces = r.start().scattered(&region.piece_states);
+            let boxes = pieces.into_iter().map(|(bbox, _)| bbox).collect();
             (reg.structures[r.structure].id.clone(), boxes)
         })
         .collect();

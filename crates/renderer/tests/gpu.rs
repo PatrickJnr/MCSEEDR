@@ -1,20 +1,26 @@
-use mcseedr_core::{BlockTraits, Dimension, VoxelBlock, VoxelFluid, VoxelSource};
+use mcseedr_core::{
+    ActorBox, ActorClip, ActorFinish, ActorLayer, ActorMesh, BlockTraits, Dimension, Mob,
+    VoxelBlock, VoxelFluid, VoxelSource,
+};
 use mcseedr_renderer::{
     Camera, Effects, FrameGlobals, GPU_FEATURES, GpuChunkMesh, GpuMeshOptions, Line, Motes,
     PackedMesh, RainColumn, RenderChunk, RenderOptions, SolidTiles, VoxelRenderer, mesh_gpu_chunk,
     render_gpu_meshes_rgba,
 };
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const SIZE: [u32; 2] = [320, 200];
+static TURN: Mutex<()> = Mutex::new(());
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: VoxelRenderer,
+    _turn: MutexGuard<'static, ()>,
 }
 
 fn gpu(effects: bool) -> Option<Gpu> {
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let options = wgpu::RequestAdapterOptions::default();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&options)) else {
@@ -34,6 +40,7 @@ fn gpu(effects: bool) -> Option<Gpu> {
         device,
         queue,
         renderer,
+        _turn: turn,
     })
 }
 
@@ -44,10 +51,18 @@ impl Gpu {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            let stats =
-                self.renderer
-                    .render(&self.device, &self.queue, &mut encoder, view, chunks, None);
-            assert!(stats.ready && stats.gpu_chunks == chunks.len());
+            let stats = self.renderer.render(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                view,
+                chunks,
+                None,
+                &|look| (&**look == "statue").then(statue),
+            );
+            let mobs = chunks.iter().flat_map(|chunk| &chunk.mesh.mobs);
+            let mobs = mobs.filter(|mob| &*mob.look == "statue").count();
+            assert!(stats.ready && stats.gpu_chunks == chunks.len() && stats.mobs == mobs);
             copied = self
                 .renderer
                 .copy_viewport_to_buffer(&self.device, &mut encoder);
@@ -68,6 +83,58 @@ impl Gpu {
     }
 }
 
+fn statue() -> Arc<ActorClip> {
+    let part = |part, low, size| ActorBox {
+        part,
+        uv: [0.0; 2],
+        low,
+        size,
+        grow: 0.0,
+        mirror: false,
+    };
+    let body = part(0, [-10.0, 0.0, -6.0], [20.0, 40.0, 12.0]);
+    let head = part(1, [-8.0, 0.0, -8.0], [16.0, 16.0, 16.0]);
+    let bone = |up: f32| {
+        [
+            [1.4, 0.0, 0.0, 0.0],
+            [0.0, 1.4, 0.0, up],
+            [0.0, 0.0, 1.4, 0.0],
+        ]
+    };
+    let layer = |finish, tint, bones| ActorLayer {
+        mesh: Arc::new(ActorMesh {
+            parts: 2,
+            faces: [&body, &head]
+                .iter()
+                .flat_map(|one| one.faces([64.0; 2]))
+                .collect(),
+        }),
+        bones,
+        sheet: [0, 0, 64, 64],
+        finish,
+        tints: vec![tint],
+        bright: false,
+        scroll: [0.0; 2],
+    };
+    let bones: Arc<[_]> = [bone(0.0), bone(3.5), bone(0.0), bone(4.5)].into();
+    let layers = vec![
+        layer(ActorFinish::Culled, [200, 60, 50, 255], bones.clone()),
+        layer(ActorFinish::Blend, [40, 200, 90, 128], bones),
+    ];
+    Arc::new(ActorClip::new(layers, 2, 1.0))
+}
+
+fn guests() -> &'static [Mob] {
+    static GUESTS: std::sync::OnceLock<[Mob; 2]> = std::sync::OnceLock::new();
+    GUESTS.get_or_init(|| {
+        ["statue", "nobody"].map(|look| Mob {
+            look: look.into(),
+            at: [4.5, 61.0, 4.0],
+            yaw: 30.0,
+        })
+    })
+}
+
 struct Yard;
 
 impl VoxelSource for Yard {
@@ -81,6 +148,10 @@ impl VoxelSource for Yard {
 
     fn height(&self) -> i32 {
         32
+    }
+
+    fn mobs(&self) -> &[Mob] {
+        guests()
     }
 
     fn voxel(&self, x: i32, y: i32, z: i32) -> Option<VoxelBlock> {
@@ -138,8 +209,10 @@ fn plain_look_matches_the_software_renderer() {
     };
     let mut view = overview();
     view.effects.enabled = false;
-    let mesh = yard();
+    let mut mesh = yard();
     let drawn = gpu.draw(&view, &[chunk(&mesh)]);
+    mesh.draw_mobs(0.0, [64.0; 2], &|look| (&**look == "statue").then(statue));
+    assert_eq!(mesh.translucent.vertices.len() % 4, 0);
     let [width, height] = SIZE.map(|side| side as usize);
     let expected = render_gpu_meshes_rgba(
         &[mesh],
@@ -260,6 +333,43 @@ fn every_look_draws_without_errors() {
             }
         }
     }
+}
+
+#[test]
+fn mobs_move_and_cast_shadows() {
+    let Some(mut gpu) = gpu(true) else {
+        return;
+    };
+    let mesh = yard();
+    let mut bare = mesh.clone();
+    bare.mobs.clear();
+    let mut view = overview();
+    let [shaded, lit] = [true, false].map(|shadows| {
+        let mut above = overview();
+        above.camera = Camera::look_at([8.0, 90.0, 9.0], [8.0, 60.0, 8.0], 40.0);
+        above.effects.shadows = shadows;
+        [&mesh, &bare].map(|mesh| gpu.draw(&above, &[chunk(mesh)]))
+    });
+    let cast = (0..lit[0].len()).filter(|at| {
+        let [with, without] = [&shaded[0], &shaded[1]].map(|frame| brightness(frame[*at]));
+        lit[0][*at] == lit[1][*at] && with < without - 0.05
+    });
+    assert!(cast.count() > 40);
+    let differ = |left: &[[u8; 4]], right: &[[u8; 4]]| {
+        let pairs = left.iter().zip(right);
+        pairs.filter(|(left, right)| left != right).count()
+    };
+    let still = gpu.draw(&view, &[chunk(&mesh)]);
+    view.animate = true;
+    view.water.wave_intensity = 0.0;
+    let mut frames = Vec::new();
+    for time in [10.0, 10.5] {
+        view.time = time;
+        frames.push(gpu.draw(&view, &[chunk(&mesh)]));
+    }
+    assert!(differ(&frames[0], &frames[1]) > 150);
+    let red = still.iter().filter(|[r, g, b, _]| *r > *g / 2 && *g > *b);
+    assert!(red.count() > 300);
 }
 
 #[test]

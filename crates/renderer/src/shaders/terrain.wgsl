@@ -17,19 +17,6 @@ struct BlockVertex {
     @location(5) place: vec4<f32>,
 };
 
-struct ActorVertex {
-    @location(0) position: vec3<f32>,
-    @location(1) color: vec4<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) code: vec3<f32>,
-    @location(4) pivot: vec3<f32>,
-    @location(6) parent: vec3<f32>,
-    @location(7) entity: vec4<f32>,
-    @location(8) params: vec4<f32>,
-    @location(9) shade: vec4<f32>,
-    @location(5) place: vec4<f32>,
-};
-
 struct Surface {
     @builtin(position) clip: vec4<f32>,
     @location(0) rel: vec3<f32>,
@@ -55,6 +42,19 @@ fn emit_surface(rel: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, shade: vec4<f32
     out.kind = kind;
     out.fade = fade;
     return out;
+}
+
+fn wind(rel: vec3<f32>, weight: f32) -> vec3<f32> {
+    if (!EFFECTS || weight <= 0.0 || globals.time.y < 0.5) {
+        return vec3<f32>(0.0);
+    }
+    let p = world_xz(rel) * WAVE_UNIT;
+    let t = globals.time.x;
+    let gust = 0.55 + 0.45 * sin(dot(p, vec2<f32>(21.0, 13.0)) - t * 0.7) * sin(dot(p, vec2<f32>(-9.0, 17.0)) - t * 0.43);
+    let force = weight * (0.10 + 0.22 * gust) * (1.0 + globals.weather.x * 0.9);
+    let lean = 0.35 * gust + 0.5 * sin(dot(p, vec2<f32>(410.0, 330.0)) - t * 2.3) + 0.25 * sin(dot(p, vec2<f32>(-890.0, 1310.0)) + rel.y * 0.9 - t * 4.1);
+    let cross_lean = 0.45 * sin(dot(p, vec2<f32>(-520.0, 470.0)) + rel.y * 0.6 - t * 1.9);
+    return vec3<f32>(lean * 0.86 + cross_lean * 0.5, -abs(lean) * 0.22 * weight, lean * 0.5 - cross_lean * 0.86) * force;
 }
 
 fn block_position(in: BlockVertex, kind: u32) -> vec3<f32> {
@@ -84,12 +84,6 @@ fn vs_block(in: BlockVertex) -> Surface {
 
 fn is_wall(face_shade: f32) -> bool {
     return face_shade > 0.55 && face_shade < 0.9;
-}
-
-@vertex
-fn vs_actor(in: ActorVertex) -> Surface {
-    let point = animated(in.position, in.code.x, in.pivot, in.parent, in.entity, in.params);
-    return emit_surface(point + in.place.xyz, in.uv, in.color, in.shade, in.code.yz, KIND_PLAIN, in.place.w);
 }
 
 fn surface_normal(rel: vec3<f32>) -> vec3<f32> {
@@ -167,16 +161,19 @@ struct Cutout {
     @builtin(sample_mask) mask: u32,
 };
 
-@fragment
-fn fs_cutout(in: Surface) -> Cutout {
-    let texel = sprite(in.uv);
+fn cut_out(in: Surface, texel: vec4<f32>, limit: f32) -> Cutout {
     let edge = max(fwidth(texel.a), 1e-4);
-    let coverage = clamp((texel.a - 0.5) / edge + 0.5, 0.0, 1.0) * in.fade;
+    let coverage = clamp((texel.a - limit) / edge + 0.5, 0.0, 1.0) * in.fade;
     let mask = cover_mask(coverage, in.clip.xy);
     if (mask == 0u) {
         discard;
     }
     return Cutout(terrain_colour(in, texel), mask);
+}
+
+@fragment
+fn fs_cutout(in: Surface) -> Cutout {
+    return cut_out(in, sprite(in.uv), 0.5);
 }
 
 const PORTAL_COLORS = array<vec3<f32>, 16>(

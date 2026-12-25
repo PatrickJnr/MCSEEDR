@@ -107,16 +107,3 @@ pub(super) fn png_buffer_size(reader: &png::Reader<Cursor<&[u8]>>) -> Option<usi
         .output_buffer_size()
         .filter(|size| *size <= PNG_MAX_BUFFER)
 }
-
-pub(super) fn decode_png_fit(bytes: &[u8], target: usize) -> Option<(Vec<u8>, u32, u32)> {
-    let (width, height, pixels) = decode_png_raw(bytes)?;
-    let mut out = Vec::with_capacity(target * target * 4);
-    for y in 0..target {
-        let sy = y * height / target;
-        for x in 0..target {
-            let src = (sy * width + x * width / target) * 4;
-            out.extend_from_slice(&pixels[src..src + 4]);
-        }
-    }
-    Some((out, width as u32, height as u32))
-}

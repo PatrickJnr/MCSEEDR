@@ -1,20 +1,20 @@
+use crate::actors::MobSpot;
 use crate::camera::Camera;
-use crate::mesh::Vertex;
 use crate::raster::{RenderOptions, RgbaRenderResult, render_gpu_meshes_rgba};
-use crate::voxel::{GpuChunkMesh, quad, unit_byte};
-use mcseedr_core::AtlasImage;
-use std::f32::consts::{PI, TAU};
+use crate::voxel::GpuChunkMesh;
+use mcseedr_core::{ActorBox, ActorClip, ActorFinish, ActorLayer, ActorMesh, AtlasImage, Bone};
+use std::f32::consts::TAU;
 use std::io::Cursor;
+use std::sync::Arc;
 
-const PLAYER_SCALE: f32 = 0.9375 / 16.0;
+const SCALE: f32 = 0.9375;
 const FEET: f32 = 24.016;
 const WALK_SPEED: f32 = 0.8628;
 const CAPE_LEAN: f32 = 86.34;
-const STEPS: f32 = 15.54;
-const LAMPS: [[f32; 3]; 2] = [
-    [0.161_69, 0.808_45, -0.565_92],
-    [-0.161_69, 0.808_45, 0.565_92],
-];
+const LOOP_SECONDS: f32 = 14.0;
+const LOOP_FRAMES: usize = 840;
+const STEPS: f32 = 26.0;
+const FLAPS: f32 = 35.0;
 
 #[derive(Clone, Debug)]
 pub struct PlayerSkin {
@@ -31,18 +31,11 @@ pub struct PlayerCape {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerPose {
     pub slim: bool,
     pub idle: bool,
     pub walk: bool,
-    pub time: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PlayerSheet {
-    Skin,
-    Cape,
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
@@ -160,10 +153,6 @@ fn product(a: Turn, b: Turn) -> Turn {
     })
 }
 
-fn turned(turn: &Turn, point: [f32; 3]) -> [f32; 3] {
-    std::array::from_fn(|row| (0..3).map(|col| turn[row][col] * point[col]).sum())
-}
-
 fn turn_x(angle: f32) -> Turn {
     let (s, c) = angle.sin_cos();
     [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
@@ -194,240 +183,151 @@ fn cape_turn(lean: f32, flap: f32, side: f32) -> Turn {
     )
 }
 
-fn lamp_shade(normal: [f32; 3]) -> f32 {
-    let light: f32 = LAMPS
-        .iter()
-        .map(|lamp| (0..3).map(|axis| lamp[axis] * normal[axis]).sum::<f32>())
-        .map(|light| light.max(0.0))
-        .sum();
-    (0.4 + 0.6 * light).min(1.0)
-}
-
-#[derive(Clone, Copy)]
-struct Limb {
-    sheet: PlayerSheet,
-    uv: [f32; 2],
-    low: [f32; 3],
-    size: [f32; 3],
-    grow: f32,
-    mirror: bool,
-    at: [f32; 3],
-    turn: Turn,
-}
-
-impl Limb {
-    fn faces(&self) -> [[([f32; 3], [f32; 2]); 4]; 6] {
-        let [w, h, d] = self.size;
-        let [u, v] = self.uv;
-        let low = self.low.map(|value| value - self.grow);
-        let high: [f32; 3] =
-            std::array::from_fn(|axis| self.low[axis] + self.size[axis] + self.grow);
-        let (left, right) = if self.mirror {
-            (high[0], low[0])
-        } else {
-            (low[0], high[0])
-        };
-        let corner = |bits: [u8; 3]| {
-            [
-                if bits[0] == 1 { right } else { left },
-                if bits[1] == 1 { high[1] } else { low[1] },
-                if bits[2] == 1 { high[2] } else { low[2] },
-            ]
-        };
-        let (side, front, back) = (u + d, u + d + w, u + d + w + d);
-        let face = |corners: [[u8; 3]; 4], [u0, v0, u1, v1]: [f32; 4]| {
-            let [a, b, c, e] = corners.map(corner);
-            [(a, [u1, v0]), (b, [u0, v0]), (c, [u0, v1]), (e, [u1, v1])]
-        };
-        [
-            face(
-                [[1, 0, 1], [0, 0, 1], [0, 0, 0], [1, 0, 0]],
-                [side, v, front, v + d],
-            ),
-            face(
-                [[1, 1, 0], [0, 1, 0], [0, 1, 1], [1, 1, 1]],
-                [front, v + d, front + w, v],
-            ),
-            face(
-                [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
-                [u, v + d, side, v + d + h],
-            ),
-            face(
-                [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]],
-                [side, v + d, front, v + d + h],
-            ),
-            face(
-                [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]],
-                [front, v + d, back, v + d + h],
-            ),
-            face(
-                [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
-                [back, v + d, back + w, v + d + h],
-            ),
-        ]
-    }
-}
-
-fn limbs(legacy: bool, cape: bool, pose: PlayerPose) -> Vec<Limb> {
-    let PlayerPose {
-        slim,
-        idle,
-        walk,
-        time,
-    } = pose;
-    let speed = if walk { WALK_SPEED } else { 0.0 };
-    let phase = time * speed * 20.0 * 0.6662;
-    let swing = phase.cos() * speed;
-    let ticks = time * 20.0;
-    let bob = if idle { 1.0 } else { 0.0 };
-    let lift = bob * ((ticks * 0.09).cos() * 0.05 + 0.05);
-    let sway = bob * (ticks * 0.067).sin() * 0.05;
-    let look = [
-        bob * (time * 0.55).sin() * 0.08,
-        bob * (time * 0.8).sin() * 0.35,
-        0.0,
-    ];
-    let head = turn_part(look);
-    let still = turn_part([0.0; 3]);
-    let right_arm = turn_part([sway - swing, 0.0, lift]);
-    let left_arm = turn_part([swing - sway, 0.0, -lift]);
-    let right_leg = turn_part([swing * 1.4, 0.005, 0.005]);
-    let left_leg = turn_part([-swing * 1.4, -0.005, -0.005]);
-    let wide = if slim { 3.0 } else { 4.0 };
-    let base = Limb {
-        sheet: PlayerSheet::Skin,
-        uv: [0.0; 2],
-        low: [0.0; 3],
-        size: [0.0; 3],
-        grow: 0.0,
-        mirror: false,
-        at: [0.0; 3],
-        turn: still,
+fn bone(turn: Turn, [x, y, z]: [f32; 3]) -> Bone {
+    let along = |row: usize, sign: f32, move_by: f32| {
+        let [a, b, c] = turn[row].map(|value| value * SCALE * sign);
+        [a, b, c, move_by * SCALE / 16.0]
     };
-    let limb = |uv, low, size, at, turn| Limb {
-        uv,
-        low,
-        size,
-        at,
-        turn,
-        ..base
-    };
-    let over = |inner: Limb, uv, grow| Limb { uv, grow, ..inner };
-    let skull = limb(
-        [0.0, 0.0],
-        [-4.0, -8.0, -4.0],
-        [8.0, 8.0, 8.0],
-        [0.0; 3],
-        head,
-    );
-    let body = limb(
-        [16.0, 16.0],
-        [-4.0, 0.0, -2.0],
-        [8.0, 12.0, 4.0],
-        [0.0; 3],
-        still,
-    );
-    let arm = [wide, 12.0, 4.0];
-    let right = limb(
-        [40.0, 16.0],
-        [1.0 - wide, -2.0, -2.0],
-        arm,
-        [-5.0, 2.0, 0.0],
-        right_arm,
-    );
-    let left = limb(
-        [32.0, 48.0],
-        [-1.0, -2.0, -2.0],
-        arm,
-        [5.0, 2.0, 0.0],
-        left_arm,
-    );
-    let leg = [4.0, 12.0, 4.0];
-    let hip = [-2.0, 0.0, -2.0];
-    let right_foot = limb([0.0, 16.0], hip, leg, [-1.9, 12.0, 0.0], right_leg);
-    let left_foot = limb([16.0, 48.0], hip, leg, [1.9, 12.0, 0.0], left_leg);
-    let mut limbs = vec![skull, body, right, right_foot];
-    if legacy {
-        let mirrored = |inner: Limb, uv| Limb {
-            uv,
-            mirror: true,
-            ..inner
-        };
-        limbs.push(mirrored(left, right.uv));
-        limbs.push(mirrored(left_foot, right_foot.uv));
+    [
+        along(0, 1.0, x),
+        along(1, -1.0, FEET - y),
+        along(2, -1.0, -z),
+    ]
+}
+
+fn body_bones(pose: PlayerPose, part: f32) -> [Bone; 6] {
+    let cycle = |count: f32| TAU * count * part;
+    let breath = if pose.idle { 1.0 } else { 0.0 };
+    let speed = if pose.walk { WALK_SPEED } else { 0.0 };
+    let swing = cycle(STEPS).cos() * speed;
+    let lift = breath * (cycle(4.0).cos() * 0.05 + 0.05);
+    let sway = breath * cycle(3.0).sin() * 0.05;
+    let look = [cycle(1.0).sin() * 0.08, cycle(2.0).sin() * 0.35, 0.0];
+    [
+        (look.map(|angle| angle * breath), [0.0; 3]),
+        ([0.0; 3], [0.0; 3]),
+        ([sway - swing, 0.0, lift], [-5.0, 2.0, 0.0]),
+        ([swing - sway, 0.0, -lift], [5.0, 2.0, 0.0]),
+        ([swing * 1.4, 0.005, 0.005], [-1.9, 12.0, 0.0]),
+        ([-swing * 1.4, -0.005, -0.005], [1.9, 12.0, 0.0]),
+    ]
+    .map(|(turn, at)| bone(turn_part(turn), at))
+}
+
+fn cape_bone(pose: PlayerPose, part: f32) -> Bone {
+    let (lean, flap) = if pose.walk {
+        (CAPE_LEAN, (TAU * FLAPS * part).sin() * 3.2)
     } else {
-        limbs.extend([
-            left,
-            left_foot,
-            over(body, [16.0, 32.0], 0.25),
-            over(right, [40.0, 32.0], 0.25),
-            over(left, [48.0, 48.0], 0.25),
-            over(right_foot, [0.0, 32.0], 0.25),
-            over(left_foot, [0.0, 48.0], 0.25),
-        ]);
-    }
-    limbs.push(over(skull, [32.0, 0.0], 0.5));
-    if cape {
-        let (lean, flap) = if walk {
-            (CAPE_LEAN, (time * STEPS % TAU).sin() * 3.2)
-        } else {
-            (0.0, 0.0)
-        };
-        limbs.push(Limb {
-            sheet: PlayerSheet::Cape,
-            ..limb(
-                [0.0, 0.0],
-                [-5.0, 0.0, -1.0],
-                [10.0, 16.0, 1.0],
-                [0.0, 0.0, 2.0],
-                cape_turn(lean, flap, 0.0),
-            )
-        });
-    }
-    limbs
+        (0.0, 0.0)
+    };
+    bone(cape_turn(lean, flap, 0.0), [0.0, 0.0, 2.0])
 }
 
-pub fn player_quads(
-    legacy: bool,
-    cape: bool,
-    pose: PlayerPose,
-    yaw_deg: f32,
-    uv_of: impl Fn(PlayerSheet, [f32; 2]) -> [f32; 2],
-) -> Vec<[Vertex; 4]> {
-    let facing = turn_y(PI - yaw_deg.to_radians());
-    let stand = |[x, y, z]: [f32; 3]| turned(&facing, [-x, y, z]);
-    limbs(legacy, cape, pose)
-        .iter()
-        .flat_map(|limb| {
-            limb.faces().map(|face| {
-                let corners = face.map(|(point, _)| {
-                    let [x, y, z] = turned(&limb.turn, point);
-                    let [dx, dy, dz] = limb.at;
-                    stand([x + dx, FEET - y - dy, z + dz]).map(|value| value * PLAYER_SCALE)
-                });
-                let side = |from: usize, to: usize| -> [f32; 3] {
-                    std::array::from_fn(|axis| corners[to][axis] - corners[from][axis])
-                };
-                let ([ax, ay, az], [bx, by, bz]) = (side(0, 1), side(0, 3));
-                let normal = [by * az - ay * bz, bz * ax - az * bx, bx * ay - ax * by];
-                let length = normal.iter().map(|value| value * value).sum::<f32>().sqrt();
-                let sign = if limb.mirror { -1.0 } else { 1.0 };
-                let normal = normal.map(|value| value * sign / length.max(1.0e-9));
-                let base = Vertex {
-                    shade: [unit_byte(lamp_shade(normal)), 255, 0, 0],
-                    ..Vertex::default()
-                };
-                quad(corners, face.map(|(_, uv)| uv_of(limb.sheet, uv)), base)
-            })
-        })
-        .collect()
+fn skin_boxes(legacy: bool, slim: bool) -> [Vec<ActorBox>; 2] {
+    let wide = if slim { 3.0 } else { 4.0 };
+    let shapes = [
+        ([-4.0, -8.0, -4.0], [8.0, 8.0, 8.0]),
+        ([-4.0, 0.0, -2.0], [8.0, 12.0, 4.0]),
+        ([1.0 - wide, -2.0, -2.0], [wide, 12.0, 4.0]),
+        ([-1.0, -2.0, -2.0], [wide, 12.0, 4.0]),
+        ([-2.0, 0.0, -2.0], [4.0, 12.0, 4.0]),
+        ([-2.0, 0.0, -2.0], [4.0, 12.0, 4.0]),
+    ];
+    let boxes = |sheet: &[(u16, [f32; 2])], grow: f32| {
+        let boxes = sheet.iter().map(|(part, uv)| {
+            let (low, size) = shapes[usize::from(*part)];
+            ActorBox {
+                part: *part,
+                uv: *uv,
+                low,
+                size,
+                grow: if *part == 0 { grow * 2.0 } else { grow },
+                mirror: legacy && matches!(part, 3 | 5),
+            }
+        });
+        boxes.collect()
+    };
+    let (head, body) = ((0, [0.0, 0.0]), (1, [16.0, 16.0]));
+    let (arm, leg) = ([40.0, 16.0], [0.0, 16.0]);
+    if legacy {
+        let inner = [head, body, (2, arm), (3, arm), (4, leg), (5, leg)];
+        return [boxes(&inner, 0.0), boxes(&[(0, [32.0, 0.0])], 0.25)];
+    }
+    let inner = [
+        head,
+        body,
+        (2, arm),
+        (3, [32.0, 48.0]),
+        (4, leg),
+        (5, [16.0, 48.0]),
+    ];
+    let outer = [
+        (0, [32.0, 0.0]),
+        (1, [16.0, 32.0]),
+        (2, [40.0, 32.0]),
+        (3, [48.0, 48.0]),
+        (4, [0.0, 32.0]),
+        (5, [0.0, 48.0]),
+    ];
+    [boxes(&inner, 0.0), boxes(&outer, 0.25)]
+}
+
+pub fn player_clip(legacy: bool, cape: bool, pose: PlayerPose, corner: [u32; 2]) -> ActorClip {
+    let frames = if pose.idle || pose.walk {
+        LOOP_FRAMES
+    } else {
+        1
+    };
+    let parts = (0..frames).map(|frame| frame as f32 / frames as f32);
+    let [left, top] = corner;
+    let layer = |boxes: &[ActorBox], bones: &Arc<[Bone]>, sheet: [u32; 4], finish| {
+        let size = [sheet[2], sheet[3]].map(|side| side as f32);
+        let faces = boxes.iter().flat_map(|one| one.faces(size));
+        ActorLayer {
+            mesh: Arc::new(ActorMesh {
+                parts: bones.len() / frames,
+                faces: faces.collect(),
+            }),
+            bones: bones.clone(),
+            sheet,
+            finish,
+            tints: vec![[255; 4]],
+            bright: false,
+            scroll: [0.0; 2],
+        }
+    };
+    let bones: Arc<[Bone]> = parts
+        .clone()
+        .flat_map(|part| body_bones(pose, part))
+        .collect();
+    let [inner, outer] = skin_boxes(legacy, pose.slim);
+    let skin = [left, top, 64, 64];
+    let mut layers = vec![
+        layer(&inner, &bones, skin, ActorFinish::Cutout),
+        layer(&outer, &bones, skin, ActorFinish::Blend),
+    ];
+    if cape {
+        let bones: Arc<[Bone]> = parts.map(|part| cape_bone(pose, part)).collect();
+        let cloth = ActorBox {
+            part: 0,
+            uv: [0.0; 2],
+            low: [-5.0, 0.0, -1.0],
+            size: [10.0, 16.0, 1.0],
+            grow: 0.0,
+            mirror: false,
+        };
+        let sheet = [left, top + 64, 64, 32];
+        layers.push(layer(&[cloth], &bones, sheet, ActorFinish::Cutout));
+    }
+    ActorClip::new(layers, frames, LOOP_SECONDS)
 }
 
 pub fn render_player(
     skin: &PlayerSkin,
     cape: Option<&PlayerCape>,
     pose: PlayerPose,
-    yaw_deg: f32,
+    seconds: f32,
+    yaw: f32,
     camera: &Camera,
     [width, height]: [usize; 2],
 ) -> RgbaRenderResult {
@@ -440,26 +340,15 @@ pub fn render_player(
         mip_levels: vec![pixels],
         ..AtlasImage::default()
     };
-    let uv_of = |sheet, [u, v]: [f32; 2]| {
-        let down = if sheet == PlayerSheet::Cape {
-            64.0
-        } else {
-            0.0
-        };
-        [u / 64.0, (v + down) / 96.0]
+    let clip = player_clip(skin.legacy, cape.is_some(), pose, [0; 2]);
+    let spot = MobSpot {
+        look: "player".into(),
+        at: [0.0; 3],
+        yaw,
+        light: [1.0, 0.0],
     };
-    let mut mesh = GpuChunkMesh {
-        bounds_min: [-1.5, -0.5, -1.5],
-        bounds_max: [1.5, 2.5, 1.5],
-        has_entities: true,
-        ..GpuChunkMesh::default()
-    };
-    for (index, face) in player_quads(skin.legacy, cape.is_some(), pose, yaw_deg, uv_of)
-        .into_iter()
-        .enumerate()
-    {
-        mesh.push(index >= 36, face, false);
-    }
+    let mut mesh = GpuChunkMesh::default();
+    mesh.draw_mob(&clip, seconds, &spot, [64.0, 96.0]);
     let options = RenderOptions {
         background: [0, 0, 0],
         ..RenderOptions::default()
@@ -470,25 +359,27 @@ pub fn render_player(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::Vertex;
 
     const REST: PlayerPose = PlayerPose {
         slim: false,
         idle: false,
         walk: false,
-        time: 0.0,
     };
 
-    fn quads(legacy: bool, cape: bool, pose: PlayerPose) -> Vec<[Vertex; 4]> {
-        player_quads(legacy, cape, pose, 0.0, |sheet, [u, v]| {
-            [
-                u,
-                v + if sheet == PlayerSheet::Cape {
-                    64.0
-                } else {
-                    0.0
-                },
-            ]
-        })
+    fn quads(legacy: bool, cape: bool, pose: PlayerPose, seconds: f32) -> Vec<[Vertex; 4]> {
+        let clip = player_clip(legacy, cape, pose, [0; 2]);
+        let spot = MobSpot {
+            look: "player".into(),
+            at: [0.0; 3],
+            yaw: 0.0,
+            light: [1.0, 0.0],
+        };
+        let mut mesh = GpuChunkMesh::default();
+        mesh.draw_mob(&clip, seconds, &spot, [1.0; 2]);
+        let parts = [&mesh.opaque.vertices, &mesh.translucent.vertices];
+        let faces = parts.map(|part| part.as_chunks::<4>().0.to_vec());
+        faces.concat()
     }
 
     fn center(face: &[Vertex; 4]) -> [f32; 3] {
@@ -503,7 +394,7 @@ mod tests {
 
     #[test]
     fn the_skin_is_worn_the_right_way_round() {
-        let faces = quads(false, true, REST);
+        let faces = quads(false, true, REST, 0.0);
         assert_eq!(faces.len(), 13 * 6);
         let face = with_uv(&faces, [8.0, 8.0], [16.0, 16.0]);
         assert!(
@@ -524,28 +415,31 @@ mod tests {
         assert!(cape[2] < -0.1, "the cape hangs on the back: {cape:?}");
         let top = with_uv(&faces, [8.0, 0.0], [16.0, 8.0]);
         assert!((top[1] - 1.876).abs() < 0.01, "{top:?}");
-        let eye_row: Vec<&Vertex> = faces[3].iter().filter(|v| v.uv[1] == 8.0).collect();
-        assert!(eye_row.iter().all(|v| v.position[1] > 1.8));
+        let feet = faces.iter().flatten().map(|v| v.position[1]);
+        assert!(feet.fold(f32::MAX, f32::min).abs() < 0.02);
     }
 
     #[test]
     fn slim_and_legacy_skins_have_their_own_boxes() {
         let width = |slim| {
-            let faces = quads(false, false, PlayerPose { slim, ..REST });
+            let faces = quads(false, false, PlayerPose { slim, ..REST }, 0.0);
             let xs = faces.iter().flatten().map(|v| v.position[0]);
             xs.fold(f32::NEG_INFINITY, f32::max)
         };
-        assert!((width(false) - width(true) - PLAYER_SCALE).abs() < 1.0e-4);
-        let legacy = quads(true, false, REST);
+        assert!((width(false) - width(true) - SCALE / 16.0).abs() < 1.0e-4);
+        let legacy = quads(true, false, REST, 0.0);
         assert_eq!(legacy.len(), 7 * 6);
         assert!(legacy.iter().flatten().all(|v| v.uv[1] <= 32.0));
     }
 
     #[test]
     fn walking_moves_arms_against_legs() {
-        let faces = quads(false, false, PlayerPose { walk: true, ..REST });
+        let walk = PlayerPose { walk: true, ..REST };
+        let faces = quads(false, false, walk, 0.0);
         let hand = with_uv(&faces, [44.0, 20.0], [48.0, 32.0]);
         let foot = with_uv(&faces, [4.0, 20.0], [8.0, 32.0]);
         assert!(hand[2] * foot[2] < 0.0, "{hand:?} {foot:?}");
+        let end = quads(false, false, walk, LOOP_SECONDS);
+        assert_eq!(faces[0][0].position, end[0][0].position);
     }
 }

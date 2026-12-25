@@ -1,11 +1,13 @@
 use crate::light::{FACE_STEPS, LightVolume};
 use crate::mesh::Vertex;
-use crate::pack::LEAF_SWAY;
+use crate::pack::{
+    KIND_GATEWAY, KIND_LAVA, KIND_PORTAL, KIND_WATER_SIDE, KIND_WATER_TOP, LEAF_SWAY,
+};
 use crate::voxel::{FACES, GpuChunkMesh, WHITE_QUAD, quad, unit_byte};
 use mcseedr_core::{
-    AtlasMapping, BannerInfo, Cell, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY,
-    TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID,
-    TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource, banner_quads,
+    AtlasMapping, Cell, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY, TRAIT_FULL_BRIGHT,
+    TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY,
+    TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource,
 };
 use std::collections::HashMap;
 
@@ -25,8 +27,6 @@ const FLUID_INSET: f32 = 0.001;
 pub(crate) const WATER_SWELL: f32 = 0.42;
 const SHORE_REACH: i32 = 4;
 const PLANT_SWAY: f32 = 100.0;
-const PORTAL: f32 = 50.0;
-const GATEWAY: f32 = 51.0;
 const RIM_DEPTH: i32 = 4;
 
 type Corners = [[f32; 3]; 4];
@@ -321,13 +321,6 @@ impl<'a> Terrain<'a> {
         push_layer(mesh, pos.map(|value| value as f32), voxel.layer);
         let (origin_x, origin_z) = center.chunk_origin();
         let world = [origin_x as i32 + x, y, origin_z as i32 + z];
-        if voxel.model_id == 0
-            && !voxel.full_cube
-            && let Some(banner) = center.banner(x, y, z)
-        {
-            self.banner(mesh, pos, world, &voxel, &banner);
-            return;
-        }
         let model = center
             .model(voxel.model_id)
             .filter(|model| !model.is_empty());
@@ -347,39 +340,6 @@ impl<'a> Terrain<'a> {
             None => fallback_quads(&voxel)
                 .iter()
                 .for_each(|quad| self.quad(mesh, &mut block, quad)),
-        }
-    }
-
-    fn banner(
-        &self,
-        mesh: &mut GpuChunkMesh,
-        pos: [i32; 3],
-        world: [i32; 3],
-        voxel: &VoxelBlock,
-        banner: &BannerInfo,
-    ) {
-        let (sky, glow) = self.light.levels(pos);
-        for cloth in banner_quads(banner, world) {
-            let corners = cloth
-                .corners
-                .map(|corner| std::array::from_fn(|axis| pos[axis] as f32 + corner[axis]));
-            let (uvs, [r, g, b]) = match &self.mapping {
-                Some(map) => (
-                    cloth
-                        .uv
-                        .map(|[u, v]| map.entity_uv(cloth.entity_slot as u32, u, v)),
-                    cloth.tint,
-                ),
-                None => (WHITE_QUAD, voxel.color),
-            };
-            let base = Vertex {
-                color: [r, g, b, 255],
-                light: f32::from(sky) / 15.0,
-                glow: f32::from(glow) / 15.0,
-                shade: [unit_byte(cloth.shade), 255, 0, 0],
-                ..Vertex::default()
-            };
-            mesh.push(false, quad(corners, uvs, base), false);
         }
     }
 
@@ -469,11 +429,8 @@ impl<'a> Terrain<'a> {
                 (sky, glow.max(cell.emission))
             })
         };
-        let textured = self.mapping.is_some() && (quad.tile != 0 || quad.entity_slot >= 0);
+        let textured = self.mapping.is_some() && quad.tile != 0;
         let uvs = match &self.mapping {
-            Some(map) if quad.entity_slot >= 0 => quad
-                .uv
-                .map(|[u, v]| map.entity_uv(quad.entity_slot as u32, u, v)),
             Some(map) if quad.tile != 0 => quad.uv.map(|[u, v]| map.tile_uv_at(quad.tile, u, v)),
             Some(map) => map.white_quad(),
             None => WHITE_QUAD,
@@ -745,13 +702,16 @@ impl<'a> Terrain<'a> {
                     position: [x as f32 + cx, y as f32 + cy, z as f32 + cz],
                     color,
                     uv: uvs[index],
-                    anim: if water { 2.0 } else { 3.0 },
+                    kind: match (water, face) {
+                        (false, _) => KIND_LAVA,
+                        (true, UP) => KIND_WATER_TOP,
+                        _ => KIND_WATER_SIDE,
+                    },
                     light: sky,
                     glow: glow.max(f32::from(cell.emission) / 15.0),
                     shade: [unit_byte(shade), 255, 0, 0],
-                    anim_pivot: [depth, shore, f32::from(u8::from(water && face == UP))],
-                    anim_parent: [flow[0], flow[1], 0.0],
-                    ..Vertex::default()
+                    water: [depth, shore],
+                    flow,
                 }
             });
             mesh.push(water, vertices, false);
@@ -775,23 +735,23 @@ fn sway(cell: &Cell, height: f32) -> u8 {
 }
 
 fn push_layer(mesh: &mut GpuChunkMesh, pos: [f32; 3], layer: u8) {
-    let mut face = |index: usize, low: f32, high: f32, anim: f32| {
+    let mut face = |index: usize, low: f32, high: f32, kind: u8| {
         let corners = FACES[index].corners.map(|[x, y, z]| {
             let y = if y > 0.5 { high } else { low };
             [pos[0] + x, pos[1] + y, pos[2] + z]
         });
         let base = Vertex {
-            anim,
+            kind,
             ..Vertex::default()
         };
         mesh.push(true, quad(corners, WHITE_QUAD, base), false);
     };
     match layer {
         1 => {
-            face(UP, 0.0, 0.75, PORTAL);
-            face(DOWN, 0.375, 0.75, PORTAL);
+            face(UP, 0.0, 0.75, KIND_PORTAL);
+            face(DOWN, 0.375, 0.75, KIND_PORTAL);
         }
-        2 => (0..6).for_each(|index| face(index, 0.0, 1.0, GATEWAY)),
+        2 => (0..6).for_each(|index| face(index, 0.0, 1.0, KIND_GATEWAY)),
         _ => {}
     }
 }

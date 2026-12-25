@@ -866,7 +866,7 @@ impl McseedrApp {
                         (Tool::Search, _) => self.compare_panel(ui, ctx),
                         (Tool::Places, 0) => self.places_panel(ui, ctx),
                         (Tool::Places, _) => self.goto_panel(ui, ctx),
-                        (Tool::Mobs, _) => self.gallery_panel(ui, ctx),
+                        (Tool::Mobs, _) => self.gallery_panel(ui),
                         (Tool::Player, _) => self.player_panel(ui, ctx),
                         (Tool::Export, 0) => self.picture_panel(ui, ctx),
                         (Tool::Export, _) => self.map_export_panel(ui, ctx),

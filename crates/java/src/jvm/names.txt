@@ -1,0 +1,546 @@
+name	1.18.2	1.19	1.19.2	1.19.3	1.19.4	1.20.1	1.20.4	1.20.6	1.21.1	1.21.3	1.21.4	1.21.5	1.21.6	1.21.7	1.21.8	1.21.9	1.21.10	1.21.11	26.1	26.2	26.3	26.4
+AbstractChestedHorse	bjn	boc	boz	brm	bth	btj	bzw	chk	chh	cka	cjc	cmd	cop	cop	cop	ctg	ctg	cuo
+AbstractChestedHorse.DATA_ID_CHEST	cl=	cn=	cn=	bY=	bT=	bU=	bU=	bZ=	cc=	bZ=	bY=	bI=	ck=	ck=	ck=	ct=	ct=	cv=
+AbstractCubeMob	bmm	brc	brz	bum	bwj	bwl	ccy	cko	ckm	cng	cmi	cpt	cse	cse	cse	cww	cww	dag	net/minecraft/world/entity/monster/Slime
+AbstractCubeMob.ID_SIZE	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bZ=	cd=	ca=	bZ=	bH=	cj=	cj=	cj=	cs=	cs=	cu=
+AbstractHorse	bjo	bod	bpa	brn	bti	btk	bzx	chl	chi	ckb	cjd	cme	coq	coq	coq	cth	cth	cup
+AbstractHorse.DATA_ID_FLAGS	cn=	cp=	cp=	cb=	cu=	cv=	cw=	cz=	cD=	cC=	cz=	cg=	cH=	cH=	cH=	cS=	cS=	cU=
+AbstractNautilus																		cwn
+AgeableWaterCreature										chw	cgy	cju	cmc	cmc	cmc	cqp	cqp	ctg
+AnimalArmorItem								csf	cse	cvn	cuo
+AnimalArmorItem$BodyType								csf$a	cse$a	cvn$a	cuo$a
+AnimalArmorItem.bodyType								l=	l=	a=	a=
+AnimalArmorItem.textureLocation								j=	j=
+AnimationState		bao	bbl	bdp	bfd	bff	blr	bsr	bsm	bvc	bue	bwv	bzd	bzd	bzd	cdk	cdk	cfz
+AnimationState.startIfStopped		b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V	b(I)V
+Armadillo								cgq	cgn	cjg	cii	clh	cnr	cnr	cnr	cse	cse	cto
+Armadillo$ArmadilloState								cgq$a	cgn$a	cjg$a	cii$a	clh$a	cnr$a	cnr$a	cnr$a	cse$a	cse$a	cto$a
+Armadillo.ARMADILLO_STATE								ch=	cl=	ci=	ch=	bR=	ct=	ct=	ct=	cC=	cC=	cE=
+Armadillo.setupAnimationStates								gD	gw	gC	gG	gI	gV	gV	gV	gV	gV	he
+ArmorStand	bkz	bpo	bql	bsy	buv	bux	cbk	ciz	ciw	clq	cks	coc	cqo	cqo	cqo	cvf	cvf	cyy
+ArmorStand.DATA_CLIENT_FLAGS	bG=	bG=	bG=	bG=	bB=	bC=	bC=	bG=	bH=	bJ=	bI=	bw=	bS=	bS=	bS=	n=	n=	n=
+ArmorStand.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcdt;	c(Lbfm;)Lcfv;	c(Lbfo;)Lcfz;	c(Lbma;)Lcmy;	a(Lbtd;)Lcur;	a(Lbsy;)Lcuq;	a(Lbvs;)Lcxp;	a(Lbuu;)Lcwq;
+Axolotl	bjf	bno	bol	bqv	bsq	bss	bzf	cgt	cgq	cjj	cil	clk	cnu	cnu	cnu	csh	csh	ctr
+Axolotl.DATA_PLAYING_DEAD	ce=	cg=	cg=	cf=	ca=	cb=	cb=	cg=	ck=	cm=	cl=	bV=	cx=	cx=	cx=	cG=	cG=	cI=
+Axolotl.DATA_VARIANT	cd=	cf=	cf=	ce=	bZ=	ca=	ca=	cf=	cj=	cl=	ck=	bU=	cw=	cw=	cw=	cF=	cF=	cH=
+Axolotl.tickAnimations										gr	gv	gx	gK	gK	gK	gL	gL	gS
+BakedModel	fck	fjs	flq	fqh	fuy	fwr	ggn	grc	gsm	hdn	hgt
+Bat	bhy	bmc	bmz	bpj	bre	brg	bxt	cfc	cez	chr	cgt	cjo	clw	clw	clw	cqj	cqj	cte
+Bat.DATA_ID_FLAGS	d=	d=	d=	d=	d=	d=	bS=	bX=	cb=	bY=	bX=	e=	e=	e=	e=	e=	e=	e=
+Bat.setupAnimationStates							ga	gm	gg	x()V	x()V	gq	t	t	t	s	s	gL
+Bee	bie	bmi	bnf	bpp	brk	brm	bxz	cfi	cff	chy	cha	cjw	cme	cme	cme	cqr	cqr	ctw
+Bee.DATA_ANGER_END_TIME																		cH=
+Bee.DATA_FLAGS_ID	cf=	ch=	ch=	ch=	cc=	cd=	cd=	ci=	cm=	cj=	ci=	bT=	cv=	cv=	cv=	cE=	cE=	cG=
+Bee.DATA_REMAINING_ANGER_TIME	cg=	ci=	ci=	ci=	cd=	ce=	ce=	cj=	cn=	ck=	cj=	bU=	cw=	cw=	cw=	cF=	cF=
+Block	cdq	ciw	cjt	cmt	cpi	cpn	cwq	dfb	dfy	dkm	djn	dno	dpz	dpz	dpz	duv	duv	dzq
+Block.byItem	a(Lbus;)Lcdq;	a(Lbzw;)Lciw;	a(Lcat;)Lcjt;	a(Lcdp;)Lcmt;	a(Lcfq;)Lcpi;	a(Lcfu;)Lcpn;	a(Lcmt;)Lcwq;	a(Lcum;)Ldfb;	a(Lcul;)Ldfy;	a(Lcxl;)Ldkm;	a(Lcwm;)Ldjn;	a(Ldag;)Ldno;	a(Ldcr;)Ldpz;	a(Ldcr;)Ldpz;	a(Ldcr;)Ldpz;	a(Ldhl;)Lduv;	a(Ldhl;)Lduv;	a(Ldlp;)Ldzq;
+BlockItemStateProperties								cxc	cxd	czr	cys	dck	dev	dev	dev	djq	djq	dnw
+BlockItemStateProperties.apply								a(Ldse;)Ldse;	a(Ldtc;)Ldtc;	a(Ldxv;)Ldxv;	a(Ldwy;)Ldwy;	a(Lebq;)Lebq;	a(Leeb;)Leeb;	a(Leeb;)Leeb;	a(Leeb;)Leeb;	a(Lejm;)Lejm;	a(Lejm;)Lejm;	a(Leoh;)Leoh;
+BlockModelShaper	eri	eyk	fai	fel	fiw	fkn	fua	gej	gfs	gmn	gnc	gsp	gyq	gyq	gyr	hhf	hhf	hpv
+BlockModelShaper.getBlockModel	b(Lcov;)Lfck;	b(Lcur;)Lfjs;	b(Lcvo;)Lflq;	b(Lcyt;)Lfqh;	b(Ldbq;)Lfuy;	b(Ldcb;)Lfwr;	b(Ldjh;)Lggn;	b(Ldse;)Lgrc;	b(Ldtc;)Lgsm;	b(Ldxv;)Lhdn;	b(Ldwy;)Lhgt;	b(Lebq;)Lgta;	b(Leeb;)Lgzb;	b(Leeb;)Lgzb;	b(Leeb;)Lgzc;	b(Lejm;)Lhhr;	b(Lejm;)Lhhr;	b(Leoh;)Lhqh;
+BlockModelShaper.getModelManager	a()Lfcp;	a()Lfjx;	a()Lflv;	a()Lfqn;	a()Lfve;	a()Lfwx;	a()Lggt;	a()Lgri;	a()Lgst;	a()Lhea;	a()Lhhh;	a()Lhne;	a()Lhuf;	a()Lhug;	a()Lhuh;	a()Liez;	a()Liez;	a()Liob;
+BlockRenderDispatcher	erj	eyl	faj	fem	fix	fko	fub	gek	gft	gmo	gnd	gsq	gyr	gyr	gys	hhg	hhg	hpw
+BlockRenderDispatcher.getBlockModel	a(Lcov;)Lfck;	a(Lcur;)Lfjs;	a(Lcvo;)Lflq;	a(Lcyt;)Lfqh;	a(Ldbq;)Lfuy;	a(Ldcb;)Lfwr;	a(Ldjh;)Lggn;	a(Ldse;)Lgrc;	a(Ldtc;)Lgsm;	a(Ldxv;)Lhdn;	a(Ldwy;)Lhgt;	a(Lebq;)Lgta;	a(Leeb;)Lgzb;	a(Leeb;)Lgzb;	a(Leeb;)Lgzc;	a(Lejm;)Lhhr;	a(Lejm;)Lhhr;	a(Leoh;)Lhqh;
+BlockRenderDispatcher.getBlockModelShaper	a()Leri;	a()Leyk;	a()Lfai;	a()Lfel;	a()Lfiw;	a()Lfkn;	a()Lfua;	a()Lgej;	a()Lgfs;	a()Lgmn;	a()Lgnc;	a()Lgsp;	a()Lgyq;	a()Lgyq;	a()Lgyr;	a()Lhhf;	a()Lhhf;	a()Lhpv;
+BlockRenderDispatcher.getModelRenderer	b()Lerl;	b()Leyn;	b()Lfal;	b()Lfeo;	b()Lfiz;	b()Lfkq;	b()Lfud;	b()Lgem;	b()Lgfv;	b()Lgmq;	b()Lgnf;	b()Lgss;	b()Lgyt;	b()Lgyt;	b()Lgyu;	b()Lhhi;	b()Lhhi;	b()Lhpy;
+BlockRenderDispatcher.renderSingleBlock	a(Lcov;Ldtm;Leqs;II)V	a(Lcur;Ldzt;Lexu;II)V	a(Lcvo;Leaq;Lezs;II)V	a(Lcyt;Leed;Lfdv;II)V	a(Ldbq;Lehe;Lfig;II)V	a(Ldcb;Leij;Lfjx;II)V	a(Ldjh;Leqb;Lfth;II)V	a(Ldse;Lfaa;Lgdq;II)V	a(Ldtc;Lfbi;Lgez;II)V	a(Ldxv;Lfgs;Lgll;II)V	a(Ldwy;Lffv;Lglz;II)V	a(Lebq;Lfld;Lgrn;II)V	a(Leeb;Lfoc;Lgxm;II)V	a(Leeb;Lfoc;Lgxm;II)V	a(Leeb;Lfod;Lgxn;II)V	a(Lejm;Lfua;Lhfw;II)V	a(Lejm;Lfua;Lhfw;II)V	a(Leoh;Lfzm;Lhon;II)V
+BlockStateDefinitions												hms	htt	htu	htv	iem	iem	inn
+BlockStateDefinitions.getItemFrameFakeState												a(ZZ)Lebq;	a(ZZ)Leeb;	a(ZZ)Leeb;	a(ZZ)Leeb;	a(ZZ)Lejm;	a(ZZ)Lejm;	a(ZZ)Leoh;
+Blocks	cdr	cix	cju	cmu	cpj	cpo	cws	dfd	dga	dko	djp	dnq	dqb	dqb	dqb	dux	dux	dzs
+Blocks.ACACIA_PLANKS	r=	r=	r=	r=	r=	r=	r=	r=	r=
+Blocks.ACTIVATOR_RAIL	fQ=	gi=	gi=	gO=	hg=	hh=	hh=	hh=	hh=	hx=	hE=	hI=	hI=	hI=	hI=	hY=	hY=	hY=
+Blocks.AIR	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+Blocks.BAMBOO_PLANKS				u=	v=	v=	v=	v=	v=
+Blocks.BIRCH_PLANKS	p=	p=	p=	p=	p=	p=	p=	p=	p=
+Blocks.BROWN_MUSHROOM	bI=	bR=	bR=	bV=	ce=	cf=	cf=	cf=	cf=	cm=	cm=	cp=	cp=	cp=	cp=	cp=	cp=	cp=
+Blocks.BUBBLE_COLUMN										ny=	nF=	nJ=	nK=	nK=	nK=	oa=	oa=	oa=
+Blocks.CARVED_PUMPKIN	dc=	do=	do=	dQ=	ee=	ef=	ee=	ee=	ee=		er=	ev=	ev=	ev=	ev=	eJ=	eJ=	eJ=
+Blocks.CHERRY_PLANKS					s=	s=	s=	s=	s=
+Blocks.CHEST	bX=	cg=	cg=	cl=	cu=	cv=	cv=	cv=	cv=	cD=	cD=	cG=	cG=	cG=	cG=	cS=	cS=	cS=
+Blocks.COMMAND_BLOCK	eE=	eU=	eU=	fx=	fM=	fN=	fN=	fN=	fN=	gb=	gi=	gm=	gm=	gm=	gm=	gC=	gC=	gC=
+Blocks.DARK_OAK_PLANKS	s=	s=	s=	s=	t=	t=	t=	t=	t=
+Blocks.END_GATEWAY	iT=	jr=	jr=	ke=	kC=	kF=	kF=	kF=	kF=	la=	lh=	ll=	ll=	ll=	ll=	lB=	lB=	lB=
+Blocks.FURNACE	cf=	co=	co=	ct=	cC=	cD=	cD=	cD=	cD=	cL=	cL=	cO=	cO=	cO=	cO=	da=	da=	da=
+Blocks.HAY_BLOCK	gO=	hh=	hh=	hP=	ii=	ij=	ij=	ij=	ij=	iA=	iH=	iL=	iL=	iL=	iL=	jb=	jb=	jb=
+Blocks.HOPPER	fL=	gd=	gd=	gJ=	hb=	hc=	hc=	hc=	hc=	hs=	hz=	hD=	hD=	hD=	hD=	hT=	hT=	hT=
+Blocks.JUNGLE_PLANKS	q=	q=	q=	q=	q=	q=	q=	q=	q=
+Blocks.LILY_PAD	ed=	et=	et=	eW=	fl=	fm=	fm=	fm=	fm=	fA=	fB=	fF=	fF=	fF=	fF=	fV=	fV=	fV=
+Blocks.MANGROVE_PLANKS		t=	t=	t=	u=	u=	u=	u=	u=
+Blocks.MOVING_PISTON	bu=	bD=	bD=	bH=	bP=	bQ=	bQ=	bQ=	bQ=	bX=	bX=	ca=	ca=	ca=	ca=	ca=	ca=	ca=
+Blocks.MYCELIUM	ec=	es=	es=	eV=	fk=	fl=	fl=	fl=	fl=	fz=	fA=	fE=	fE=	fE=	fE=	fU=	fU=	fU=
+Blocks.NETHER_PORTAL	db=	dn=	dn=	dP=	ed=	ee=	ed=	ed=	ed=	eq=	eq=	eu=	eu=	eu=	eu=	eI=	eI=	eI=
+Blocks.OAK_PLANKS	n=	n=	n=	n=	n=	n=	n=	n=	n=
+Blocks.POPPY	bw=	bF=	bF=	bJ=	bS=	bT=	bT=	bT=	bT=	ca=	ca=	cd=	cd=	cd=	cd=	cd=	cd=	cd=
+Blocks.POWDER_SNOW	oO=	pn=	pn=	qa=	qy=	qC=	qP=	qP=	qP=	rk=	rr=	rx=
+Blocks.POWERED_RAIL	aT=	bc=	bc=	bg=	bo=	bp=	bp=	bp=	bp=	bw=	bw=	bw=	bw=	bw=	bw=	bw=	bw=	bw=
+Blocks.RED_MUSHROOM	bJ=	bS=	bS=	bW=	cf=	cg=	cg=	cg=	cg=	cn=	cn=	cq=	cq=	cq=	cq=	cq=	cq=	cq=
+Blocks.SAND	C=	E=	E=	G=	I=	I=	I=	I=	I=	L=	L=	L=	L=	L=	L=	L=	L=	L=
+Blocks.SPAWNER	bV=	ce=	ce=	cj=	cs=	ct=	ct=	ct=	ct=	cA=	cA=	cD=	cD=	cD=	cD=	cP=	cP=	cP=
+Blocks.SPRUCE_PLANKS	o=	o=	o=	o=	o=	o=	o=	o=	o=
+Blocks.TNT	bN=	bW=	bW=	ca=	cj=	ck=	ck=	ck=	ck=	cr=	cr=	cu=	cu=	cu=	cu=	cu=	cu=	cu=
+Blocks.WATER	A=	C=	C=	E=	G=	G=	G=	G=	G=	J=	J=	J=	J=	J=	J=	J=	J=	J=
+Boat	bqa	buy	bvv	byi	caf	cah	chc	cox	cov	cry	cqz	cux	cxi	cxi	cxi	dcc	dcc	dgd
+Boat$Type	bqa$b	buy$b	bvv$b	byi$b	caf$b	cah$b	chc$b	cox$b	cov$b
+Boat.DATA_ID_TYPE	aq=	aq=	aq=	aq=	i=	i=	i=	i=	i=
+Bogged								cjp	cjn	cmh	clj	cou	crf	crf	crf	cvx	cvx	dbw
+Bogged.DATA_SHEARED								e=	e=	d=	d=	c=	c=	c=	c=	c=	c=	c=
+Bootstrap	yv	aal	abd	ach	adf	acs	ahi	alh	akt	amb	akx	alt	amg	amg	amg	aml	aml	amv
+Bootstrap.checkBootstrapCalled	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V	a(Ljava/util/function/Supplier;)V
+BootstrapContext								rc	qq	rk	qe	qi	qq	qq	qq	qw	qw	qr
+BootstrapContext.register								a(Lale;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Lji$c; a(Lale;Ljava/lang/Object;)Lji$c;	a(Lakq;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljm$c; a(Lakq;Ljava/lang/Object;)Ljm$c;	a(Laly;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljq$c; a(Laly;Ljava/lang/Object;)Ljq$c;	a(Laku;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljr$c; a(Laku;Ljava/lang/Object;)Ljr$c;	a(Lalq;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljg$c; a(Lalq;Ljava/lang/Object;)Ljg$c;	a(Lamd;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljl$c; a(Lamd;Ljava/lang/Object;)Ljl$c;	a(Lamd;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljl$c; a(Lamd;Ljava/lang/Object;)Ljl$c;	a(Lamd;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljl$c; a(Lamd;Ljava/lang/Object;)Ljl$c;	a(Lami;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljk$c; a(Lami;Ljava/lang/Object;)Ljk$c;	a(Lami;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljk$c; a(Lami;Ljava/lang/Object;)Ljk$c;	a(Lamt;Ljava/lang/Object;Lcom/mojang/serialization/Lifecycle;)Ljd$c; a(Lamt;Ljava/lang/Object;)Ljd$c;
+Breeze							cdl	clb	ckz	cnt	cmv	cqg	csr	csr	csr	cxj	cxj	dal
+Breeze.idle							b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+BuiltinRegistries	ij	iw	iw
+Camel				bra	bsv	bsx	bzk	cgy	cgv	cjo	ciq	clp	cnz	cnz	cnz	csm	csm	cty
+Camel.LAST_POSE_CHANGE_TICK				cb=	bX=	bY=	bZ=	cd=	ch=	ce=	cd=	bN=	cp=	cp=	cp=	cy=	cy=	cA=
+Camel.getPoseTime				gb	gg	gm	gs	gE	gy	gE	gI	gK	gX	gX	gX	gY	gY	hl
+Camel.setupAnimationStates				gA	gE	gK	gQ	ha	gV	ha	he	he	hr	hr	hr	hs	hs	hI
+CameraRenderState																ibo	ibo	ikp
+Cat	big	bmk	bnh	bpr	brm	bro	byb	cfk	cfh	cia	chc	cjy	cmg	cmg	cmg	cqt	cqt	cvb
+Cat.DATA_COLLAR_COLOR	cr=	ch=	ch=	ch=	cc=	cd=	cd=	ch=	cm=	cj=	ci=	bS=	cu=	cu=	cu=	cD=	cD=	cF=
+Cat.DATA_TYPE_ID	co=
+Cat.DATA_VARIANT_ID		ce=	ce=	ce=	bZ=	ca=	ca=	ce=	cj=	cg=	cf=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+Cat.IS_LYING	cp=	cf=	cf=	cf=	ca=	cb=	cb=	cf=	ck=	ch=	cg=	bQ=	cs=	cs=	cs=	cB=	cB=	cD=
+Cat.lieDownAmount	cw=	ck=	ck=	ck=	cf=	cg=	cg=	cl=	cq=	cn=	cm=	bX=	cz=	cz=	cz=	cI=	cI=	cK=
+Cat.lieDownAmountO	cx=	cl=	cl=	cl=	cg=	ch=	ch=	cm=	cr=	co=	cn=	bY=	cA=	cA=	cA=	cJ=	cJ=	cL=
+Cat.lieDownAmountOTail	cz=	cn=	cn=	cn=	ci=	cj=	cj=	co=	ct=	cq=	cp=	ca=	cC=	cC=	cC=	cL=	cL=	cN=
+Cat.lieDownAmountTail	cy=	cm=	cm=	cm=	ch=	ci=	ci=	cn=	cs=	cp=	co=	bZ=	cB=	cB=	cB=	cK=	cK=	cM=
+CatVariant		bml	bni	bps	brn	brp	byc	cfl	cfi	cib	chd	cjz	cmh	cmh	cmh	cqu	cqu	cvc
+CatVariant.bootstrap				a(Lhm;)Lbps;	a(Lhq;)Lbrn;	a(Lhr;)Lbrp;	a(Lit;)Lbyc;	a(Ljv;)Lcfl;	a(Ljz;)Lcfi;	a(Lkd;)Lcib;	a(Lke;)Lchd;
+CatVariants												cka	cmi	cmi	cmi	cqv	cqv	cvd
+CatVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Chicken	bih	bmm	bnj	bpt	bro	brq	byd	cfm	cfj	cic	che	ckb	cmj	cmj	cmj	cqw	cqw	cuc
+Chicken.DATA_VARIANT_ID												bR=	ct=	ct=	ct=	cC=	cC=	cE=
+ChickenVariant												ckc	cmk	cmk	cmk	cqx	cqx	cud
+ChickenVariants												ckd	cml	cml	cml	cqy	cqy	cue
+ChickenVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+ConstantValue	doo	dut	dvq	dze	ece	edd	eko	eun	evv	far	ezu	fev	fhl	fhl	fhl	fna	fna	fsf
+CopperGolem																csp	csp	cwc
+CopperGolem.DATA_WEATHER_STATE																cy=	cy=	cA=
+CopperGolem.setupAnimationStates																gO	gO	gX
+Cow	bij	bmo	bnl	bpv	brq	brs	byf	cfo	cfl	cie	chg	ckf	cmn	cmn	cmn	cra	cra	cuh
+Cow.DATA_VARIANT_ID												bI=	ck=	ck=	ck=	ct=	ct=	cv=
+CowVariant												ckg	cmo	cmo	cmo	crb	crb	cui
+CowVariants												ckh	cmp	cmp	cmp	crc	crc	cuj
+CowVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Creaking										cob	cnd	cqo	csz	csz	csz	cxr	cxr	dat
+Creaking.setupAnimationStates										go	gD	gG	gS	gS	gS	gT	gT	hc
+Creeper	blp	bqf	brc	btp	bvm	bvo	ccb	cjr	cjp	cmj	cll	cow	crh	crh	crh	cvz	cvz	czp
+Creeper.DATA_IS_POWERED	c=	c=	c=	c=	c=	c=	c=	c=	c=	b=	b=	b=	b=	b=	b=	b=	b=	b=
+CustomHeadLayer	eyt	ffz	fhx	fmc	fqs	fsl	gcd	gmq	goa	gvj	gvy	hbo	hhx	hhx	hhy	hrt	hrt	iao
+CustomHeadLayer.render	a(Ldtm;Leqs;ILaxy;FFFFFF)V a(Ldtm;Leqs;ILaxk;FFFFFF)V	a(Ldzt;Lexu;ILbbf;FFFFFF)V a(Ldzt;Lexu;ILbaq;FFFFFF)V	a(Leaq;Lezs;ILbcc;FFFFFF)V a(Leaq;Lezs;ILbbn;FFFFFF)V	a(Leed;Lfdv;ILbeg;FFFFFF)V a(Leed;Lfdv;ILbdr;FFFFFF)V	a(Lehe;Lfig;ILbfx;FFFFFF)V a(Lehe;Lfig;ILbfh;FFFFFF)V	a(Leij;Lfjx;ILbfz;FFFFFF)V a(Leij;Lfjx;ILbfj;FFFFFF)V	a(Leqb;Lfth;ILbml;FFFFFF)V a(Leqb;Lfth;ILblv;FFFFFF)V	a(Lfaa;Lgdq;ILbtr;FFFFFF)V a(Lfaa;Lgdq;ILbsw;FFFFFF)V	a(Lfbi;Lgez;ILbtn;FFFFFF)V a(Lfbi;Lgez;ILbsr;FFFFFF)V	a(Lfgs;Lgll;ILgyt;FF)V a(Lfgs;Lgll;ILgxv;FF)V	a(Lffv;Lglz;ILgzl;FF)V a(Lffv;Lglz;ILgyl;FF)V	a(Lfld;Lgrn;ILhfe;FF)V a(Lfld;Lgrn;ILhec;FF)V	a(Lfoc;Lgxm;ILhlp;FF)V a(Lfoc;Lgxm;ILhkm;FF)V	a(Lfoc;Lgxm;ILhlp;FF)V a(Lfoc;Lgxm;ILhkm;FF)V	a(Lfod;Lgxn;ILhlq;FF)V a(Lfod;Lgxn;ILhkn;FF)V
+DataComponentHolder								kh	kl	kp	kq	kh	km	km	km	kl	kl	ke
+DataComponentHolder.get								a(Lkl;)Ljava/lang/Object;	a(Lkp;)Ljava/lang/Object;	a(Lkt;)Ljava/lang/Object;	a(Lku;)Ljava/lang/Object;	a(Lkk;)Ljava/lang/Object;	a(Lkp;)Ljava/lang/Object;	a(Lkp;)Ljava/lang/Object;	a(Lkp;)Ljava/lang/Object;	a(Lko;)Ljava/lang/Object;	a(Lko;)Ljava/lang/Object;	a(Lkh;)Ljava/lang/Object;
+DataComponentHolder.getOrDefault								a(Lkl;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkp;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkt;Ljava/lang/Object;)Ljava/lang/Object;	a(Lku;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkk;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkp;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkp;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkp;Ljava/lang/Object;)Ljava/lang/Object;	a(Lko;Ljava/lang/Object;)Ljava/lang/Object;	a(Lko;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkh;Ljava/lang/Object;)Ljava/lang/Object;
+DataComponentHolder.has								b	b	b	b	c	c	c	c	c	c	c
+DataComponents								km	kq	ku	kv	kl	kq	kq	kq	kp	kp	ki
+DataComponents.BLOCK_STATE																aq=	aq=	ax=
+DataComponents.CHICKEN_VARIANT												aJ=	aJ=	aJ=	aJ=	aJ=	aJ=	aQ=
+DataComponents.CUSTOM_NAME								g=	g=	g=	g=	g=	g=	g=	g=	g=	g=	h=
+DataComponents.EQUIPPABLE										D=	D=	D=	D=	D=	D=	D=	D=	H=
+DataComponents.FIREWORKS								U=	V=	af=	af=	aj=	aj=	aj=	aj=	aj=	aj=	aq=
+DataComponents.FIRE_RESISTANT								w=	w=
+DataComponents.FOOD								v=	v=	w=	w=	v=	v=	v=	v=	v=	v=	y=
+DataComponents.HORSE_VARIANT												aL=	aL=	aL=	aL=	aL=	aL=	aT=
+DataComponents.INTANGIBLE_PROJECTILE								u=	u=	v=	v=	u=	u=	u=	u=	u=	u=	x=
+DataComponents.KINETIC_WEAPON																		O=
+DataComponents.LLAMA_VARIANT												aN=	aN=	aN=	aN=	aN=	aN=	aV=
+DataComponents.MAP_ID										L=
+DataComponents.MOOSHROOM_VARIANT												aF=	aF=	aF=	aF=	aF=	aF=	aM=
+DataComponents.POTION_CONTENTS								G=	G=	Q=	Q=	R=	R=	R=	R=	R=	R=	Y=
+DataComponents.POTION_DURATION_SCALE												S=	S=	S=	S=	S=	S=	Z=
+DataComponents.PROFILE								V=	W=	ag=	ag=	ak=	ak=	ak=	ak=	ak=	ak=	ar=
+DataComponents.SUSPICIOUS_STEW_EFFECTS								H=	H=	R=	R=	T=	T=	T=	T=	T=	T=	aa=
+DataComponents.SWING_ANIMATION																		P=
+DataComponents.TRIM								K=	K=	U=	U=	W=	W=	W=	W=	W=	W=	ad=
+DataComponents.WOLF_COLLAR												ay=	ay=	ay=	ay=	ay=	ay=	aF=
+DataComponents.WOLF_SOUND_VARIANT												ax=	ax=	ax=	ax=	ax=	ax=	aE=
+DataComponents.WOLF_VARIANT												aw=	aw=	aw=	aw=	aw=	aw=	aD=
+DefaultedMappedRegistry				gt	gx	gy	ia	jc	jg	jk	jl	ja	jf	jf	jf	je	je	ix
+DefaultedMappedRegistry.getKey				b(Ljava/lang/Object;)Lacf;	b(Ljava/lang/Object;)Ladd;	b(Ljava/lang/Object;)Lacq;	b(Ljava/lang/Object;)Lahg;	b(Ljava/lang/Object;)Lalf;	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
+DefaultedRegistry	gn	gx	gx	gu	gy	gz	ib	jd	jh	jl	jm	jb	jg	jg	jg	jf	jf	iy
+DefaultedRegistry.getKey	b(Ljava/lang/Object;)Lyt;	b(Ljava/lang/Object;)Laaj;	b(Ljava/lang/Object;)Labb;	b	b	b	b	b	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
+DyeColor	bts	byt	bzq	ccl	cel	cen	clm	ctk	cti	cwm	cvn	czi	dbt	dbt	dbt	dgn	dgn	dkr
+DyeableHorseArmorItem	btv	byw	bzt	cco	ceo	ceq	clp
+EndCrystal	bkc	bor	bpo	bsb	bty	bua	can	cic	chz	ckt	cjv	cnf	cpr	cpr	cpr	cui	cui	cyb
+EndCrystal.DATA_SHOW_BOTTOM	d=	d=	d=	d=	d=	d=	d=	d=	d=	c=	c=	c=	c=	c=	c=	c=	c=	c=
+EndCrystal.time	b=	b=	b=	b=	b=	b=	b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+EnderDragon	bkd	bos	bpp	bsc	btz	bub	cao	cid	cia	cku	cjw	cng	cps	cps	cps	cuj	cuj	cyc
+EnderDragon.flapTime	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cc=	bY=	bX=	e=	e=	e=	e=	e=	e=	e=
+EnderDragon.oFlapTime	bU=	bW=	bW=	bW=	bR=	bS=	bS=	bX=	cb=	d=	d=	d=	d=	d=	d=	d=	d=	d=
+Enderman	blt	bqj	brg	btt	bvq	bvs	ccf	cjv	cjt	cmn	clp	cpa	crl	crl	crl	cwd	cwd	czs	net/minecraft/world/entity/monster/EnderMan	net/minecraft/world/entity/monster/EnderMan
+Enderman.DATA_CARRY_STATE	bW=	bY=	bY=	bY=	bT=	bU=	bU=	bZ=	cd=	cb=	ca=	bI=	ck=	ck=	ck=	ct=	ct=	cw=
+Enderman.DATA_CREEPY	bX=	bZ=	bZ=	bZ=	bU=	bV=	bV=	ca=	ce=	cc=	cb=	bJ=	cl=	cl=	cl=	cu=	cu=	cx=
+Entity	axk	baq	bbn	bdr	bfh	bfj	blv	bsw	bsr	bvk	bum	bxe	bzm	bzm	bzm	cdv	cdv	cgk
+Entity.entityData	Y=	Y=	Y=	Y=	am=	am=	an=	ao=	ao=	al=	al=	al=	ay=	ay=	ay=	az=	az=	az=
+Entity.getBbHeight	cU	cY	cX	dc	dd	de	dh	dk	dk	ds	dr	dr	dt	dt	dt	dB	dB	dG
+Entity.getBbWidth	cT	cX	cW	db	dc	dd	dg	dj	dj	dr	dq	dq	ds	ds	ds	dA	dA	dF
+Entity.id	at=	at=	at=	at=	q=	q=	q=	o=	o=	p=	p=	t=	aQ=	aQ=	aQ=	aR=	aR=	aR=
+Entity.isInWater	aQ()Z	aS()Z	aR()Z	aV()Z	aT()Z	aV()Z	aZ()Z	be()Z	bf()Z	bj()Z	bj()Z	bi()Z	bm()Z	bm()Z	bm()Z	bu()Z	bu()Z	by()Z
+Entity.onGround	y=	y=	y=	y=	N=	aJ= ay()Z	aJ= aC()Z	aI= aE()Z	aG= aF()Z	aD= aJ()Z	aD= aJ()Z	aH= aH()Z	bb= aK()Z	bb= aK()Z	bb= aK()Z	bc= aS()Z	bc= aS()Z	bc= aV()Z	onGround onGround()Z	onGround onGround()Z	onGround onGround()Z	onGround onGround()Z
+Entity.tickCount	S=	S=	S=	S=	ag=	ag=	ah=	ai=	ai=	af=	af=	af=	as=	as=	as=	at=	at=	at=
+Entity.xRot	aB=	aB=	aB=	aB=	aF=	aH=	aH=	aG=	aE=	aB=	aB=	aF=	aZ=	aZ=	aZ=	ba=	ba=	ba=
+Entity.xRotO	x=	x=	x=	x=	M=	N=	O=	P=	P=	O=	O=	O=	ab=	ab=	ab=	ac=	ac=	ac=
+EntityModelSet	elx	esr	eua	eyd	fcn	fea	fmt	fwy	fyg	gek	gfa	gkn	gqi	gqi	gqj	gyk	gyk	hdc
+EntityModelSet.bakeLayer	a(Lelz;)Lemb;	a(Lest;)Lesv;	a(Leuc;)Leue;	a(Leyf;)Leyh;	a(Lfcp;)Lfcr;	a(Lfec;)Lfee;	a(Lfmv;)Lfmx;	a(Lfxa;)Lfxc;	a(Lfyi;)Lfyk;	a(Lgem;)Lgeo;	a(Lgfc;)Lgfe;	a(Lgkp;)Lgkr;	a(Lgqk;)Lgqm;	a(Lgqk;)Lgqm;	a(Lgql;)Lgqn;	a(Lgym;)Lgyo;	a(Lgym;)Lgyo;	a(Lhde;)Lhdg;
+EntityModelSet.roots	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	b=	b=	b=	b=	b=	b=	b=	b=
+EntityRenderer	evj	fcm	fek	fip	fnd	fox	fym	giy	gki	grp	gse	gxu	hec	hec	hed	hnx	hnx	hwp
+EntityRenderer.createRenderState										d()Lgxv; b(Lbvk;F)Lgxv;	d()Lgyl; b(Lbum;F)Lgyl;	d()Lhec; b(Lbxe;F)Lhec;	d()Lhkm; b(Lbzm;F)Lhkm;	d()Lhkm; b(Lbzm;F)Lhkm;	d()Lhkn; b(Lbzm;F)Lhkn;	d()Lhuk; b(Lcdv;F)Lhuk;	d()Lhuk; b(Lcdv;F)Lhuk;	d()Lidf; b(Lcgk;F)Lidf;
+EntityRenderer.getPackedLightCoords	b(Laxk;F)I	b(Lbaq;F)I	b(Lbbn;F)I	b(Lbdr;F)I	b(Lbfh;F)I	b(Lbfj;F)I	b(Lblv;F)I	b(Lbsw;F)I	b(Lbsr;F)I	a(Lbvk;F)I	a(Lbum;F)I	a(Lbxe;F)I	a(Lbzm;F)I	a(Lbzm;F)I	a(Lbzm;F)I	a(Lcdv;F)I	a(Lcdv;F)I	a(Lcgk;F)I
+EntityRenderer.render	a(Laxk;FFLdtm;Leqs;I)V	a(Lbaq;FFLdzt;Lexu;I)V	a(Lbbn;FFLeaq;Lezs;I)V	a(Lbdr;FFLeed;Lfdv;I)V	a(Lbfh;FFLehe;Lfig;I)V	a(Lbfj;FFLeij;Lfjx;I)V	a(Lblv;FFLeqb;Lfth;I)V	a(Lbsw;FFLfaa;Lgdq;I)V	a(Lbsr;FFLfbi;Lgez;I)V	a(Lgxv;Lfgs;Lgll;I)V	a(Lgyl;Lffv;Lglz;I)V	a(Lhec;Lfld;Lgrn;I)V	a(Lhkm;Lfoc;Lgxm;I)V	a(Lhkm;Lfoc;Lgxm;I)V	a(Lhkn;Lfod;Lgxn;I)V
+EntityRenderer.submit																a(Lhuk;Lfua;Lhgy;Libo;)V	a(Lhuk;Lfua;Lhgy;Libo;)V	a(Lidf;Lfzm;Lhpo;Likp;)V
+EntityRendererProvider$Context	evk$a	fcn$a	fel$a	fiq$a	fne$a	foy$a	fyn$a	giz$a	gkj$a	grq$a	gsf$a	gxv$a	hed$a	hed$a	hee$a	hny$a	hny$a	hwq$a
+EntityRendererProvider$Context.getAtlas																a(Lamj;)Licn;	a(Lamj;)Licn;	a(Lamo;)Lilo;
+EntityRendererProvider$Context.getBlockRenderDispatcher		c()Leyl;	c()Lfaj;	c()Lfem;	c()Lfix;	c()Lfko;	c()Lfub;	c()Lgek;	c()Lgft;	d()Lgmo;	d()Lgnd;	d()Lgsq;	d()Lgyr;	d()Lgyr;	d()Lgys;	d()Lhhg;	d()Lhhg;	d()Lhpw;
+EntityRendererProvider$Context.getEquipmentRenderer										h()Lgvp;	h()Lgwe;	h()Lhbu;	h()Lhid;	h()Lhid;	h()Lhie;	h()Lhrz;	h()Lhrz;	h()Liau;
+EntityRendererProvider$Context.getItemInHandRenderer		d()Lexq;	d()Lezo;	d()Lfdr;	d()Lfic;	d()Lfjt;	d()Lftd;	d()Lgdm;	d()Lgev;
+EntityRendererProvider$Context.getItemModelResolver											b()Lhbn;	b()Lhhg;	b()Lhoe;	b()Lhoe;	b()Lhof;	b()Lhyq;	b()Lhyq;	b()Lihk;
+EntityRendererProvider$Context.getItemRenderer	b()Lewh;	b()Lfdl;	b()Lffj;	b()Lfjo;	b()Lfoc;	b()Lfpw;	b()Lfzl;	b()Lgjx;	b()Lglh;	b()Lgso;
+EntityRendererProvider$Context.getModelManager					g()Lfve;	g()Lfwx;	g()Lggt;	g()Lgri;	g()Lgst;	i()Lhea;	i()Lhhh;	i()Lhne;	i()Lhuf;	i()Lhug;	i()Lhuh;
+EntityRendererProvider$Context.modelSet	d=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=	f=
+EntityRenderers	evl	fco	fem	fir	fnf	foz	fyo	gja	gkk	grr	gsg	gxw	hee	hee	hef	hnz	hnz	hwr
+EntityRenderers.PROVIDERS	c=	c=	c=	c=	c=	c=	b=	b=	b=	b=	b=	b=	b=	b=	b=	b=	b=	b=
+EntityType	axo	bau	bbr	bdv	bfl	bfn	blz	btc	bsx	bvr	but	bxn	bzv	bzv	bzv	cee	cee	cgu
+EntityType.factory	bn=	bs=	bs=	bu=	bA=	bA=	bC=	bF=	bF=	bZ=	bZ=	cb=	cc=	cc=	cc=	cf=	cf=	cj=
+EquipmentLayerRenderer										gvp	gwe	hbu	hid	hid	hie	hrz	hrz	iau
+EquipmentLayerRenderer.renderLayers										a(Ldfs$d;Lalz;Lgch;Lcxp;Lfgs;Lgll;I)V a(Ldfs$d;Lalz;Lgch;Lcxp;Lfgs;Lgll;ILalz;)V	a(Lhgz$d;Laku;Lgcx;Lcwq;Lffv;Lglz;I)V a(Lhgz$d;Laku;Lgcx;Lcwq;Lffv;Lglz;ILakv;)V	a(Lhmw$d;Lalq;Lgij;Ldak;Lfld;Lgrn;I)V a(Lhmw$d;Lalq;Lgij;Ldak;Lfld;Lgrn;ILalr;)V	a(Lhtx$d;Lamd;Lgoe;Ldcv;Lfoc;Lgxm;I)V a(Lhtx$d;Lamd;Lgoe;Ldcv;Lfoc;Lgxm;ILame;)V	a(Lhty$d;Lamd;Lgoe;Ldcv;Lfoc;Lgxm;I)V a(Lhty$d;Lamd;Lgoe;Ldcv;Lfoc;Lgxm;ILame;)V	a(Lhtz$d;Lamd;Lgof;Ldcv;Lfod;Lgxn;I)V a(Lhtz$d;Lamd;Lgof;Ldcv;Lfod;Lgxn;ILame;)V	a(Lieq$d;Lami;Lgwg;Ljava/lang/Object;Ldhp;Lfua;Lhgy;II)V a(Lieq$d;Lami;Lgwg;Ljava/lang/Object;Ldhp;Lfua;Lhgy;ILamj;II)V	a(Lieq$d;Lami;Lgwg;Ljava/lang/Object;Ldhp;Lfua;Lhgy;II)V a(Lieq$d;Lami;Lgwg;Ljava/lang/Object;Ldhp;Lfua;Lhgy;ILamj;II)V	a(Linr$d;Lamt;Lgzp;Ljava/lang/Object;Ldlt;Lfzm;Lhpo;II)V a(Linr$d;Lamt;Lgzp;Ljava/lang/Object;Ldlt;Lfzm;Lhpo;ILamo;II)V
+EquipmentSlot	axp	bav	bbs	bdw	bfm	bfo	bma	btd	bsy	bvs	buu	bxo	bzw	bzw	bzw	cef	cef	cgv
+Equippable										dfu	dev	dit	dle	dle	dle	dqa	dqa	dun
+Equippable.assetId										e= c()Ljava/util/Optional;	e= c()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	e= d()Ljava/util/Optional;	assetId assetId()Ljava/util/Optional;	assetId assetId()Ljava/util/Optional;	assetId assetId()Ljava/util/Optional;	assetId assetId()Ljava/util/Optional;
+Equippable.slot										c= a()Lbvs;	c= a()Lbuu;	c= b()Lbxo;	c= b()Lbzw;	c= b()Lbzw;	c= b()Lbzw;	c= b()Lcef;	c= b()Lcef;	c= b()Lcgv;	slot slot()Lnet/minecraft/world/entity/EquipmentSlot;	slot slot()Lnet/minecraft/world/entity/EquipmentSlot;	slot slot()Lnet/minecraft/world/entity/EquipmentSlot;	slot slot()Lnet/minecraft/world/entity/EquipmentSlot;
+EvokerFangs	bor	btp	bum	bwz	byw	byy	cfs	cnj	cnh	cqi	cpj	csv	cvg	cvg	cvg	daa	daa	ddw
+EvokerFangs.clientSideAttackStarted	ap=	ap=	ap=	ap=	h=	h=	h=	h=	h=	g=	g=	h=	h=	h=	h=	h=	h=	h=
+EvokerFangs.lifeTicks	ao=	ao=	ao=	ao=	g=	g=	g=	g=	g=	f=	f=	g=	g=	g=	g=	g=	g=	g=
+Fox	bim	bmr	bno	bpy	brt	brv	byi	cfr	cfo	cih	chj	ckk	cms	cms	cms	crf	crf	cvo
+Fox.DATA_FLAGS_ID	ca=	cc=	cc=	cc=	bX=	bY=	bY=	cd=	ch=	ce=	cd=	bN=	cp=	cp=	cp=	cy=	cy=	cA=
+Fox.DATA_TYPE_ID	bZ=	cb=	cb=	cb=	bW=	bX=	bX=	cc=	cg=	cd=	cc=	bM=	co=	co=	co=	cx=	cx=	cz=
+Frog		bnt	boq	brd	bsy	bta	bzn	chb	cgy	cjr	cit	cls	coc	coc	coc	csv	csv	cvq
+Frog.DATA_VARIANT_ID		ci=	ci=	ci=	cb=	cc=	cc=	cg=	ck=	ch=	cg=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+FrogVariant		bms	bnp	bpz	bru	brw	byj	cfs	cfp	cii	chk	clu	coe	coe	coe	csx	csx	cvs
+FrogVariant.bootstrap								a(Ljv;)Lcfs;	a(Ljz;)Lcfp;	a(Lkd;)Lcii;	a(Lke;)Lchk;
+FrogVariants												clv	cof	cof	cof	csy	csy	cvt
+FrogVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Ghast	blx	bqn	brk	btx	bvu	bvw	ccj	cjz	cjx	cmr	clt	cpe	crp	crp	crp	cwh	cwh	czv
+Ghast.DATA_IS_CHARGING	b=	b=	b=	b=	b=	b=	b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+Goat	bjk	bnz	bow	brj	bte	btg	bzt	chh	che	cjx	ciz	cma	cok	cok	cok	ctd	ctd	cvy
+Goat.DATA_HAS_LEFT_HORN		ch=	ch=	ch=	cc=	cd=	cd=	ci=	cm=	cj=	ci=	bS=	cu=	cu=	cu=	cD=	cD=	cF=
+Goat.DATA_HAS_RIGHT_HORN		ci=	ci=	ci=	cd=	ce=	ce=	cj=	cn=	ck=	cj=	bT=	cv=	cv=	cv=	cE=	cE=	cG=
+Guardian	blz	bqp	brm	btz	bvw	bvy	ccl	ckb	cjz	cmt	clv	cpg	crr	crr	crr	cwj	cwj	czx
+Guardian.clientSideSpikesAnimation	bY=	ca=	ca=	ca=	bV=	bW=	bW=	cb=	cf=	cc=	cb=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+Guardian.clientSideSpikesAnimationO	bZ=	cb=	cb=	cb=	bW=	bX=	bX=	cc=	cg=	cd=	cc=	bK=	cm=	cm=	cm=	cv=	cv=	cx=
+Guardian.clientSideTailAnimation	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cc=	bZ=	bY=	e=	e=	e=	e=	e=	e=	e=
+Guardian.clientSideTailAnimationO	bW=	bY=	bY=	bY=	bT=	bU=	bU=	bZ=	cd=	ca=	bZ=	f=	f=	f=	f=	f=	f=	f=
+Holder$Reference	gs$c	hc$c	hc$c	gz$c	hd$c	he$c	ih$c	ji$c	jm$c	jq$c	jr$c	jg$c	jl$c	jl$c	jl$c	jk$c	jk$c	jd$c
+Holder$Reference.key	d= g()Lys;	d= g()Laai;	d= g()Laba;	d= g()Lace;	d= g()Ladc;	d= g()Lacp;	d= g()Lahf;	d= h()Lale;	d= h()Lakq;	d= h()Laly;	d= h()Laku;	d= h()Lalq;	d= h()Lamd;	d= h()Lamd;	d= h()Lamd;	d= h()Lami;	d= h()Lami;	d= h()Lamt;	key key()Lnet/minecraft/resources/ResourceKey;	key key()Lnet/minecraft/resources/ResourceKey;	key key()Lnet/minecraft/resources/ResourceKey;	key key()Lnet/minecraft/resources/ResourceKey;
+Holder$Reference.value	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	e= a()Ljava/lang/Object;	value value()Ljava/lang/Object;	value value()Ljava/lang/Object;	value value()Ljava/lang/Object;	value value()Ljava/lang/Object;
+Horse	bjq	bof	bpc	brp	btk	btm	bzz	chn	chk	ckd	cjf	cmg	cos	cos	cos	ctj	ctj	cur
+Horse.DATA_ID_TYPE_VARIANT	cl=	cn=	cn=	bY=	bT=	bU=	bU=	bY=	cc=	bZ=	bY=	bI=	ck=	ck=	ck=	ct=	ct=	cv=
+HorseArmorItem	bur	bzs	cap	cdl	cfm	cfp	cmo
+HorseArmorItem.texture	c=	c=	c=	c=	c=	c=	c=
+HumanoidArmorLayer	eze	fgk	fii	fmn	frd	fsw	gco	gnb	gol	gvu	gwj	hby	hih	hih	hii	hsd	hsd	iay
+HumanoidArmorLayer.renderArmorPiece	a(Ldtm;Leqs;Laxy;Laxp;ILejv;)V	a(Ldzt;Lexu;Lbbf;Lbav;ILeqn;)V	a(Leaq;Lezs;Lbcc;Lbbs;ILerw;)V	a(Leed;Lfdv;Lbeg;Lbdw;ILevw;)V	a(Lehe;Lfig;Lbfx;Lbfm;ILfaf;)V	a(Leij;Lfjx;Lbfz;Lbfo;ILfbs;)V	a(Leqb;Lfth;Lbml;Lbma;ILfkk;)V	a(Lfaa;Lgdq;Lbtr;Lbtd;ILfup;)V	a(Lfbi;Lgez;Lbtn;Lbsy;ILfvx;)V	a(Lfgs;Lgll;Lcxp;Lbvs;ILgbz;)V	a(Lffv;Lglz;Lcwq;Lbuu;ILgcp;)V	a(Lfld;Lgrn;Ldak;Lbxo;ILgib;)V	a(Lfoc;Lgxm;Ldcv;Lbzw;ILgnw;)V	a(Lfoc;Lgxm;Ldcv;Lbzw;ILgnw;)V	a(Lfod;Lgxn;Ldcv;Lbzw;ILgnx;)V	a(Lfua;Lhgy;Ldhp;Lcef;ILhve;)V	a(Lfua;Lhgy;Ldhp;Lcef;ILhve;)V	a(Lfzm;Lhpo;Ldlt;Lcgv;ILidy;)V
+HumanoidArmorLayer.setPartVisibility	a(Lejv;Laxp;)V	a(Leqn;Lbav;)V	a(Lerw;Lbbs;)V	a(Levw;Lbdw;)V	a(Lfaf;Lbfm;)V	a(Lfbs;Lbfo;)V	a(Lfkk;Lbma;)V	a(Lfup;Lbtd;)V	a(Lfvx;Lbsy;)V	a(Lgbz;Lbvs;)V	a(Lgcp;Lbuu;)V	a(Lgib;Lbxo;)V	a(Lgnw;Lbzw;)V	a(Lgnw;Lbzw;)V	a(Lgnx;Lbzw;)V
+HumanoidModel	ejv	eqn	erw	evw	faf	fbs	fkk	fup	fvx	gbz	gcp	gib	gnw	gnw	gnx	gvy	gvy	gzo
+HumanoidModel.copyPropertiesTo	a(Lejv;)V	a(Leqn;)V	a(Lerw;)V	a(Levw;)V	a(Lfaf;)V	a(Lfbs;)V	a(Lfkk;)V	a(Lfup;)V	a(Lfvx;)V	a(Lgbz;)V	a(Lgcp;)V	a(Lgib;)V	a(Lgnw;)V	a(Lgnw;)V	a(Lgnx;)V
+Identifier	yt	aaj	abb	acf	add	acq	ahg	alf	akr	alz	akv	alr	ame	ame	ame	amj	amj	amo
+Identifier.withDefaultNamespace									b(Ljava/lang/String;)Lakr;	b(Ljava/lang/String;)Lalz;	b(Ljava/lang/String;)Lakv;	b(Ljava/lang/String;)Lalr;	b(Ljava/lang/String;)Lame;	b(Ljava/lang/String;)Lame;	b(Ljava/lang/String;)Lame;	b(Ljava/lang/String;)Lamj;	b(Ljava/lang/String;)Lamj;	b(Ljava/lang/String;)Lamo;
+IronGolem	bin	bmt	bnq	bqa	brv	brx	byk	cft	cfq	cij	chl	ckl	cmv	cmv	cmv	cri	cri	cwh
+IronGolem.DATA_FLAGS_ID	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	c=	d=
+ItemDisplayContext	ery$b	eza$b	fay$b	ffb$b	cfs	cfw	cmv	cuo	cun	cxn	cwo	dai	dct	dct	dct	dhn	dhn	dlr
+ItemFrame	blc	bpr	bqo	btb	buy	bva	cbn	cjc	cja	clu	ckw	cog	cqs	cqs	cqs	cvj	cvj	czc
+ItemFrame.DATA_ITEM	ao=	ao=	ao=	ao=	g=	g=	g=	g=	f=	e=	e=	e=	d=	d=	d=	c=	c=	c=
+ItemInHandRenderer	eqo	exq	ezo	fdr	fic	fjt	ftd	gdm	gev	gle	glt	grg	gxe	gxe	gxf	hfo	hfo	hof
+ItemInHandRenderer.renderItem	a(Laxy;Lbuw;Lery$b;ZLdtm;Leqs;I)V	a(Lbbf;Lcaa;Leza$b;ZLdzt;Lexu;I)V	a(Lbcc;Lcax;Lfay$b;ZLeaq;Lezs;I)V	a(Lbeg;Lcdt;Lffb$b;ZLeed;Lfdv;I)V	a(Lbfx;Lcfv;Lcfs;ZLehe;Lfig;I)V	a(Lbfz;Lcfz;Lcfw;ZLeij;Lfjx;I)V	a(Lbml;Lcmy;Lcmv;ZLeqb;Lfth;I)V	a(Lbtr;Lcur;Lcuo;ZLfaa;Lgdq;I)V	a(Lbtn;Lcuq;Lcun;ZLfbi;Lgez;I)V	a(Lbwg;Lcxp;Lcxn;ZLfgs;Lgll;I)V	a(Lbvi;Lcwq;Lcwo;ZLffv;Lglz;I)V	a(Lbyf;Ldak;Ldai;Lfld;Lgrn;I)V	a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;I)V	a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;I)V	a(Lcam;Ldcv;Ldct;Lfod;Lgxn;I)V	a(Lcew;Ldhp;Ldhn;Lfua;Lhgy;I)V	a(Lcew;Ldhp;Ldhn;Lfua;Lhgy;I)V	a(Lchl;Ldlt;Ldlr;Lfzm;Lhpo;I)V
+ItemModelResolver											hbn	hhg	hoe	hoe	hof	hyq	hyq	ihk
+ItemModelResolver.updateForLiving											a(Lhbp;Lcwq;Lcwo;ZLbvi;)V	a(Lhhi;Ldak;Ldai;Lbyf;)V	a(Lhog;Ldcv;Ldct;Lcam;)V	a(Lhog;Ldcv;Ldct;Lcam;)V	a(Lhoh;Ldcv;Ldct;Lcam;)V	a(Lhys;Ldhp;Ldhn;Lcew;)V	a(Lhys;Ldhp;Ldhn;Lcew;)V	a(Lihm;Ldlt;Ldlr;Lchl;)V
+ItemModelResolver.updateForNonLiving											a(Lhbp;Lcwq;Lcwo;Lbum;)V	a(Lhhi;Ldak;Ldai;Lbxe;)V	a(Lhog;Ldcv;Ldct;Lbzm;)V	a(Lhog;Ldcv;Ldct;Lbzm;)V	a(Lhoh;Ldcv;Ldct;Lbzm;)V	a(Lhys;Ldhp;Ldhn;Lcdv;)V	a(Lhys;Ldhp;Ldhn;Lcdv;)V	a(Lihm;Ldlt;Ldlr;Lcgk;)V
+ItemModelResolver.updateForTopItem											a(Lhbp;Lcwq;Lcwo;ZLdgj;Lbvi;I)V	a(Lhhi;Ldak;Ldai;Ldkj;Lbyf;I)V	a(Lhog;Ldcv;Ldct;Ldmu;Lcam;I)V	a(Lhog;Ldcv;Ldct;Ldmu;Lcam;I)V	a(Lhoh;Ldcv;Ldct;Ldmu;Lcam;I)V	a(Lhys;Ldhp;Ldhn;Ldrq;Lces;I)V	a(Lhys;Ldhp;Ldhn;Ldrq;Lces;I)V	a(Lihm;Ldlt;Ldlr;Ldwo;Lchh;I)V
+ItemModelShaper	eqp	exr	ezp	fds	fid	fju	fte	gdn	gew	glf
+ItemModelShaper.getModelManager	a()Lfcp;	a()Lfjx;	a()Lflv;	a()Lfqn;	a()Lfve;	a()Lfwx;	a()Lggt;	a()Lgri;	a()Lgst;
+ItemRenderer	ewh	fdl	ffj	fjo	foc	fpw	fzl	gjx	glh	gso	gtd	gyt	hfc	hfc	hfd	hox	hox	hxp
+ItemRenderer.getItemModelShaper	a()Leqp;	a()Lexr;	a()Lezp;	a()Lfds;	a()Lfid;	a()Lfju;	a()Lfte;	a()Lgdn;	a()Lgew;
+ItemRenderer.getModel	a(Lbuw;Lcav;Laxy;I)Lfck;	a(Lcaa;Lcga;Lbbf;I)Lfjs;	a(Lcax;Lcgx;Lbcc;I)Lflq;	a(Lcdt;Lcjw;Lbeg;I)Lfqh;	a(Lcfv;Lcmi;Lbfx;I)Lfuy;	a(Lcfz;Lcmm;Lbfz;I)Lfwr;	a(Lcmy;Lctp;Lbml;I)Lggn;	a(Lcur;Ldca;Lbtr;I)Lgrc;	a(Lcuq;Ldcw;Lbtn;I)Lgsm;	a(Lcxp;Ldhi;Lbwg;I)Lhdn;
+ItemRenderer.render	a(Lbuw;Lery$b;ZLdtm;Leqs;IILfck;)V	a(Lcaa;Leza$b;ZLdzt;Lexu;IILfjs;)V	a(Lcax;Lfay$b;ZLeaq;Lezs;IILflq;)V	a(Lcdt;Lffb$b;ZLeed;Lfdv;IILfqh;)V	a(Lcfv;Lcfs;ZLehe;Lfig;IILfuy;)V	a(Lcfz;Lcfw;ZLeij;Lfjx;IILfwr;)V	a(Lcmy;Lcmv;ZLeqb;Lfth;IILggn;)V	a(Lcur;Lcuo;ZLfaa;Lgdq;IILgrc;)V	a(Lcuq;Lcun;ZLfbi;Lgez;IILgsm;)V	a(Lcxp;Lcxn;ZLfgs;Lgll;IILhdn;)V
+ItemRenderer.renderStatic	a(Lbuw;Lery$b;IILdtm;Leqs;I)V a(Laxy;Lbuw;Lery$b;ZLdtm;Leqs;Lcav;III)V	a(Lcaa;Leza$b;IILdzt;Lexu;I)V a(Lbbf;Lcaa;Leza$b;ZLdzt;Lexu;Lcga;III)V	a(Lcax;Lfay$b;IILeaq;Lezs;I)V a(Lbcc;Lcax;Lfay$b;ZLeaq;Lezs;Lcgx;III)V	a(Lcdt;Lffb$b;IILeed;Lfdv;I)V a(Lbeg;Lcdt;Lffb$b;ZLeed;Lfdv;Lcjw;III)V	a(Lcfv;Lcfs;IILehe;Lfig;Lcmi;I)V a(Lbfx;Lcfv;Lcfs;ZLehe;Lfig;Lcmi;III)V	a(Lcfz;Lcfw;IILeij;Lfjx;Lcmm;I)V a(Lbfz;Lcfz;Lcfw;ZLeij;Lfjx;Lcmm;III)V	a(Lcmy;Lcmv;IILeqb;Lfth;Lctp;I)V a(Lbml;Lcmy;Lcmv;ZLeqb;Lfth;Lctp;III)V	a(Lcur;Lcuo;IILfaa;Lgdq;Ldca;I)V a(Lbtr;Lcur;Lcuo;ZLfaa;Lgdq;Ldca;III)V	a(Lcuq;Lcun;IILfbi;Lgez;Ldcw;I)V a(Lbtn;Lcuq;Lcun;ZLfbi;Lgez;Ldcw;III)V	a(Lcxp;Lcxn;IILfgs;Lgll;Ldhi;I)V a(Lbwg;Lcxp;Lcxn;ZLfgs;Lgll;Ldhi;III)V	a(Lcwq;Lcwo;IILffv;Lglz;Ldgj;I)V a(Lbvi;Lcwq;Lcwo;ZLffv;Lglz;Ldgj;III)V	a(Ldak;Ldai;IILfld;Lgrn;Ldkj;I)V a(Lbyf;Ldak;Ldai;Lfld;Lgrn;Ldkj;III)V	a(Ldcv;Ldct;IILfoc;Lgxm;Ldmu;I)V a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;Ldmu;III)V	a(Ldcv;Ldct;IILfoc;Lgxm;Ldmu;I)V a(Lcam;Ldcv;Ldct;Lfoc;Lgxm;Ldmu;III)V	a(Ldcv;Ldct;IILfod;Lgxn;Ldmu;I)V a(Lcam;Ldcv;Ldct;Lfod;Lgxn;Ldmu;III)V
+ItemRenderer.resolveItemModel										a(Lcxp;Lbwg;Lcxn;)Lhdn;
+ItemStack	buw	caa	cax	cdt	cfv	cfz	cmy	cur	cuq	cxp	cwq	dak	dcv	dcv	dcv	dhp	dhp	dlt
+ItemStack.EMPTY	b=	b=	b=	b=	b=	b=	f=	l=	l=	j=	j=	l=	l=	l=	l=	l=	l=	l=
+ItemStack.copy	n()Lbuw;	o()Lcaa;	o()Lcax;	o()Lcdt;	o()Lcfv;	p()Lcfz;	p()Lcmy;	s()Lcur;	s()Lcuq;	v	v	v	v	v	v	v	v	v()Ldlt;
+ItemStack.getItem	c()Lbus;	c()Lbzw;	c()Lcat;	c()Lcdp;	c()Lcfq;	d()Lcfu;	d()Lcmt;	g()Lcum;	g()Lcul;	h()Lcxl;	h()Lcwm;	h()Ldag;	h()Ldcr;	h()Ldcr;	h()Ldcr;	h()Ldhl;	h()Ldhl;	h()Ldlp;
+ItemStack.hasFoil	z	A	A	A	A	B	B()Z	y	x	B	C	C	C	C	C	C	C	C
+ItemStack.is	a(Laif;)Z a(Lbus;)Z	a(Lakh;)Z a(Lbzw;)Z a(Ljava/util/function/Predicate;)Z a(Lhc;)Z	a(Lakz;)Z a(Lcat;)Z a(Ljava/util/function/Predicate;)Z a(Lhc;)Z	a(Lamr;)Z a(Lcdp;)Z a(Ljava/util/function/Predicate;)Z a(Lgz;)Z	a(Lanv;)Z a(Lcfq;)Z a(Ljava/util/function/Predicate;)Z a(Lhd;)Z	a(Lanl;)Z a(Lcfu;)Z a(Ljava/util/function/Predicate;)Z a(Lhe;)Z	a(Lasw;)Z a(Lcmt;)Z a(Ljava/util/function/Predicate;)Z a(Lih;)Z a(Lil;)Z	a(Laxf;)Z a(Lcum;)Z a(Ljava/util/function/Predicate;)Z a(Lji;)Z a(Ljm;)Z	a(Lawu;)Z a(Lcul;)Z a(Ljava/util/function/Predicate;)Z a(Ljm;)Z a(Ljq;)Z	a(Layk;)Z a(Lcxl;)Z a(Ljava/util/function/Predicate;)Z a(Ljq;)Z a(Lju;)Z	a(Laxf;)Z a(Lcwm;)Z a(Ljava/util/function/Predicate;)Z a(Ljr;)Z a(Ljv;)Z	a(Layc;)Z a(Ldag;)Z a(Ljava/util/function/Predicate;)Z a(Ljg;)Z a(Ljk;)Z	a(Lbae;)Z a(Ldcr;)Z a(Ljava/util/function/Predicate;)Z a(Ljl;)Z a(Ljp;)Z	a(Lbae;)Z a(Ldcr;)Z a(Ljava/util/function/Predicate;)Z a(Ljl;)Z a(Ljp;)Z	a(Lbae;)Z a(Ldcr;)Z a(Ljava/util/function/Predicate;)Z a(Ljl;)Z a(Ljp;)Z	a(Lbdj;)Z a(Ldhl;)Z a(Ljava/util/function/Predicate;)Z a(Ljk;)Z a(Ljo;)Z	a(Lbdj;)Z a(Ldhl;)Z a(Ljava/util/function/Predicate;)Z a(Ljk;)Z a(Ljo;)Z	a(Lbef;)Z a(Ldlp;)Z a(Ljava/util/function/Predicate;)Z a(Ljd;)Z a(Ljh;)Z
+ItemStack.isEmpty	b()Z	b()Z	b()Z	b()Z	b()Z	b()Z	b()Z	e()Z	e()Z	f()Z	f()Z	f()Z	f()Z	f()Z	f()Z	f()Z	f()Z	f()Z
+ItemStack.item	t=	t=	t=	u=	u=	u=	z=	q=	q=	o=	p=	s=	s=	s=	s=	s=	s=	t=
+ItemStackRenderState											hbp	hhi	hog	hog	hoh	hys	hys	ihm
+ItemStackRenderState.isEmpty											c()Z	c()Z	g()Z	e()Z	e()Z	e()Z	e()Z	e()Z
+ItemStackRenderState.render											a(Lffv;Lglz;II)V	a(Lfld;Lgrn;II)V	a(Lfoc;Lgxm;II)V	a(Lfoc;Lgxm;II)V	a(Lfod;Lgxn;II)V
+ItemStackRenderState.submit																a(Lfua;Lhgy;III)V	a(Lfua;Lhgy;III)V	a(Lfzm;Lhpo;III)V
+Items	buy	cac	caz	cdw	cfy	cgc	cnb	cuu	cut	cxt	cwu	dao	dcz	dcz	dcz	dht	dht	dlx
+Items.ACACIA_BOAT	lY=	mE=	mE=	mT=	nm=	nq=	ob=	oc=	oc=
+Items.ACACIA_CHEST_BOAT		mF=	mF=	mU=	nn=	nr=	oc=	od=	od=
+Items.AIR	a=	a=	a=	a=	a=	a=	a=	a=	a=
+Items.ARMADILLO_SCUTE								oq=	oq=	oM=	oV=	pe=	pv=	pv=	pv=	pR=	pR=	pR=
+Items.ARROW	mh=	mR=	mR=	ni=	nD=	nH=	os=	ov=	ow=	oS=	pb=	pk=	pB=	pB=	pB=	pX=	pX=	pX=
+Items.BAMBOO_CHEST_RAFT				na=	nv=	nz=	ok=	ol=	ol=
+Items.BAMBOO_RAFT				mZ=	nu=	ny=	oj=	ok=	ok=
+Items.BIRCH_BOAT	lW=	mA=	mA=	mP=	ni=	nm=	nX=	nY=	nY=
+Items.BIRCH_CHEST_BOAT		mB=	mB=	mQ=	nj=	nn=	nY=	nZ=	nZ=
+Items.BONE	oV=	pI=	pI=	qk=	qH=	qL=	rw=	rz=	rz=	sn=	sw=	sH=	sY=	sY=	sY=	tD=	tD=	tD=
+Items.BOW	mg=	mQ=	mQ=	nh=	nC=	nG=	or=	ou=	ov=	oR=	pa=	pj=	pA=	pA=	pA=	pW=	pW=	pW=
+Items.BOWL	nc=	nM=	nM=	od=	oy=	oC=	pn=	pq=	ot=	oP=	oY=	ph=	py=	py=	py=	pU=	pU=	pU=
+Items.CARVED_PUMPKIN										fy=
+Items.CHARCOAL	mj=	mT=	mT=	nk=	nF=	nJ=	ou=	ox=	oy=
+Items.CHERRY_BOAT					no=	ns=	od=	oe=	oe=
+Items.CHERRY_CHEST_BOAT					np=	nt=	oe=	of=	of=
+Items.CHEST_MINECART	lN=	mp=	mp=	mE=	mX=	nb=	nM=	nN=	nN=	og=	op=	ow=	oN=	oN=	oN=	pj=	pj=	pj=
+Items.CLOCK						qi=	qT=	qW=	qW=	rK=
+Items.COAL	mi=	mS=	mS=	nj=	nE=	nI=	ot=	ow=	ox=
+Items.COMMAND_BLOCK_MINECART	rR=	sI=	sI=	tq=	tO=	tS=	uF=	uM=	uM=	vC=	vM=	vX=	wp=	wp=	wp=	wW=	wW=	xb=
+Items.COMPASS	op=
+Items.CROSSBOW	sT=	tM=	tM=	uu=	uT=	uZ=	vM=	vT=	vW=	wL=	wV=	xg=	xz=	xA=	xA=	yi=	yi=	yz=
+Items.DARK_OAK_BOAT	lZ=	mG=	mG=	mV=	nq=	nu=	of=	og=	og=
+Items.DARK_OAK_CHEST_BOAT		mH=	mH=	mW=	nr=	nv=	og=	oh=	oh=
+Items.DRAGON_HEAD										vg=	vp=	vA=	vS=	vS=	vS=	wy=	wy=	wC=
+Items.EGG	oo=	pa=	pa=	pC=	pZ=	qd=	qO=	qR=	qR=	rp=	ry=	rH=	rY=	rY=	rY=	sD=	sD=	sD=
+Items.ELYTRA	lT=	mv=	mv=	mK=	nd=	nh=	nS=	nT=	nT=
+Items.ENDER_EYE	pN=	qA=	qA=	rc=	rz=	rD=	sp=	ss=	ss=	tg=	tp=	tA=	tR=	tR=	tR=	uw=	uw=	uw=
+Items.ENDER_PEARL	pA=	qn=	qn=	qP=	rm=	rq=	sc=	sf=	sf=	sT=	tc=	tn=	tE=	tE=	tE=	uj=	uj=	uj=
+Items.EXPERIENCE_BOTTLE	re=	rV=	rV=	sC=	ta=	te=	tR=	tW=	tW=	uL=	uU=	vf=	vx=	vx=	vx=	wd=	wd=	wh=
+Items.FILLED_MAP	pp=	qc=	qc=	qE=	rb=	rf=	rR=	rU=	rU=
+Items.FIREWORK_ROCKET	rz=	sq=	sq=	sY=	tw=	tA=	un=	uu=	uu=	vk=	vt=	vE=	vW=	vW=	vW=	wC=	wC=	wG=
+Items.FIRE_CHARGE	rf=	rW=	rW=	sD=	tb=	tf=	tS=	tX=	tX=	uM=	uV=	vg=	vy=	vy=	vy=	we=	we=	wi=
+Items.FISHING_ROD	or=	pe=	pe=	pG=	qd=	qh=	qS=	qV=	qV=	rJ=	rS=	sd=	su=	su=	su=	sZ=	sZ=	sZ=
+Items.FURNACE_MINECART	lO=	mq=	mq=	mF=	mY=	nc=	nN=	nO=	nO=	oh=	oq=	ox=	oO=	oO=	oO=	pk=	pk=	pk=
+Items.HAY_BLOCK	gi=	gH=	gH=	gR=	hf=	hh=	hC=
+Items.HOPPER_MINECART	lQ=	ms=	ms=	mH=	na=	ne=	nP=	nQ=	nQ=	oj=	os=	oz=	oQ=	oQ=	oQ=	pm=	pm=	pm=
+Items.JUNGLE_BOAT	lX=	mC=	mC=	mR=	nk=	no=	nZ=	oa=	oa=
+Items.JUNGLE_CHEST_BOAT		mD=	mD=	mS=	nl=	np=	oa=	ob=	ob=
+Items.LINGERING_POTION	su=	tl=	tl=	tT=	us=	ux=	vk=	vr=	vr=	wh=	wr=	wC=	wU=	wU=	wU=	xB=	xB=	xG=
+Items.MANGROVE_BOAT		mI=	mI=	mX=	ns=	nw=	oh=	oi=	oi=
+Items.MANGROVE_CHEST_BOAT		mJ=	mJ=	mY=	nt=	nx=	oi=	oj=	oj=
+Items.MINECART	lM=	mo=	mo=	mD=	mW=	na=	nL=	nM=	nM=	of=	oo=	ov=	oM=	oM=	oM=	pi=	pi=	pi=
+Items.MUSHROOM_STEW	nd=	nN=	nN=	oe=	oz=	oD=	po=	pr=	pr=	pN=	pW=	qf=	qw=	qw=	qw=	qX=	qX=	qX=
+Items.NETHER_STAR	rx=	so=	so=	sW=	tu=	ty=	ul=	us=	us=
+Items.OAK_BOAT	lU=	mw=	mw=	mL=	ne=	ni=	nT=	nU=	nU=
+Items.OAK_CHEST_BOAT		mx=	mx=	mM=	nf=	nj=	nU=	nV=	nV=
+Items.POTION	pF=	qs=	qs=	qU=	rr=	rv=	sh=	sk=	sk=	sZ=	ti=	tt=	tK=	tK=	tK=	up=	up=	up=
+Items.SADDLE	lL=	mn=	mn=
+Items.SHEARS	pq=	qd=	qd=	qF=	rc=	rg=	rS=	rV=	rV=	sJ=	sS=	td=	tu=	tu=	tu=	tZ=	tZ=	tZ=
+Items.SNOWBALL	oa=	oL=	oL=	pn=	pK=	pO=	qz=	qC=	qC=	ra=	rj=	rs=	rJ=	rJ=	rJ=	so=	so=	so=
+Items.SPECTRAL_ARROW	ss=	tj=	tj=	tR=	uq=	uv=	vi=	vp=	vp=	wf=	wp=	wA=	wS=	wS=	wS=	xz=	xz=	xE=
+Items.SPLASH_POTION	sr=	ti=	ti=	tQ=	up=	uu=	vh=	vo=	vo=	we=	wo=	wz=	wR=	wR=	wR=	xy=	xy=	xD=
+Items.SPRUCE_BOAT	lV=	my=	my=	mN=	ng=	nk=	nV=	nW=	nW=
+Items.SPRUCE_CHEST_BOAT		mz=	mz=	mO=	nh=	nl=	nW=	nX=	nX=
+Items.SPYGLASS	ot=	pg=	pg=	pI=	qf=	qj=	qU=	qX=	qX=	rL=	rU=	sf=	sw=	sw=	sw=	tb=	tb=	tb=
+Items.STICK	nb=	nL=	nL=	oc=	ox=	oB=	pm=	pp=	pq=
+Items.SUSPICIOUS_STEW	sU=	tN=	tN=	uv=	uU=	va=	vN=	vU=	vX=	wM=	wW=	xh=	xA=	xB=	xB=	yj=	yj=	yA=
+Items.TIPPED_ARROW	st=	tk=	tk=	tS=	ur=	uw=	vj=
+Items.TNT_MINECART	lP=	mr=	mr=	mG=	mZ=	nd=	nO=	nP=	nP=	oi=	or=	oy=	oP=	oP=	oP=	pl=	pl=	pl=
+Items.TRIDENT	sP=	tI=	tI=	uq=	uP=	uV=	vI=	vP=	vS=	wI=	wS=	xd=	xw=	xx=	xx=	yf=	yf=	yr=
+Items.WHEAT	ni=	nS=	nS=	oj=	oE=	oI=	pt=	pw=	pw=	pS=	qb=	qk=	qB=	qB=	qB=	rc=	rc=	rc=
+Items.WOLF_ARMOR								or=	or=	oN=	oW=	pf=	pw=	pw=	pw=	pS=	pS=	pS=
+LayerDefinition	emh	etb	euk	eyn	fcx	fek	fnd	fxi	fyq	geu	gfk	gkx	gqs	gqs	gqt	gyu	gyu	hdm
+LayerDefinition.bakeRoot	a()Lemb;	a()Lesv;	a()Leue;	a()Leyh;	a()Lfcr;	a()Lfee;	a()Lfmx;	a()Lfxc;	a()Lfyk;	a()Lgeo;	a()Lgfe;	a()Lgkr;	a()Lgqm;	a()Lgqm;	a()Lgqn;	a()Lgyo;	a()Lgyo;	a()Lhdg;
+LayerDefinitions	ely	ess	eub	eye	fco	feb	fmu	fwz	fyh	gel	gfb	gko	gqj	gqj	gqk	gyl	gyl	hdd
+LayerDefinitions.createRoots	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;	a()Ljava/util/Map;
+LivingEntity	axy	bbf	bcc	beg	bfx	bfz	bml	btr	btn	bwg	bvi	byf	cam	cam	cam	cew	cew	chl
+LivingEntity.DATA_HEALTH_ID	bK=	bK=	bK=	bK=	bF=	bI=	bH=	bK=	bM=	bL=	bK=	by=	bU=	bU=	bU=	cb=	cb=	cd=
+LivingEntity.animationPosition	aT=	aT=	aT=	aT=
+LivingEntity.animationSpeed	aS=	aS=	aS=	aS=
+LivingEntity.animationSpeedOld	aR=	aR=	aR=	aR=
+LivingEntity.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcdt;	c(Lbfm;)Lcfv;	c(Lbfo;)Lcfz;	c(Lbma;)Lcmy;	a(Lbtd;)Lcur;	a(Lbsy;)Lcuq;	a(Lbvs;)Lcxp;	a(Lbuu;)Lcwq;	a(Lbxo;)Ldak;	a(Lbzw;)Ldcv;	a(Lbzw;)Ldcv;	a(Lbzw;)Ldcv;	a(Lcef;)Ldhp;	a(Lcef;)Ldhp;	a(Lcgv;)Ldlt;
+LivingEntity.getMaxHealth	em	eu	et	ez	eE	eI	eM	eR	eN	eS	eS	eU	fa	fa	fa	fj	fj	fq
+LivingEntity.getScale	dF	dK	dJ	dO	dS	dV	dZ	ee	eb	ek	ej	el	eq	eq	eq	eA	eA	eF
+LivingEntity.isAlive	bl()Z	bp()Z	bo()Z	br()Z	bq()Z	bs()Z	bx()Z	bD()Z	bE()Z	bL()Z	bL()Z	bJ()Z	bO()Z	bO()Z	bO()Z	bX()Z	bX()Z	cb()Z
+LivingEntity.walkAnimation					aP=	aR=	aQ=	aU=	aU=	aT=	aT=	aT=	bp=	bp=	bp=	bz=	bz=	bB=
+LivingEntity.yHeadRot	aZ=	aZ=	aZ=	aZ=	aV=	aX=	aW=	ba=	ba=	aZ=	aZ=	aX=	bt=	bt=	bt=	bD=	bD=	bE=
+LivingEntity.yHeadRotO	ba=	ba=	ba=	ba=	aW=	aY=	aX=	bb=	bb=	ba=	ba=	aY=	bu=	bu=	bu=	bE=	bE=	bF=
+Llama	bjr	bog	bpd	brq	btl	btn	caa	cho	chl	cke	cjg	cmh	cot	cot	cot	ctk	ctk	cus
+Llama.DATA_VARIANT_ID	cq=	cs=	cs=	cd=	bY=	bZ=	bZ=	cc=	ce=	cb=	ca=	bK=	cm=	cm=	cm=	cv=	cv=	cx=
+Llama.getSwag	gl	gt	gs	gb	gf	gl	gr	gD	gw
+MappedRegistry	gw	hh	hh	hh	hl	hm	ip	jq	ju	jy	jz	jo	jt	jt	jt	js	js	jl
+MappedRegistry.getKey	b(Ljava/lang/Object;)Lyt;	b(Ljava/lang/Object;)Laaj;	b(Ljava/lang/Object;)Labb;	b(Ljava/lang/Object;)Lacf;	b(Ljava/lang/Object;)Ladd;	b(Ljava/lang/Object;)Lacq;	b(Ljava/lang/Object;)Lahg;	b(Ljava/lang/Object;)Lalf;	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
+Minecraft	dyr	eev	efu	ejf	emh	enn	evi	ffh	fgo	fmg	flk	fqq	fud	fud	fue	fzz	fzz	gfj
+Minecraft.getBlockRenderer	aa()Lerj;	ad()Leyl;	af()Lfaj;	am()Lfem;	am()Lfix;	am()Lfko;	an()Lfub;	ao()Lgek;	ao()Lgft;	ap()Lgmo;	ap()Lgnd;	ap()Lgsq;	aq()Lgyr;	aq()Lgyr;	aq()Lgys;	av()Lhhg;	av()Lhhg;	ax()Lhpw;
+Minecraft.getInstance	D()Ldyr;	G()Leev;	I()Lefu;	N()Lejf;	N()Lemh;	N()Lenn;	O()Levi;	Q()Lffh;	Q()Lfgo;	Q()Lfmg;	Q()Lflk;	Q()Lfqq;	R()Lfud;	R()Lfud;	R()Lfue;	W()Lfzz;	W()Lfzz;	V()Lgfj;
+Minecraft.getItemInHandRenderer	ae()Leqo;
+Minecraft.getItemRenderer	ad()Lewh;	ag()Lfdl;	ai()Lffj;	ap()Lfjo;	ap()Lfoc;	ap()Lfpw;	aq()Lfzl;	ar()Lgjx;	ar()Lglh;	as()Lgso;	as()Lgtd;	as()Lgyt;	at()Lhfc;	at()Lhfc;	at()Lhfd;	ay()Lhox;	ay()Lhox;	aA()Lhxp;
+Minecraft.getModelManager	aq()Lfcp;	as()Lfjx;	aw()Lflv;	aD()Lfqn;	aD()Lfve;	aD()Lfwx;	aC()Lggt;	aD()Lgri;	aC()Lgst;	aE()Lhea;	aE()Lhhh;	aE()Lhne;	aF()Lhuf;	aF()Lhug;	aF()Lhuh;	aK()Liez;	aK()Liez;	aK()Liob;
+Minecraft.getPaintingTextures	ar()Lfbn;	av()Lfiv;	ax()Lfkt;	aE()Lfpi;	aE()Lfua;	aE()Lfvt;	aD()Lgfl;	aE()Lgqa;	aD()Lgrk;	aF()Lhcl;	aF()Lhfu;	aF()Lhlr;	aG()Lhsq;	aG()Lhsr;	aG()Lhss;
+Mob	aya	bbh	bce	bei	bfz	bgb	bmn	btt	btp	bwi	bvk	byh	cao	cao	cao	cey	cey	chn
+Mob.DATA_MOB_FLAGS_ID	b=	b=	b=	b=	b=	b=	b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+Mob.getBodyArmorItem								fR	fO	af	ak	fY	gl	gl	gl	al	al	ak
+Mob.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcdt;	c(Lbfm;)Lcfv;	c(Lbfo;)Lcfz;	c(Lbma;)Lcmy;	a(Lbtd;)Lcur;	a(Lbsy;)Lcuq;	a(Lbvs;)Lcxp;	a(Lbuu;)Lcwq;
+Mob.setBaby	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a(Z)V	a_
+Model	eke	eqw	esf	ewf	fao	fcb	fkt	fuy	fwg	gch	gcx	gij	goe	goe	gof	gwg	gwg	gzp
+Model.renderToBuffer	a(Ldtm;Ldtq;IIFFFF)V	a(Ldzt;Ldzx;IIFFFF)V	a(Leaq;Leau;IIFFFF)V	a(Leed;Leeh;IIFFFF)V	a(Lehe;Lehi;IIFFFF)V	a(Leij;Lein;IIFFFF)V	a(Leqb;Leqf;IIFFFF)V	a(Lfaa;Lfae;IIFFFF)V	a(Lfbi;Lfbm;III)V a(Lfbi;Lfbm;II)V	a(Lfgs;Lfgw;III)V a(Lfgs;Lfgw;II)V	a(Lffv;Lffz;III)V a(Lffv;Lffz;II)V	a(Lfld;Lflg;III)V a(Lfld;Lflg;II)V	a(Lfoc;Lfof;III)V a(Lfoc;Lfof;II)V	a(Lfoc;Lfof;III)V a(Lfoc;Lfof;II)V	a(Lfod;Lfog;III)V a(Lfod;Lfog;II)V	a(Lfua;Lfud;III)V a(Lfua;Lfud;II)V	a(Lfua;Lfud;III)V a(Lfua;Lfud;II)V	a(Lfzm;Lfzp;III)V a(Lfzm;Lfzp;II)V
+Model.root										v= e()Lgeo;	v= e()Lgfe;	v= e()Lgkr;	v= e()Lgqm;	v= e()Lgqm;	v= e()Lgqn;	v= h()Lgyo;	v= h()Lgyo;	o= b()Lhdg;	root root()Lnet/minecraft/client/model/geom/ModelPart;	root root()Lnet/minecraft/client/model/geom/ModelPart;	root root()Lnet/minecraft/client/model/geom/ModelPart;	root root()Lnet/minecraft/client/model/geom/ModelPart;
+Model.setupAnim																a(Ljava/lang/Object;)V	a(Ljava/lang/Object;)V	a(Ljava/lang/Object;)V
+ModelBlockRenderer	erl	eyn	fal	feo	fiz	fkq	fud	gem	gfv	gmq	gnf	gss	gyt	gyt	gyu	hhi	hhi	hpy
+ModelBlockRenderer.renderModel	a(Ldtm$a;Ldtq;Lcov;Lfck;FFFII)V	a(Ldzt$a;Ldzx;Lcur;Lfjs;FFFII)V	a(Leaq$a;Leau;Lcvo;Lflq;FFFII)V	a(Leed$a;Leeh;Lcyt;Lfqh;FFFII)V	a(Lehe$a;Lehi;Ldbq;Lfuy;FFFII)V	a(Leij$a;Lein;Ldcb;Lfwr;FFFII)V	a(Leqb$a;Leqf;Ldjh;Lggn;FFFII)V	a(Lfaa$a;Lfae;Ldse;Lgrc;FFFII)V	a(Lfbi$a;Lfbm;Ldtc;Lgsm;FFFII)V	a(Lfgs$a;Lfgw;Ldxv;Lhdn;FFFII)V	a(Lffv$a;Lffz;Ldwy;Lhgt;FFFII)V	a(Lfld$a;Lflg;Lgta;FFFII)V	a(Lfoc$a;Lfof;Lgzb;FFFII)V	a(Lfoc$a;Lfof;Lgzb;FFFII)V	a(Lfod$a;Lfog;Lgzc;FFFII)V	a(Lfua$a;Lfud;Lhhr;FFFII)V	a(Lfua$a;Lfud;Lhhr;FFFII)V	a(Lfzm$a;Lfzp;Lhqh;FFFII)V
+ModelLayers	ema	esu	eud	eyg	fcq	fed	fmw	fxb	fyj	gen	gfd	gkq	gql	gql	gqm	gyn	gyn	hdf
+ModelLayers.SHIELD	aX=	aZ=	aZ=	bb=	bd=	bd=	bg=	bj=	bk=	cA=	cD=	cT=	cZ=	cZ=	cZ=	cT=	cT=	dd=
+ModelLayers.TRIDENT	bu=	bx=	bx=	bz=	bC=	bC=	bF=	bI=	bJ=	dg=	dl=	dD=	dJ=	dJ=	dJ=	dB=	dB=	dL=
+ModelManager	fcp	fjx	flv	fqn	fve	fwx	ggt	gri	gst	hea	hhh	hne	huf	hug	huh	iez	iez	iob
+ModelManager.getModel	a(Lfcq;)Lfck;	a(Lfjy;)Lfjs;	a(Lflw;)Lflq;	a(Lfqo;)Lfqh;	a(Lfvf;)Lfuy;	a(Lfwy;)Lfwr;	a(Lggu;)Lggn;	a(Lgrj;)Lgrc;	a(Lgsu;)Lgsm;	a(Lheb;)Lhdn;	a(Lhhi;)Lhgt;
+ModelPart	emb	esv	eue	eyh	fcr	fee	fmx	fxc	fyk	geo	gfe	gkr	gqm	gqm	gqn	gyo	gyo	hdg
+ModelPart.render	a(Ldtm;Ldtq;II)V a(Ldtm;Ldtq;IIFFFF)V	a(Ldzt;Ldzx;II)V a(Ldzt;Ldzx;IIFFFF)V	a(Leaq;Leau;II)V a(Leaq;Leau;IIFFFF)V	a(Leed;Leeh;II)V a(Leed;Leeh;IIFFFF)V	a(Lehe;Lehi;II)V a(Lehe;Lehi;IIFFFF)V	a(Leij;Lein;II)V a(Leij;Lein;IIFFFF)V	a(Leqb;Leqf;II)V a(Leqb;Leqf;IIFFFF)V	a(Lfaa;Lfae;II)V a(Lfaa;Lfae;IIFFFF)V	a(Lfbi;Lfbm;II)V a(Lfbi;Lfbm;III)V	a(Lfgs;Lfgw;II)V a(Lfgs;Lfgw;III)V	a(Lffv;Lffz;II)V a(Lffv;Lffz;III)V	a(Lfld;Lflg;II)V a(Lfld;Lflg;III)V	a(Lfoc;Lfof;II)V a(Lfoc;Lfof;III)V	a(Lfoc;Lfof;II)V a(Lfoc;Lfof;III)V	a(Lfod;Lfog;II)V a(Lfod;Lfog;III)V	a(Lfua;Lfud;II)V a(Lfua;Lfud;III)V	a(Lfua;Lfud;II)V a(Lfua;Lfud;III)V	a(Lfzm;Lfzp;II)V a(Lfzm;Lfzp;III)V
+MultiBufferSource	eqs	exu	ezs	fdv	fig	fjx	fth	gdq	gez	gll	glz	grn	gxm	gxm	gxn	hfw	hfw	hon
+MultiBufferSource.getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	getBuffer	a(Lhgk;)Lfud;	a(Lhgk;)Lfud;	a(Lijs;)Lfzp;
+MushroomCow	bio	bmu	bnr	bqb	brw	bry	byl	cfu	cfr	cik	chm	ckm	cmw	cmw	cmw	crj	crj	cuk
+MushroomCow.DATA_TYPE	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cc=	bZ=	bY=	bI=	ck=	ck=	ck=	ct=	ct=	cv=
+OrderedSubmitNodeCollector																hfy	hfy	hop
+OrderedSubmitNodeCollector.submitBlock																a(Lfua;Lejm;III)V	a(Lfua;Lejm;III)V	a(Lfzm;Leoh;III)V
+OrderedSubmitNodeCollector.submitBlockModel																a(Lfua;Lhgk;Lhhr;FFFIII)V	a(Lfua;Lhgk;Lhhr;FFFIII)V	a(Lfzm;Lijs;Lhqh;FFFIII)V
+OrderedSubmitNodeCollector.submitCustomGeometry																a(Lfua;Lhgk;Lhgy$a;)V	a(Lfua;Lhgk;Lhgy$a;)V	a(Lfzm;Lijs;Lhpo$a;)V
+OrderedSubmitNodeCollector.submitModel																a(Lgwg;Ljava/lang/Object;Lfua;Lhgk;IIILico;ILhxo$a;)V a(Lgwg;Ljava/lang/Object;Lfua;Lhgk;IIILhxo$a;)V	a(Lgwg;Ljava/lang/Object;Lfua;Lhgk;IIILico;ILhxo$a;)V a(Lgwg;Ljava/lang/Object;Lfua;Lhgk;IIILhxo$a;)V	a(Lgzp;Ljava/lang/Object;Lfzm;Lijs;IIILilp;ILigi$a;)V a(Lgzp;Ljava/lang/Object;Lfzm;Lijs;IIILigi$a;)V
+OrderedSubmitNodeCollector.submitModelPart																a(Lgyo;Lfua;Lhgk;IILico;)V a(Lgyo;Lfua;Lhgk;IILico;ILhxo$a;)V a(Lgyo;Lfua;Lhgk;IILico;ZZ)V a(Lgyo;Lfua;Lhgk;IILico;ZZILhxo$a;I)V	a(Lgyo;Lfua;Lhgk;IILico;)V a(Lgyo;Lfua;Lhgk;IILico;ILhxo$a;)V a(Lgyo;Lfua;Lhgk;IILico;ZZ)V a(Lgyo;Lfua;Lhgk;IILico;ZZILhxo$a;I)V	a(Lhdg;Lfzm;Lijs;IILilp;)V a(Lhdg;Lfzm;Lijs;IILilp;ILigi$a;)V a(Lhdg;Lfzm;Lijs;IILilp;ZZ)V a(Lhdg;Lfzm;Lijs;IILilp;ZZILigi$a;I)V
+Painting	blf	bpt	bqq	btd	bva	bvc	cbp	cje	cjc	clw	cky	coi	cqu	cqu	cqu	cvm	cvm	czg
+Painting.DATA_PAINTING_VARIANT_ID		e=	e=	e=	f=	f=	f=	g=	h=	g=	g=	e=	d=	d=	d=	c=	c=	c=
+Painting.motive	e=
+PaintingTextureManager	fbn	fiv	fkt	fpi	fua	fvt	gfl	gqa	grk	hcl	hfu	hlr	hsq	hsr	hss
+PaintingTextureManager.get	a(Lble;)Lfay;	a(Lbpu;)Lfig;	a(Lbqr;)Lfke;	a(Lbte;)Lfol;	a(Lbvb;)Lftc;	a(Lbvd;)Lfuv;	a(Lcbq;)Lgen;	a(Lcjf;)Lgpb;	a(Lcjd;)Lgql;	a(Lclx;)Lhbl;	a(Lckz;)Lhet;	a(Lcoj;)Lhkq;	a(Lcqv;)Lhrq;	a(Lcqv;)Lhrr;	a(Lcqv;)Lhrs;
+PaintingTextureManager.getBackSprite	b	b	b	a()Lfol;	a()Lftc;	a()Lfuv;	a()Lgen;	a()Lgpb;	a()Lgql;	a()Lhbl;	a()Lhet;	a()Lhkq;	a()Lhrq;	a()Lhrr;	a()Lhrs;
+PaintingVariant	ble	bpu	bqr	bte	bvb	bvd	cbq	cjf	cjd	clx	ckz	coj	cqv	cqv	cqv	cvn	cvn	czh
+PaintingVariant.assetId									g= d()Lakr;	g= d()Lalz;	g= d()Lakv;	g= d()Lalr;	g= d()Lame;	g= d()Lame;	g= d()Lame;	g= d()Lamj;	g= d()Lamj;	g= d()Lamo;	assetId assetId()Lnet/minecraft/resources/Identifier;	assetId assetId()Lnet/minecraft/resources/Identifier;	assetId assetId()Lnet/minecraft/resources/Identifier;	assetId assetId()Lnet/minecraft/resources/Identifier;
+PaintingVariants	ble	bpv	bqs	btf	bvc	bve	cbr	cjg	cje	cly	cla	cok	cqw	cqw	cqw	cvo	cvo	czi
+PaintingVariants.bootstrap		a(Lhm;)Lbpu;	a(Lhm;)Lbqr;	a(Lhm;)Lbte;	a(Lhq;)Lbvb;	a(Lhr;)Lbvd;	a(Lit;)Lcbq;	a(Ljv;)Lcjf;	a(Lqq;)V	a(Lrk;)V	a(Lqe;)V	a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Panda	biq	bmw	bnt	bqd	bry	bsa	byn	cfw	cft	cim	cho	cko	cmy	cmy	cmy	crl	crl	cww
+Panda.DATA_ID_FLAGS	cd=	cf=	cf=	cf=	ca=	cb=	cb=	cg=	ck=	ch=	cg=	bQ=	cs=	cs=	cs=	cB=	cB=	cD=
+Panda.HIDDEN_GENE_ID	cc=	ce=	ce=	ce=	bZ=	ca=	ca=	cf=	cj=	cg=	cf=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+Panda.MAIN_GENE_ID	cb=	cd=	cd=	cd=	bY=	bZ=	bZ=	ce=	ci=	cf=	ce=	bO=	cq=	cq=	cq=	cz=	cz=	cB=
+Panda.onBackAmount	cq=	cs=	cs=	cs=	cn=	co=	co=	cu=	cy=	cv=	cu=	ce=	cG=	cG=	cG=	cP=	cP=	cR=
+Panda.onBackAmountO	cr=	ct=	ct=	ct=	co=	cp=	cp=	cv=	cz=	cw=	cv=	cf=	cH=	cH=	cH=	cS=	cS=	cU=
+Panda.sitAmount	co=	cq=	cq=	cq=	cl=	cm=	cm=	cs=	cw=	ct=	cs=	cc=	cE=	cE=	cE=	cN=	cN=	cP=
+Panda.sitAmountO	cp=	cr=	cr=	cr=	cm=	cn=	cn=	ct=	cx=	cu=	ct=	cd=	cF=	cF=	cF=	cO=	cO=	cQ=
+Parrot	bir	bmx	bnu	bqe	brz	bsb	byo	cfx	cfu	cin	chp	ckp	cmz	cmz	cmz	crm	crm	cwy
+Parrot.DATA_VARIANT_ID	cc=	ce=	ce=	ce=	bZ=	ca=	ca=	cf=	ck=	ch=	cg=	bQ=	cs=	cs=	cs=	cB=	cB=	cD=
+Phantom	bmf	bqv	brs	buf	bwc	bwe	ccr	ckh	ckf	cmz	cmb	cpm	crx	crx	crx	cwp	cwp	dab
+Phantom.ID_SIZE	d=	d=	d=	d=	d=	d=	d=	d=	d=	c=	c=	c=	c=	c=	c=	c=	c=	c=
+Pig	bis	bmy	bnv	bqf	bsa	bsc	byp	cfy	cfv	cio	chq	ckq	cna	cna	cna	crn	crn	cxb
+Pig.DATA_SADDLE_ID	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cc=	bZ=	bY=
+Pig.DATA_VARIANT_ID												bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+PigVariant												ckr	cnb	cnb	cnb	cro	cro	cxc
+PigVariants												cks	cnc	cnc	cnc	crp	crp	cxd
+PigVariants.bootstrap												a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+Player	boj	btf	buc	bwp	bym	byo	cfi	cmz	cmx	cpx	coy	csi	cut	cut	cut	czl	czl	ddm
+Player.getItemBySlot	b(Laxp;)Lbuw;	c(Lbav;)Lcaa;	c(Lbbs;)Lcax;	c(Lbdw;)Lcdt;	c(Lbfm;)Lcfv;	c(Lbfo;)Lcfz;	c(Lbma;)Lcmy;	a(Lbtd;)Lcur;	a(Lbsy;)Lcuq;	a(Lbvs;)Lcxp;	a(Lbuu;)Lcwq;
+PolarBear	bit	bmz	bnw	bqg	bsb	bsd	byq	cfz	cfw	cip	chr	ckt	cnd	cnd	cnd	crq	crq	cxf
+PolarBear.DATA_STANDING_ID	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cc=	bZ=	bY=	bI=	ck=	ck=	ck=	ct=	ct=	cv=
+PolarBear.clientSideStandAnimation	bZ=	cb=	cb=	cb=	bW=	bX=	bX=	cc=	cg=	cd=	cc=	bM=	co=	co=	co=	cx=	cx=	cz=
+PolarBear.clientSideStandAnimationO	bY=	ca=	ca=	ca=	bV=	bW=	bW=	cb=	ce=	cb=	ca=	bK=	cm=	cm=	cm=	cv=	cv=	cx=
+PoseStack	dtm	dzt	eaq	eed	ehe	eij	eqb	faa	fbi	fgs	ffv	fld	foc	foc	fod	fua	fua	fzm
+PoseStack$Pose	dtm$a	dzt$a	eaq$a	eed$a	ehe$a	eij$a	eqb$a	faa$a	fbi$a	fgs$a	ffv$a	fld$a	foc$a	foc$a	fod$a	fua$a	fua$a	fzm$a
+PoseStack$Pose.pose	a= a()Ld;	a= a()Ld;	a= a()Ld;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	a= a()Lorg/joml/Matrix4f;	pose pose()Lorg/joml/Matrix4f;	pose pose()Lorg/joml/Matrix4f;	pose pose()Lorg/joml/Matrix4f;	pose pose()Lorg/joml/Matrix4f;
+PoseStack.last	c	c	c	c	c	c	c	c	c	c	c	c	c	c	c	c	c	c
+Pufferfish	biu	bna	bnx	bqh	bsc	bse	byr	cga	cfx	ciq	chs	cku	cne	cne	cne	crr	crr	cvj
+Pufferfish.PUFF_STATE	e=	e=	e=	e=	e=	e=	e=	e=	e=	bZ=	bY=	e=	e=	e=	e=	e=	e=	e=
+Rabbit	biv	bnb	bny	bqi	bsd	bsf	bys	cgb	cfy	cir	cht	ckv	cnf	cnf	cnf	crs	crs	cxh
+Rabbit.DATA_TYPE_ID	ck=	cm=	cm=	cf=	ca=	cb=	cb=	cg=	ci=	cf=	ce=	bO=	cq=	cq=	cq=	cz=	cz=	cB=
+Registry	hb	hm	hm	hm	hq	hr	it	jv	jz	kd	ke	jt	jy	jy	jy	jx	jx	jq
+Registry.getKey	b(Ljava/lang/Object;)Lyt;	b(Ljava/lang/Object;)Laaj;	b(Ljava/lang/Object;)Labb;	b(Ljava/lang/Object;)Lacf;	b(Ljava/lang/Object;)Ladd;	b(Ljava/lang/Object;)Lacq;	b(Ljava/lang/Object;)Lahg;	b(Ljava/lang/Object;)Lalf;	b(Ljava/lang/Object;)Lakr;	b(Ljava/lang/Object;)Lalz;	b(Ljava/lang/Object;)Lakv;	b(Ljava/lang/Object;)Lalr;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lame;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamj;	b(Ljava/lang/Object;)Lamo;
+Registry.internalRegister	a(Lys;Lhi;Lhb$a;Lcom/mojang/serialization/Lifecycle;)Lhi;	a(Laai;Lht;Lhm$a;Lcom/mojang/serialization/Lifecycle;)Lht;	a(Laba;Lht;Lhm$a;Lcom/mojang/serialization/Lifecycle;)Lht;
+Registry.register	a(Lhb;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhb;Lyt;Ljava/lang/Object;)Ljava/lang/Object; a(Lhb;Lys;Ljava/lang/Object;)Ljava/lang/Object;	a(Lhm;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Laaj;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Laai;Ljava/lang/Object;)Ljava/lang/Object;	a(Lhm;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Labb;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Laba;Ljava/lang/Object;)Ljava/lang/Object;	a(Lhm;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Lacf;Ljava/lang/Object;)Ljava/lang/Object; a(Lhm;Lace;Ljava/lang/Object;)Ljava/lang/Object;	a(Lhq;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhq;Ladd;Ljava/lang/Object;)Ljava/lang/Object; a(Lhq;Ladc;Ljava/lang/Object;)Ljava/lang/Object;	a(Lhr;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lhr;Lacq;Ljava/lang/Object;)Ljava/lang/Object; a(Lhr;Lacp;Ljava/lang/Object;)Ljava/lang/Object;	a(Lit;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lit;Lahg;Ljava/lang/Object;)Ljava/lang/Object; a(Lit;Lahf;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljv;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljv;Lalf;Ljava/lang/Object;)Ljava/lang/Object; a(Ljv;Lale;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljz;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljz;Lakr;Ljava/lang/Object;)Ljava/lang/Object; a(Ljz;Lakq;Ljava/lang/Object;)Ljava/lang/Object;	a(Lkd;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lkd;Lalz;Ljava/lang/Object;)Ljava/lang/Object; a(Lkd;Laly;Ljava/lang/Object;)Ljava/lang/Object;	a(Lke;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Lke;Lakv;Ljava/lang/Object;)Ljava/lang/Object; a(Lke;Laku;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljt;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljt;Lalr;Ljava/lang/Object;)Ljava/lang/Object; a(Ljt;Lalq;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljy;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lame;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lamd;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljy;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lame;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lamd;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljy;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lame;Ljava/lang/Object;)Ljava/lang/Object; a(Ljy;Lamd;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljx;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljx;Lamj;Ljava/lang/Object;)Ljava/lang/Object; a(Ljx;Lami;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljx;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljx;Lamj;Ljava/lang/Object;)Ljava/lang/Object; a(Ljx;Lami;Ljava/lang/Object;)Ljava/lang/Object;	a(Ljq;Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object; a(Ljq;Lamo;Ljava/lang/Object;)Ljava/lang/Object; a(Ljq;Lamt;Ljava/lang/Object;)Ljava/lang/Object;
+Registry.registerForHolder				b(Lhm;Lace;Ljava/lang/Object;)Lgz$c; b(Lhm;Lacf;Ljava/lang/Object;)Lgz$c;	b(Lhq;Ladc;Ljava/lang/Object;)Lhd$c; b(Lhq;Ladd;Ljava/lang/Object;)Lhd$c;	b(Lhr;Lacp;Ljava/lang/Object;)Lhe$c; b(Lhr;Lacq;Ljava/lang/Object;)Lhe$c;	b(Lit;Lahf;Ljava/lang/Object;)Lih$c; b(Lit;Lahg;Ljava/lang/Object;)Lih$c;	b(Ljv;Lale;Ljava/lang/Object;)Lji$c; b(Ljv;Lalf;Ljava/lang/Object;)Lji$c;	b(Ljz;Lakq;Ljava/lang/Object;)Ljm$c; b(Ljz;Lakr;Ljava/lang/Object;)Ljm$c;	b(Lkd;Laly;Ljava/lang/Object;)Ljq$c; b(Lkd;Lalz;Ljava/lang/Object;)Ljq$c;	b(Lke;Laku;Ljava/lang/Object;)Ljr$c; b(Lke;Lakv;Ljava/lang/Object;)Ljr$c;	b(Ljt;Lalq;Ljava/lang/Object;)Ljg$c; b(Ljt;Lalr;Ljava/lang/Object;)Ljg$c;	b(Ljy;Lamd;Ljava/lang/Object;)Ljl$c; b(Ljy;Lame;Ljava/lang/Object;)Ljl$c;	b(Ljy;Lamd;Ljava/lang/Object;)Ljl$c; b(Ljy;Lame;Ljava/lang/Object;)Ljl$c;	b(Ljy;Lamd;Ljava/lang/Object;)Ljl$c; b(Ljy;Lame;Ljava/lang/Object;)Ljl$c;	b(Ljx;Lami;Ljava/lang/Object;)Ljk$c; b(Ljx;Lamj;Ljava/lang/Object;)Ljk$c;	b(Ljx;Lami;Ljava/lang/Object;)Ljk$c; b(Ljx;Lamj;Ljava/lang/Object;)Ljk$c;	b(Ljq;Lamt;Ljava/lang/Object;)Ljd$c; b(Ljq;Lamo;Ljava/lang/Object;)Ljd$c;
+RenderLayer	ezo	fgu	fis	fmx	frn	ftg	gcy	gnl	gov	gwf	gwu	hcj	his	his	hit	hso	hso	ibj
+RenderLayer.getParentModel	c	c	c	c	c	c	c	c	c	d	d	d	d	d	d	d	d	d
+RenderTypes	era	eyc	faa	fed	fio	fkf	ftp	gdy	gfh	glv	gmj	gry	gxy	gxy	gxz	hgk	hgk	ijt
+RenderTypes.armorCutoutNoCull	a(Lyt;)Lera;	a(Laaj;)Leyc;	a(Labb;)Lfaa;	a(Lacf;)Lfed;	a(Ladd;)Lfio;	a(Lacq;)Lfkf;	a(Lahg;)Lftp;	a(Lalf;)Lgdy;	a(Lakr;)Lgfh;	a(Lalz;)Lglv;	a(Lakv;)Lgmj;	a(Lalr;)Lgry;	a(Lame;)Lgxy;	a(Lame;)Lgxy;	a(Lame;)Lgxz;	a(Lamj;)Lhgk;	a(Lamj;)Lhgk;	a(Lamo;)Lijs;
+RenderTypes.breezeEyes							q(Lahg;)Lftp;	q(Lalf;)Lgdy;	q(Lakr;)Lgfh;	r(Lalz;)Lglv;	r(Lakv;)Lgmj;	r(Lalr;)Lgry;	r(Lame;)Lgxy;	r(Lame;)Lgxy;	r(Lame;)Lgxz;	r(Lamj;)Lhgk;	r(Lamj;)Lhgk;	r(Lamo;)Lijs;
+RenderTypes.breezeWind							a(Lahg;FF)Lftp;	a(Lalf;FF)Lgdy;	a(Lakr;FF)Lgfh;	a(Lalz;FF)Lglv;	a(Lakv;FF)Lgmj;	a(Lalr;FF)Lgry;	a(Lame;FF)Lgxy;	a(Lame;FF)Lgxy;	a(Lame;FF)Lgxz;	a(Lamj;FF)Lhgk;	a(Lamj;FF)Lhgk;	a(Lamo;FF)Lijs;
+RenderTypes.energySwirl	a(Lyt;FF)Lera;	a(Laaj;FF)Leyc;	a(Labb;FF)Lfaa;	a(Lacf;FF)Lfed;	a(Ladd;FF)Lfio;	a(Lacq;FF)Lfkf;	b(Lahg;FF)Lftp;	b(Lalf;FF)Lgdy;	b(Lakr;FF)Lgfh;	b(Lalz;FF)Lglv;	b(Lakv;FF)Lgmj;	b(Lalr;FF)Lgry;	b(Lame;FF)Lgxy;	b(Lame;FF)Lgxy;	b(Lame;FF)Lgxz;	b(Lamj;FF)Lhgk;	b(Lamj;FF)Lhgk;	b(Lamo;FF)Lijs;
+RenderTypes.entityCutout	a(Lyt;Z)Lera; d(Lyt;)Lera;	a(Laaj;Z)Leyc; d(Laaj;)Leyc;	a(Labb;Z)Lfaa; d(Labb;)Lfaa;	a(Lacf;Z)Lfed; d(Lacf;)Lfed;	a(Ladd;Z)Lfio; d(Ladd;)Lfio;	a(Lacq;Z)Lfkf; d(Lacq;)Lfkf;	a(Lahg;Z)Lftp; e(Lahg;)Lftp;	a(Lalf;Z)Lgdy; e(Lalf;)Lgdy;	a(Lakr;Z)Lgfh; e(Lakr;)Lgfh;	a(Lalz;Z)Lglv; g(Lalz;)Lglv;	a(Lakv;Z)Lgmj; g(Lakv;)Lgmj;	a(Lalr;Z)Lgry; g(Lalr;)Lgry;	a(Lame;Z)Lgxy; g(Lame;)Lgxy;	a(Lame;Z)Lgxy; g(Lame;)Lgxy;	a(Lame;Z)Lgxz; g(Lame;)Lgxz;	a(Lamj;Z)Lhgk; g(Lamj;)Lhgk;	a(Lamj;Z)Lhgk; g(Lamj;)Lhgk;	a(Lamo;Z)Lijs; g(Lamo;)Lijs;
+RenderTypes.entityCutoutCull	c(Lyt;)Lera;	c(Laaj;)Leyc;	c(Labb;)Lfaa;	c(Lacf;)Lfed;	c(Ladd;)Lfio;	c(Lacq;)Lfkf;	d(Lahg;)Lftp;	d(Lalf;)Lgdy;	d(Lakr;)Lgfh;	f(Lalz;)Lglv;	f(Lakv;)Lgmj;	f(Lalr;)Lgry;	f(Lame;)Lgxy;	f(Lame;)Lgxy;	f(Lame;)Lgxz;	f(Lamj;)Lhgk;	f(Lamj;)Lhgk;	f(Lamo;)Lijs;
+RenderTypes.entityCutoutZOffset	b(Lyt;Z)Lera; e(Lyt;)Lera;	b(Laaj;Z)Leyc; e(Laaj;)Leyc;	b(Labb;Z)Lfaa; e(Labb;)Lfaa;	b(Lacf;Z)Lfed; e(Lacf;)Lfed;	b(Ladd;Z)Lfio; e(Ladd;)Lfio;	b(Lacq;Z)Lfkf; e(Lacq;)Lfkf;	b(Lahg;Z)Lftp; f(Lahg;)Lftp;	b(Lalf;Z)Lgdy; f(Lalf;)Lgdy;	b(Lakr;Z)Lgfh; f(Lakr;)Lgfh;	b(Lalz;Z)Lglv; h(Lalz;)Lglv;	b(Lakv;Z)Lgmj; h(Lakv;)Lgmj;	b(Lalr;Z)Lgry; h(Lalr;)Lgry;	b(Lame;Z)Lgxy; h(Lame;)Lgxy;	b(Lame;Z)Lgxy; h(Lame;)Lgxy;	b(Lame;Z)Lgxz; h(Lame;)Lgxz;	b(Lamj;Z)Lhgk; h(Lamj;)Lhgk;	b(Lamj;Z)Lhgk; h(Lamj;)Lhgk;	b(Lamo;Z)Lijs; h(Lamo;)Lijs;
+RenderTypes.entityNoOutline	k(Lyt;)Lera;	l(Laaj;)Leyc;	l(Labb;)Lfaa;	l(Lacf;)Lfed;	l(Ladd;)Lfio;	l(Lacq;)Lfkf;	m(Lahg;)Lftp;	m(Lalf;)Lgdy;	m(Lakr;)Lgfh;	n(Lalz;)Lglv;	n(Lakv;)Lgmj;	n(Lalr;)Lgry;	n(Lame;)Lgxy;	n(Lame;)Lgxy;	n(Lame;)Lgxz;	n(Lamj;)Lhgk;	n(Lamj;)Lhgk;	n(Lamo;)Lijs;
+RenderTypes.entitySmoothCutout	i(Lyt;)Lera;	j(Laaj;)Leyc;	j(Labb;)Lfaa;	j(Lacf;)Lfed;	j(Ladd;)Lfio;	j(Lacq;)Lfkf;	k(Lahg;)Lftp;	k(Lalf;)Lgdy;	k(Lakr;)Lgfh;	l(Lalz;)Lglv;	l(Lakv;)Lgmj;	l(Lalr;)Lgry;	l(Lame;)Lgxy;	l(Lame;)Lgxy;	l(Lame;)Lgxz;	l(Lamj;)Lhgk;	l(Lamj;)Lhgk;	l(Lamo;)Lijs;
+RenderTypes.entitySolid	b(Lyt;)Lera;	b(Laaj;)Leyc;	b(Labb;)Lfaa;	b(Lacf;)Lfed;	b(Ladd;)Lfio;	b(Lacq;)Lfkf;	c(Lahg;)Lftp;	c(Lalf;)Lgdy;	c(Lakr;)Lgfh;	d(Lalz;)Lglv;	d(Lakv;)Lgmj;	d(Lalr;)Lgry;	d(Lame;)Lgxy;	d(Lame;)Lgxy;	d(Lame;)Lgxz;	d(Lamj;)Lhgk;	d(Lamj;)Lhgk;	d(Lamo;)Lijs;
+RenderTypes.entitySolidZOffsetForward										e(Lalz;)Lglv;	e(Lakv;)Lgmj;	e(Lalr;)Lgry;	e(Lame;)Lgxy;	e(Lame;)Lgxy;	e(Lame;)Lgxz;	e(Lamj;)Lhgk;	e(Lamj;)Lhgk;	e(Lamo;)Lijs;
+RenderTypes.entityTranslucent	c(Lyt;Z)Lera; h(Lyt;)Lera;	c(Laaj;Z)Leyc; h(Laaj;)Leyc;	c(Labb;Z)Lfaa; h(Labb;)Lfaa;	c(Lacf;Z)Lfed; h(Lacf;)Lfed;	c(Ladd;Z)Lfio; h(Ladd;)Lfio;	c(Lacq;Z)Lfkf; h(Lacq;)Lfkf;	c(Lahg;Z)Lftp; i(Lahg;)Lftp;	c(Lalf;Z)Lgdy; i(Lalf;)Lgdy;	c(Lakr;Z)Lgfh; i(Lakr;)Lgfh;	c(Lalz;Z)Lglv; j(Lalz;)Lglv;	c(Lakv;Z)Lgmj; j(Lakv;)Lgmj;	c(Lalr;Z)Lgry; j(Lalr;)Lgry;	c(Lame;Z)Lgxy; j(Lame;)Lgxy;	c(Lame;Z)Lgxy; j(Lame;)Lgxy;	c(Lame;Z)Lgxz; j(Lame;)Lgxz;	c(Lamj;Z)Lhgk; j(Lamj;)Lhgk;	c(Lamj;Z)Lhgk; j(Lamj;)Lhgk;	c(Lamo;Z)Lijs; j(Lamo;)Lijs;
+RenderTypes.entityTranslucentCull	g(Lyt;)Lera;	g(Laaj;)Leyc;	g(Labb;)Lfaa;	g(Lacf;)Lfed;	g(Ladd;)Lfio;	g(Lacq;)Lfkf;	h(Lahg;)Lftp;	h(Lalf;)Lgdy;	h(Lakr;)Lgfh;										entityTranslucentCullItemTarget	entityTranslucentCullItemTarget
+RenderTypes.entityTranslucentEmissive		d(Laaj;Z)Leyc; i(Laaj;)Leyc;	d(Labb;Z)Lfaa; i(Labb;)Lfaa;	d(Lacf;Z)Lfed; i(Lacf;)Lfed;	d(Ladd;Z)Lfio; i(Ladd;)Lfio;	d(Lacq;Z)Lfkf; i(Lacq;)Lfkf;	d(Lahg;Z)Lftp; j(Lahg;)Lftp;	d(Lalf;Z)Lgdy; j(Lalf;)Lgdy;	d(Lakr;Z)Lgfh; j(Lakr;)Lgfh;	d(Lalz;Z)Lglv; k(Lalz;)Lglv;	d(Lakv;Z)Lgmj; k(Lakv;)Lgmj;	d(Lalr;Z)Lgry; k(Lalr;)Lgry;	d(Lame;Z)Lgxy; k(Lame;)Lgxy;	d(Lame;Z)Lgxy; k(Lame;)Lgxy;	d(Lame;Z)Lgxz; k(Lame;)Lgxz;	d(Lamj;Z)Lhgk; k(Lamj;)Lhgk;	d(Lamj;Z)Lhgk; k(Lamj;)Lhgk;	d(Lamo;Z)Lijs; k(Lamo;)Lijs;
+RenderTypes.eyes	n(Lyt;)Lera;	o(Laaj;)Leyc;	o(Labb;)Lfaa;	o(Lacf;)Lfed;	o(Ladd;)Lfio;	o(Lacq;)Lfkf;	p(Lahg;)Lftp;	p(Lalf;)Lgdy;	p(Lakr;)Lgfh;	q(Lalz;)Lglv;	q(Lakv;)Lgmj;	q(Lalr;)Lgry;	q(Lame;)Lgxy;	q(Lame;)Lgxy;	q(Lame;)Lgxz;	q(Lamj;)Lhgk;	q(Lamj;)Lhgk;	q(Lamo;)Lijs;
+RenderTypes.itemEntityTranslucentCull	f(Lyt;)Lera;	f(Laaj;)Leyc;	f(Labb;)Lfaa;	f(Lacf;)Lfed;	f(Ladd;)Lfio;	f(Lacq;)Lfkf;	g(Lahg;)Lftp;	g(Lalf;)Lgdy;	g(Lakr;)Lgfh;	i(Lalz;)Lglv;	i(Lakv;)Lgmj;	i(Lalr;)Lgry;	i(Lame;)Lgxy;	i(Lame;)Lgxy;	i(Lame;)Lgxz;	i(Lamj;)Lhgk;	i(Lamj;)Lhgk;	i(Lamo;)Lijs;
+Salmon	biw	bnc	bnz	bqj	bse	bsg	byt	cgc	cfz	cis	chu	ckw	cng	cng	cng	crt	crt	cvk
+Salmon.DATA_TYPE										a=	b=	b=	b=	b=	b=	b=	b=	b=
+SharedConstants	ab	ab	ab	y	aa	aa	aa	aa	ab	ab	ab	ac	ac	ac	ac	ac	ac	w
+SharedConstants.getCurrentVersion	b()Lae;	b()Lae;	b()Lae;	b()Lab;	b()Lad;	b()Lad;	b()Lad;	b()Lad;	b()Lae;	b()Laf;	b()Lag;	b()Lah;	b()Lah;	b()Lah;	b()Lah;	b()Lah;	b()Lah;	b()Laa;
+Sheep	bix	bnd	boa	bqk	bsf	bsh	byu	cgd	cga	cit	chv	cmr	cpd	cpd	cpd	ctu	ctu	cxj
+Sheep.DATA_WOOL_ID	bW=	bY=	bY=	bY=	bT=	bU=	bU=	bZ=	cd=	ca=	bZ=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+Shulker	bmj	bqz	brw	buj	bwg	bwi	ccv	ckl	ckj	cnd	cmf	cpq	csb	csb	csb	cwt	cwt	dae
+Shulker.DATA_COLOR_ID	d=	d=	d=	d=	d=	d=	d=	d=	d=	c=	c=	c=	c=	c=	c=	c=	c=	c=
+Shulker.DATA_PEEK_ID	c=	c=	c=	c=	c=	c=	c=	c=	c=	b=	b=	b=	b=	b=	b=	b=	b=	b=
+Shulker.currentPeekAmount	cf=	ch=	ch=	ch=	cc=	cd=	cd=	cj=	cn=	ck=	cj=	bT=	cv=	cv=	cv=	cE=	cE=	cG=
+Shulker.currentPeekAmountO	ce=	cg=	cg=	cg=	cb=	cc=	cc=	ci=	cm=	cj=	ci=	bS=	cu=	cu=	cu=	cD=	cD=	cF=
+SnowGolem	biz	bnf	boc	bqm	bsh	bsj	byw	cgf	cgc	civ	chx	cky	cni	cni	cni	crv	crv	cwi
+SnowGolem.DATA_PUMPKIN_ID	b=	b=	b=	b=	b=	b=	b=	b=	b=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+Squid	bja	bng	bod	bqn	bsi	bsk	byx	cgg	cgd	ciw	chy	ckz	cnj	cnj	cnj	crw	crw	cxq
+Squid.oldTentacleAngle	bY=	ca=	ca=	ca=	bV=	bW=	bW=	cb=	cf=	cg=	cf=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+Squid.tentacleAngle	bX=	bZ=	bZ=	bZ=	bU=	bV=	bV=	ca=	ce=	cf=	ce=	bO=	cq=	cq=	cq=	cz=	cz=	cB=
+Strider	bmq	brg	bsd	buq	bwn	bwp	cdc	cks	ckq	cnk	cmm	cpx	csi	csi	csi	cxa	cxa	dah
+Strider.DATA_SADDLE_ID	cd=	cf=	cf=	cf=	cb=	cc=	cc=	cf=	cj=	cg=	cf=
+Strider.DATA_SUFFOCATING	cc=	ce=	ce=	ce=	ca=	cb=	cb=	ce=	ci=	cf=	ce=	bO=	cq=	cq=	cq=	cz=	cz=	cB=
+SubmitNodeCollector																hgy	hgy	hpo
+SubmitNodeCollector.order																a	a	a
+SynchedEntityData	ye	zu	aam	abq	aco	acb	agp	ako	aka	alg	akc	aky	all	all	all	alq	alq	ama
+SynchedEntityData.get	a(Lyb;)Ljava/lang/Object;	a(Lzr;)Ljava/lang/Object;	a(Laaj;)Ljava/lang/Object;	a(Labn;)Ljava/lang/Object;	a(Lacl;)Ljava/lang/Object;	b(Laby;)Ljava/lang/Object;	b(Lagm;)Ljava/lang/Object;	a(Lakk;)Ljava/lang/Object;	a(Lajw;)Ljava/lang/Object;	a(Lalc;)Ljava/lang/Object;	a(Lajy;)Ljava/lang/Object;	a(Laku;)Ljava/lang/Object;	a(Lalh;)Ljava/lang/Object;	a(Lalh;)Ljava/lang/Object;	a(Lalh;)Ljava/lang/Object;	a(Lalm;)Ljava/lang/Object;	a(Lalm;)Ljava/lang/Object;	a(Lalw;)Ljava/lang/Object;
+SynchedEntityData.set	b(Lyb;Ljava/lang/Object;)V	b(Lzr;Ljava/lang/Object;)V	b(Laaj;Ljava/lang/Object;)V	b(Labn;Ljava/lang/Object;)V	b(Lacl;Ljava/lang/Object;)V a(Lacl;Ljava/lang/Object;Z)V	b(Laby;Ljava/lang/Object;)V a(Laby;Ljava/lang/Object;Z)V	b(Lagm;Ljava/lang/Object;)V a(Lagm;Ljava/lang/Object;Z)V	a(Lakk;Ljava/lang/Object;)V a(Lakk;Ljava/lang/Object;Z)V	a(Lajw;Ljava/lang/Object;)V a(Lajw;Ljava/lang/Object;Z)V	a(Lalc;Ljava/lang/Object;)V a(Lalc;Ljava/lang/Object;Z)V	a(Lajy;Ljava/lang/Object;)V a(Lajy;Ljava/lang/Object;Z)V	a(Laku;Ljava/lang/Object;)V a(Laku;Ljava/lang/Object;Z)V	a(Lalh;Ljava/lang/Object;)V a(Lalh;Ljava/lang/Object;Z)V	a(Lalh;Ljava/lang/Object;)V a(Lalh;Ljava/lang/Object;Z)V	a(Lalh;Ljava/lang/Object;)V a(Lalh;Ljava/lang/Object;Z)V	a(Lalm;Ljava/lang/Object;)V a(Lalm;Ljava/lang/Object;Z)V	a(Lalm;Ljava/lang/Object;)V a(Lalm;Ljava/lang/Object;Z)V	a(Lalw;Ljava/lang/Object;)V a(Lalw;Ljava/lang/Object;Z)V
+TamableAnimal	ays	bbz	bcw	bfb	bgt	bgv	bng	buo	bul	bxd	bwf	bzb	cbi	cbi	cbi	cfs	cfs	cii
+TamableAnimal.DATA_FLAGS_ID	bV=	bX=	bX=	bX=	bS=	bT=	bT=	bY=	cd=	ca=	bZ=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+TextureAtlas	fax	fif	fkd	fok	ftb	fuu	gem	gpa	gqk	hbk	hes	hkp	hrp	hrq	hrr	icn	icn	ilo
+TextureAtlas.getSprite	a(Lyt;)Lfay;	a(Laaj;)Lfig;	a(Labb;)Lfke;	a(Lacf;)Lfol;	a(Ladd;)Lftc;	a(Lacq;)Lfuv;	a(Lahg;)Lgen;	a(Lalf;)Lgpb;	a(Lakr;)Lgql;	a(Lalz;)Lhbl;	a(Lakv;)Lhet;	a(Lalr;)Lhkq;	a(Lame;)Lhrq;	a(Lame;)Lhrr;	a(Lame;)Lhrs;	a(Lamj;)Lico;	a(Lamj;)Lico;	a(Lamo;)Lilp;
+TextureAtlasSprite	fay	fig	fke	fol	ftc	fuv	gen	gpb	gql	hbl	het	hkq	hrq	hrr	hrs	ico	ico	ilp
+TextureAtlasSprite.u0	j=	j=	j=	e=	e=	e=	e=	e=	e=	e=	e=	e=	f=	f=	f=	e=	e=	e=
+TextureAtlasSprite.u1	k=	k=	k=	f=	f=	f=	f=	f=	f=	f=	f=	f=	g=	g=	g=	f=	f=	f=
+TextureAtlasSprite.v1	m=	m=	m=	h=	h=	h=	h=	h=	h=	h=	h=	h=	i=	i=	i=	h=	h=	h=
+TropicalFish	bjb	bnh	boe	bqo	bsj	bsl	byy	cgh	cge	cix	chz	clb	cnl	cnl	cnl	cry	cry	cvl
+TropicalFish.DATA_ID_TYPE_VARIANT	bV=	bX=	bX=	d=	d=	d=	d=	d=	d=	c=	c=	c=	c=	c=	c=	c=	c=	c=
+Turtle	bjc	bni	bof	bqp	bsk	bsm	byz	cgi	cgf	ciy	cia	clc	cnm	cnm	cnm	crz	crz	cxs
+Turtle.HAS_EGG	bZ=	cb=	cb=	cb=	bW=	bX=	bX=	cb=	ce=	cb=	ca=	bJ=	cl=	cl=	cl=	cu=	cu=	cw=
+Util	ad	ad	ad	aa	ac	ac	ac	ac	ad	ae	af	ag	ag	ag	ag	ag	ag	bhs
+Util.fetchChoiceType	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;	a(Lcom/mojang/datafixers/DSL$TypeReference;Ljava/lang/String;)Lcom/mojang/datafixers/types/Type;
+VertexConsumer	dtq	dzx	eau	eeh	ehi	ein	eqf	fae	fbm	fgw	ffz	flg	fof	fof	fog	fud	fud	fzp
+VertexConsumer.addVertex	a(DDD)Ldtq; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Ldtq;	a(DDD)Ldzx; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Ldzx;	a(DDD)Leau; a(FFFFFFFFFIIFFF)V a(Ld;FFF)Leau;	a(DDD)Leeh; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Leeh;	a(DDD)Lehi; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Lehi;	a(DDD)Lein; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Lein;	a(DDD)Leqf; a(FFFFFFFFFIIFFF)V a(Lorg/joml/Matrix4f;FFF)Leqf;	a(DDD)Lfae; a(FFFFFFFFFIIFFF)V a(Lfaa$a;FFF)Lfae; a(Lorg/joml/Matrix4f;FFF)Lfae;	a(FFF)Lfbm; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfbm; a(Lfbi$a;Lorg/joml/Vector3f;)Lfbm; a(Lfbi$a;FFF)Lfbm; a(Lorg/joml/Matrix4f;FFF)Lfbm;	a(FFF)Lfgw; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfgw; a(Lfgs$a;Lorg/joml/Vector3f;)Lfgw; a(Lfgs$a;FFF)Lfgw; a(Lorg/joml/Matrix4f;FFF)Lfgw;	a(FFF)Lffz; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lffz; a(Lffv$a;Lorg/joml/Vector3f;)Lffz; a(Lffv$a;FFF)Lffz; a(Lorg/joml/Matrix4f;FFF)Lffz;	a(FFF)Lflg; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lflg; a(Lfld$a;Lorg/joml/Vector3f;)Lflg; a(Lfld$a;FFF)Lflg; a(Lorg/joml/Matrix4f;FFF)Lflg;	a(FFF)Lfof; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;FFF)Lfof; a(Lorg/joml/Matrix4f;FFF)Lfof;	a(FFF)Lfof; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;Lorg/joml/Vector3f;)Lfof; a(Lfoc$a;FFF)Lfof; a(Lorg/joml/Matrix4f;FFF)Lfof;	a(FFF)Lfog; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfog; a(Lfod$a;Lorg/joml/Vector3f;)Lfog; a(Lfod$a;FFF)Lfog; a(Lorg/joml/Matrix4f;FFF)Lfog;	a(FFF)Lfud; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfud; a(Lfua$a;Lorg/joml/Vector3f;)Lfud; a(Lfua$a;FFF)Lfud; a(Lorg/joml/Matrix4f;FFF)Lfud;	a(FFF)Lfud; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3f;)Lfud; a(Lfua$a;Lorg/joml/Vector3f;)Lfud; a(Lfua$a;FFF)Lfud; a(Lorg/joml/Matrix4f;FFF)Lfud;	a(FFF)Lfzp; a(FFFIFFIIFFF)V a(Lorg/joml/Vector3fc;)Lfzp; a(Lfzm$a;Lorg/joml/Vector3f;)Lfzp; a(Lfzm$a;FFF)Lfzp; a(Lorg/joml/Matrix4fc;FFF)Lfzp;
+VertexConsumer.endVertex	c()V	e	e	e	e	e	e	e
+VertexConsumer.setColor	a(IIII)Ldtq; a(FFFF)Ldtq; a(I)Ldtq;	a(IIII)Ldzx; a(FFFF)Ldzx; a(I)Ldzx;	a(IIII)Leau; a(FFFF)Leau; a(I)Leau;	a(IIII)Leeh; a(FFFF)Leeh; a(I)Leeh;	a(IIII)Lehi; a(FFFF)Lehi; a(I)Lehi;	a(IIII)Lein; a(FFFF)Lein; a(I)Lein;	a(IIII)Leqf; a(FFFF)Leqf; a(I)Leqf;	a(IIII)Lfae; a(FFFF)Lfae; a(I)Lfae;	a(IIII)Lfbm; a(FFFF)Lfbm; a(I)Lfbm;	a(IIII)Lfgw; a(FFFF)Lfgw; a(I)Lfgw;	a(IIII)Lffz; a(FFFF)Lffz; a(I)Lffz;	a(IIII)Lflg; a(FFFF)Lflg; a(I)Lflg;	a(IIII)Lfof; a(FFFF)Lfof; a(I)Lfof;	a(IIII)Lfof; a(FFFF)Lfof; a(I)Lfof;	a(IIII)Lfog; a(FFFF)Lfog; a(I)Lfog;	a(IIII)Lfud; a(FFFF)Lfud; a(I)Lfud;	a(IIII)Lfud; a(FFFF)Lfud; a(I)Lfud;	a(IIII)Lfzp; a(I)Lfzp; a(FFFF)Lfzp;
+VertexConsumer.setLight	b(II)Ldtq; b(I)Ldtq;	b(II)Ldzx; b(I)Ldzx;	b(II)Leau; b(I)Leau;	b(II)Leeh; b(I)Leeh;	b(II)Lehi; b(I)Lehi;	b(II)Lein; b(I)Lein;	b(II)Leqf; b(I)Leqf;	b(II)Lfae; b(I)Lfae;	c	c	c	c	c	c	c	c	c	c
+VertexConsumer.setLineWidth																		a(F)Lfzp;
+VertexConsumer.setNormal	b(FFF)Ldtq; a(Lc;FFF)Ldtq;	b(FFF)Ldzx; a(Lc;FFF)Ldzx;	b(FFF)Leau; a(Lc;FFF)Leau;	b(FFF)Leeh; a(Lorg/joml/Matrix3f;FFF)Leeh;	b(FFF)Lehi; a(Lorg/joml/Matrix3f;FFF)Lehi;	a(FFF)Lein; a(Lorg/joml/Matrix3f;FFF)Lein;	a(FFF)Leqf; a(Lorg/joml/Matrix3f;FFF)Leqf;	a(FFF)Lfae; b(Lfaa$a;FFF)Lfae;	b(FFF)Lfbm; b(Lfbi$a;FFF)Lfbm;	b(FFF)Lfgw; b(Lfgs$a;FFF)Lfgw; b(Lfgs$a;Lorg/joml/Vector3f;)Lfgw;	b(FFF)Lffz; b(Lffv$a;FFF)Lffz; b(Lffv$a;Lorg/joml/Vector3f;)Lffz;	b(FFF)Lflg; b(Lfld$a;FFF)Lflg; b(Lfld$a;Lorg/joml/Vector3f;)Lflg;	b(FFF)Lfof; b(Lfoc$a;FFF)Lfof; b(Lfoc$a;Lorg/joml/Vector3f;)Lfof;	b(FFF)Lfof; b(Lfoc$a;FFF)Lfof; b(Lfoc$a;Lorg/joml/Vector3f;)Lfof;	b(FFF)Lfog; b(Lfod$a;FFF)Lfog; b(Lfod$a;Lorg/joml/Vector3f;)Lfog;	b(FFF)Lfud; b(Lfua$a;FFF)Lfud; b(Lfua$a;Lorg/joml/Vector3f;)Lfud;	b(FFF)Lfud; b(Lfua$a;FFF)Lfud; b(Lfua$a;Lorg/joml/Vector3f;)Lfud;	b(FFF)Lfzp; b(Lfzm$a;FFF)Lfzp; b(Lfzm$a;Lorg/joml/Vector3f;)Lfzp;
+VertexConsumer.setOverlay	a(II)Ldtq; c(I)Ldtq;	a(II)Ldzx; c	a(II)Leau; c	a(II)Leeh; c	a(II)Lehi; c	a(II)Lein; c	a(II)Leqf; c	a(II)Lfae; c	b(I)Lfbm;	b(I)Lfgw;	b(I)Lffz;	b(I)Lflg;	b(I)Lfof;	b(I)Lfof;	b(I)Lfog;	b(I)Lfud;	b(I)Lfud;	b(I)Lfzp;
+VertexConsumer.setUv	a(FF)Ldtq;	a(FF)Ldzx;	a(FF)Leau;	a(FF)Leeh;	a(FF)Lehi;	a(FF)Lein;	a(FF)Leqf;	a(FF)Lfae;	a(FF)Lfbm;	a(FF)Lfgw;	a(FF)Lffz;	a(FF)Lflg;	a(FF)Lfof;	a(FF)Lfof;	a(FF)Lfog;	a(FF)Lfud;	a(FF)Lfud;	a(FF)Lfzp;
+VertexConsumer.setUv1	a(II)Ldtq; c(I)Ldtq;	a(II)Ldzx; c	a(II)Leau; c	a(II)Leeh; c	a(II)Lehi; c	a(II)Lein; c	a(II)Leqf; c	a(II)Lfae; c	a(II)Lfbm;	a(II)Lfgw;	a(II)Lffz;	a(II)Lflg;	a(II)Lfof;	a(II)Lfof;	a(II)Lfog;	a(II)Lfud;	a(II)Lfud;	a(II)Lfzp;
+VertexConsumer.setUv2	b(II)Ldtq; b(I)Ldtq;	b(II)Ldzx; b(I)Ldzx;	b(II)Leau; b(I)Leau;	b(II)Leeh; b(I)Leeh;	b(II)Lehi; b(I)Lehi;	b(II)Lein; b(I)Lein;	b(II)Leqf; b(I)Leqf;	b(II)Lfae; b(I)Lfae;	b(II)Lfbm;	b(II)Lfgw;	b(II)Lffz;	b(II)Lflg;	b(II)Lfof;	b(II)Lfof;	b(II)Lfog;	b(II)Lfud;	b(II)Lfud;	b(II)Lfzp;
+Vex	bmr	brh	bse	bur	bwo	bwq	cdd	ckt	ckr	cnl	cmn	cpy	csj	csj	csj	cxb	cxb	dai
+Vex.DATA_FLAGS_ID	d=	d=	d=	d=	d=	d=	d=	d=	d=	c=	c=	c=	c=	c=	c=	c=	c=	c=
+Villager	bnw	bss	btp	bwc	bxz	byb	cev	cmm	cmk	cpj	coj	cru	cuf	cuf	cuf	cyx	cyx	dcx
+Villager.DATA_VILLAGER_DATA	cc=	ce=	ce=	ce=	bZ=	ca=	ca=	cf=	cj=	cg=	cf=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+VillagerData	bnx	bst	btq	bwd	bya	byc	cew	cmn	cml	cpk	cok	crv	cug	cug	cug	cyy	cyy	dcy
+VillagerMetadataSection$Hat	fca$a	fji$a	flg$a	fpw$a	fuo$a	fwh$a	gga$a	gqp$a	grz$a	hda$a	hgi$a	hmf$a	htg$a	hth$a	hti$a	iea$a	iea$a	inb$a
+VillagerProfession	bnz	bsv	bts	bwf	byc	bye	cey	cmp	cmn	cpm	com	crx	cui	cui	cui	cza	cza	dda
+VillagerProfession.bootstrap												a(Ljt;)Lcrx;	a(Ljy;)Lcui;	a(Ljy;)Lcui;	a(Ljy;)Lcui;	a(Ljx;)Lcza;	a(Ljx;)Lcza;	a(Ljq;)Ldda;
+VillagerProfessionLayer	ezz	fhf	fjd	fni	fry	ftr	gdj	gnw	gpg	gwp	gxe	hcu	hje	hje	hjf	hta	hta	ibv
+VillagerProfessionLayer.getHatData	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgn;Ljava/lang/Object;)Lfca$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgx;Ljava/lang/Object;)Lfji$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgx;Ljava/lang/Object;)Lflg$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgu;Ljava/lang/Object;)Lfpw$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgy;Ljava/lang/Object;)Lfuo$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lgz;Ljava/lang/Object;)Lfwh$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Lib;Ljava/lang/Object;)Lgga$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljd;Ljava/lang/Object;)Lgqp$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljh;Ljava/lang/Object;)Lgrz$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljl;Ljava/lang/Object;)Lhda$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljm;Ljava/lang/Object;)Lhgi$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljg;)Lhmf$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljl;)Lhtg$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljl;)Lhth$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljl;)Lhti$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljk;)Liea$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljk;)Liea$a;	a(Lit/unimi/dsi/fastutil/objects/Object2ObjectMap;Ljava/lang/String;Ljd;)Linb$a;
+VillagerType	bob	bsx	btu	bwh	bye	byg	cfa	cmr	cmp	cpo	cop	crz	cuk	cuk	cuk	czc	czc	ddc
+VillagerType.bootstrap												a(Ljt;)Lcrz;	a(Ljy;)Lcuk;	a(Ljy;)Lcuk;	a(Ljy;)Lcuk;	a(Ljx;)Lczc;	a(Ljx;)Lczc;	a(Ljq;)Lddc;
+WalkAnimationState					bgx	bgz	bnk	bus	bup	bxh	bwj	bze	cbl	cbl	cbl	cfv	cfv	cil
+WalkAnimationState.position					c= b()F c(F)F	c= b()F c(F)F	c= b()F c(F)F	c= b()F c(F)F	c= b()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	c= c()F c(F)F	position position()F position(F)F	position position()F position(F)F	position position()F position(F)F	position position()F position(F)F
+WalkAnimationState.speed					b= a()F b(F)F	b= a()F b(F)F	b= a()F b(F)F	b= a()F b(F)F	b= a()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	b= b()F b(F)F	speed speed()F speed(F)F	speed speed()F speed(F)F	speed speed()F speed(F)F	speed speed()F speed(F)F
+WalkAnimationState.speedOld					a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=	a=
+WaterAnimal	bjd	bnj	bog	bqq	bsl	bsn	bza	cgj	cgg	ciz	cib	cld	cnn	cnn	cnn	csa	csa	cvm
+WeatheringCopper$WeatherState	clt$a	crm$a	csj$a	cvn$a	cyg$a	cyp$a	dft$a	dog$a	dpe$a	dtu$a	dsx$a	dxk$a	dzv$a	dzv$a	dzv$a	eev$a	eev$a	ejq$a
+Wolf	bje	bnk	boh	bqr	bsm	bso	bzb	cgk	cgh	cja	cic	cmx	cpj	cpj	cpj	cua	cua	cxu
+Wolf.DATA_ANGER_END_TIME																		cD=
+Wolf.DATA_COLLAR_COLOR	ca=	cc=	cc=	cc=	bX=	bY=	bY=	cd=	ci=	cg=	cf=	bP=	cr=	cr=	cr=	cA=	cA=	cC=
+Wolf.DATA_REMAINING_ANGER_TIME	cb=	cd=	cd=	cd=	bY=	bZ=	bZ=	ce=	cj=	ch=	cg=	bQ=	cs=	cs=	cs=	cB=	cB=
+Wolf.DATA_VARIANT_ID								cf=	ck=	ci=	ch=	bR=	ct=	ct=	ct=	cC=	cC=	cE=
+WolfVariant								cgl	cgi	cjb	cid	cna	cpm	cpm	cpm	cud	cud	cxx
+WolfVariants								cgm	cgj	cjc	cie	cnb	cpn	cpn	cpn	cue	cue	cxy
+WolfVariants.bootstrap								a(Lrc;)V	a(Lqq;)V	a(Lrk;)V	a(Lqe;)V	a(Lqi;)V	a(Lqq;)V	a(Lqq;)V	a(Lqq;)V	a(Lqw;)V	a(Lqw;)V	a(Lqr;)V
+WritableRegistry	hi	ht	ht	hv	hz	ia	jc	ke	ki	km	kn	kc	kh	kh	kh	kg	kg	jz
+ZombieNautilus																		cwq
+ZombieNautilus.DATA_VARIANT_ID																		cG=
+ZombieNautilusVariant																		cws
+ZombieNautilusVariants																		cwt
+ZombieNautilusVariants.bootstrap																		a(Lqr;)V
+ZombieVillager	bmx	brn	bsk	bux	bwu	bww	cdj	ckz	ckx	cnr	cmt	cqe	csp	csp	csp	cxh	cxh	dco
+ZombieVillager.DATA_VILLAGER_DATA	d=	d=	d=	d=	d=	d=	d=	d=	d=	c=	c=	b=	f=	f=	f=	f=	f=	f=

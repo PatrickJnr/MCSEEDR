@@ -107,10 +107,6 @@ pub struct ScatteredPiece {
     pub depth: i32,
     pub height_position: i32,
     pub kind: ScatteredKind,
-    /// Height, box and placed-chest flags as changed by `postProcess`.
-    pub live: parking_lot::Mutex<Option<super::scattered::ScatteredLive>>,
-    /// Desert pyramids: potential suspicious sand positions and the collapsed roof position.
-    pub sand: parking_lot::Mutex<Option<(Vec<BlockPos>, BlockPos)>>,
 }
 
 impl ScatteredPiece {
@@ -132,8 +128,6 @@ impl ScatteredPiece {
             depth,
             height_position: -1,
             kind,
-            live: parking_lot::Mutex::new(None),
-            sand: parking_lot::Mutex::new(None),
         }
     }
 }
@@ -145,9 +139,6 @@ impl super::start::Piece for ScatteredPiece {
     }
     fn post_process(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
         self.post_process_scattered(ctx, random);
-    }
-    fn current_bbox(&self) -> BoundingBox {
-        self.live.lock().as_ref().map_or(self.base.bbox, |l| l.bbox)
     }
     fn type_id(&self) -> &'static str {
         match self.kind {

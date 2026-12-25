@@ -536,16 +536,16 @@ pub(super) fn select(
     ui: &mut Ui,
     id: &str,
     shown: &str,
-    width: f32,
+    size: egui::Vec2,
     add_options: impl FnOnce(&mut Ui),
 ) -> Response {
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = CONTROL;
+        ui.spacing_mut().interact_size.y = size.y;
         ui.spacing_mut().button_padding = egui::vec2(10.0, 0.0);
         ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::NONE;
         egui::ComboBox::from_id_salt(id)
             .selected_text(shown)
-            .width(width)
+            .width(size.x)
             .truncate()
             .height(420.0)
             .icon(|ui, rect, visuals, _| {

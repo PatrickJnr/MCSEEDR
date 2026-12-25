@@ -1,8 +1,8 @@
 use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, StructureLocation};
 use mcseedr_core::cache::{CacheSize, remove_folder};
 use mcseedr_core::{
-    BannerInfo, BannerPattern, BlockModel, BlockTraits, ChunkPos, Dimension, ModelOffset,
-    ModelQuad, NO_FACE, Seed, SimpleEntity, StructureKind,
+    BlockModel, BlockTraits, ChunkPos, Dimension, Mob, ModelOffset, ModelQuad, NO_FACE, Seed,
+    StructureKind,
 };
 use std::fs;
 use std::io::Read;
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 19;
+pub const CHUNK_CACHE_REVISION: u32 = 22;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
 const FORMAT: u32 = 6;
@@ -332,10 +332,6 @@ impl Writer {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
 
-    fn i16(&mut self, value: i16) {
-        self.bytes.extend_from_slice(&value.to_le_bytes());
-    }
-
     fn u32(&mut self, value: u32) {
         self.bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -409,10 +405,6 @@ impl<'a> Reader<'a> {
 
     fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    fn i16(&mut self) -> Option<i16> {
-        Some(i16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
 
     fn u32(&mut self) -> Option<u32> {
@@ -490,7 +482,6 @@ fn encode_quads(writer: &mut Writer, quads: &[ModelQuad]) {
         writer.u8(quad.emission);
         writer.u8(quad.tint_index as u8);
         writer.bool(quad.translucent);
-        writer.i16(quad.entity_slot);
     }
 }
 
@@ -514,7 +505,6 @@ fn decode_quads(reader: &mut Reader) -> Option<Vec<ModelQuad>> {
         quad.emission = reader.u8()?;
         quad.tint_index = reader.u8()? as i8;
         quad.translucent = reader.bool()?;
-        quad.entity_slot = reader.i16()?;
         quads.push(quad);
     }
     Some(quads)
@@ -607,47 +597,13 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.i32(entity.y);
         writer.i32(entity.z);
         writer.string(&entity.kind);
-        writer.bool(entity.banner.is_some());
-        if let Some(banner) = &entity.banner {
-            writer.u8(banner.base);
-            writer.bool(banner.wall);
-            writer.u8(banner.facing);
-            writer.u8(banner.rotation);
-            writer.u32(banner.patterns.len() as u32);
-            for pattern in &banner.patterns {
-                writer.u8(pattern.pattern);
-                writer.u8(pattern.color);
-            }
-        }
     }
-    writer.u32(chunk.entities.len() as u32);
-    for entity in &chunk.entities {
-        writer.string(&entity.kind);
-        writer.f32(entity.x);
-        writer.f32(entity.y);
-        writer.f32(entity.z);
-        writer.f32(entity.yaw);
-        writer.u8(entity.biome);
-        writer.u8(entity.collar);
-        writer.u8(entity.variant);
-        writer.u8(entity.marking);
-        writer.u8(entity.color);
-        writer.u8(entity.flags);
-        writer.u8(entity.strength);
-        for item in entity.equipment {
-            writer.u8(item);
+    writer.u32(chunk.mobs.len() as u32);
+    for mob in &chunk.mobs {
+        writer.string(&mob.look);
+        for value in mob.at.into_iter().chain([mob.yaw]) {
+            writer.f32(value);
         }
-        for item in entity.held_items {
-            writer.u32(item);
-        }
-        for item in entity.held_use {
-            writer.f32(item);
-        }
-        for item in entity.held_charge {
-            writer.u8(item);
-        }
-        writer.u32(entity.carried);
-        writer.f32(entity.age);
     }
     writer.bytes
 }
@@ -806,96 +762,26 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let by = reader.i32()?;
         let bz = reader.i32()?;
         let kind = reader.string()?;
-        let banner = if reader.bool()? {
-            let base = reader.u8()?;
-            let wall = reader.bool()?;
-            let facing = reader.u8()?;
-            let rotation = reader.u8()?;
-            let pattern_count = reader.len(MAX_ENTRIES)?;
-            let mut patterns = Vec::with_capacity(pattern_count.min(reader.remaining() / 2));
-            for _ in 0..pattern_count {
-                let pattern = reader.u8()?;
-                let color = reader.u8()?;
-                patterns.push(BannerPattern { pattern, color });
-            }
-            Some(BannerInfo {
-                base,
-                wall,
-                facing,
-                rotation,
-                patterns,
-            })
-        } else {
-            None
-        };
         block_entities.push(BlockEntityEntry {
             x: bx,
             y: by,
             z: bz,
             kind,
-            banner,
         });
     }
-    let entities_len = reader.len(MAX_ENTRIES)?;
-    let mut entities = Vec::with_capacity(entities_len.min(reader.remaining() / 20));
-    for _ in 0..entities_len {
-        let kind = reader.string()?;
-        let ex = reader.f32()?;
-        let ey = reader.f32()?;
-        let ez = reader.f32()?;
-        let yaw = reader.f32()?;
-        let biome = reader.u8()?;
-        let collar = reader.u8()?;
-        let variant = reader.u8()?;
-        let marking = reader.u8()?;
-        let color = reader.u8()?;
-        let flags = reader.u8()?;
-        let strength = reader.u8()?;
-        let mut equipment = [0u8; 8];
-        for item in &mut equipment {
-            *item = reader.u8()?;
+    let mobs_len = reader.len(MAX_ENTRIES)?;
+    let mut mobs = Vec::with_capacity(mobs_len.min(reader.remaining() / 20));
+    for _ in 0..mobs_len {
+        let look = reader.string()?.into();
+        let mut place = [0.0; 4];
+        for value in &mut place {
+            *value = reader.f32().filter(|value| value.is_finite())?;
         }
-        let mut held_items = [0u32; 2];
-        for item in &mut held_items {
-            *item = reader.u32()?;
-        }
-        let mut held_use = [0.0f32; 2];
-        for item in &mut held_use {
-            *item = reader.f32()?;
-        }
-        let mut held_charge = [0u8; 2];
-        for item in &mut held_charge {
-            *item = reader.u8()?;
-        }
-        let carried = reader.u32()?;
-        let age = reader.f32()?;
-        if !ex.is_finite()
-            || !ey.is_finite()
-            || !ez.is_finite()
-            || !yaw.is_finite()
-            || !age.is_finite()
-        {
-            return None;
-        }
-        entities.push(SimpleEntity {
-            kind,
-            x: ex,
-            y: ey,
-            z: ez,
+        let [x, y, z, yaw] = place;
+        mobs.push(Mob {
+            look,
+            at: [x, y, z],
             yaw,
-            biome,
-            collar,
-            variant,
-            marking,
-            color,
-            flags,
-            strength,
-            equipment,
-            held_items,
-            held_use,
-            held_charge,
-            carried,
-            age,
         });
     }
     if reader.offset != bytes.len() {
@@ -913,7 +799,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         surface_heights,
         models,
         block_entities,
-        entities,
+        mobs,
     })
 }
 

@@ -1,28 +1,28 @@
-use bytemuck::{Pod, Zeroable};
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
-    pub color: [u8; 4],
     pub uv: [f32; 2],
-    pub anim: f32,
+    pub color: [u8; 4],
+    pub shade: [u8; 4],
     pub light: f32,
     pub glow: f32,
-    pub anim_pivot: [f32; 3],
-    pub anim_parent: [f32; 3],
-    pub anim_entity: [f32; 4],
-    pub anim_params: [f32; 4],
-    pub shade: [u8; 4],
+    pub kind: u8,
+    pub water: [f32; 2],
+    pub flow: [f32; 2],
 }
 
 impl Default for Vertex {
     fn default() -> Self {
         Self {
+            position: [0.0; 3],
+            uv: [0.0; 2],
             color: [255; 4],
-            light: 1.0,
             shade: [255, 255, 0, 0],
-            ..Self::zeroed()
+            light: 1.0,
+            glow: 0.0,
+            kind: 0,
+            water: [0.0; 2],
+            flow: [0.0; 2],
         }
     }
 }

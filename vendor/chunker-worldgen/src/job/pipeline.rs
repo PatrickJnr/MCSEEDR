@@ -355,6 +355,7 @@ pub(crate) fn decorate_chunk(
     {
         let neighbourhood: Vec<&mut ProtoChunk> = chunks.iter_mut().map(|c| &mut **c).collect();
         let mut region = FeatureRegion::new(&dim.features, cx, cz, neighbourhood, writable);
+        region.piece_states = starts.piece_states.clone();
         match &dim.structures {
             Some(structures) => {
                 let refs = starts.references(structures, &dim.terrain, cx, cz);

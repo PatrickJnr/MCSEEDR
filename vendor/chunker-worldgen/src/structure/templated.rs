@@ -53,9 +53,6 @@ pub struct TemplatedPiece {
     pub mirror: Mirror,
     pub pivot: BlockPos,
     pub kind: TemplatedKind,
-    /// Template position and shipwreck `heightAdjusted` as changed by `postProcess` (vanilla mutates
-    /// the shared piece, so later chunks see the first chunk's adjustment).
-    pub live: parking_lot::Mutex<Option<(BlockPos, bool)>>,
 }
 
 impl TemplatedPiece {
@@ -81,7 +78,6 @@ impl TemplatedPiece {
             mirror,
             pivot,
             kind,
-            live: parking_lot::Mutex::new(None),
         }
     }
 }
@@ -782,8 +778,8 @@ impl TemplatedPiece {
     fn post_process_impl(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
         let template = ctx.structures.templates.get(&self.template);
         let mut settings = self.settings(ctx);
-        let live = *self.live.lock();
-        let (mut pos, mut adjusted) = live.unwrap_or((
+        // Vanilla mutates the piece, so later chunks see the first chunk's adjustment.
+        let (mut pos, mut adjusted) = ctx.piece_state(|s| s.template).unwrap_or((
             self.template_pos,
             matches!(
                 self.kind,
@@ -825,7 +821,7 @@ impl TemplatedPiece {
                     adjusted = true;
                     pos = BlockPos::new(pos.x, y, pos.z);
                 }
-                *self.live.lock() = Some((pos, adjusted));
+                ctx.piece_state(|s| s.template = Some((pos, adjusted)));
                 self.place_template(ctx, random, &mut settings, pos);
             }
             TemplatedKind::Igloo => {
@@ -871,7 +867,7 @@ impl TemplatedPiece {
                 )
                 .add(pos);
                 pos = BlockPos::new(pos.x, ocean_ruin_height(ctx, pos, corner), pos.z);
-                *self.live.lock() = Some((pos, adjusted));
+                ctx.piece_state(|s| s.template = Some((pos, adjusted)));
                 self.place_template(ctx, random, &mut settings, pos);
             }
             TemplatedKind::NetherFossil => {

@@ -1,5 +1,6 @@
 use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
+use mcseedr_core::ActorClip;
 use mcseedr_java::BlockTextures;
 use mcseedr_renderer::{Camera, FrameGlobals, FrameStats, RenderChunk, VoxelRenderer};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,9 +22,11 @@ impl SharedStats {
 }
 
 pub struct ViewportCallback {
+    pub ctx: egui::Context,
     pub globals: FrameGlobals,
     pub chunks: Arc<Vec<RenderChunk>>,
     pub textures: Option<Arc<BlockTextures>>,
+    pub player: Option<Arc<ActorClip>>,
     pub stats: SharedStats,
 }
 
@@ -37,9 +40,18 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(renderer) = callback_resources.get_mut::<VoxelRenderer>() {
-            let atlas = self.textures.as_ref().map(|textures| &textures.atlas);
-            let stats = renderer.render(device, queue, encoder, &self.globals, &self.chunks, atlas);
+            let textures = self.textures.as_ref();
+            let atlas = textures.map(|textures| &textures.atlas);
+            let clip_of = |look: &Arc<str>| match &**look {
+                "player" => self.player.clone(),
+                _ => textures?.clip(look),
+            };
+            let (globals, chunks) = (&self.globals, &self.chunks);
+            let stats = renderer.render(device, queue, encoder, globals, chunks, atlas, &clip_of);
             self.stats.write(stats);
+            if textures.is_some_and(|textures| textures.clips_pending()) {
+                self.ctx.request_repaint();
+            }
         }
         Vec::new()
     }

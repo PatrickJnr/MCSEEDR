@@ -11,12 +11,6 @@ fn vs_cast_block(in: BlockVertex) -> Caster {
     return Caster(cascade_view * vec4<f32>(block_position(in, kind), 1.0), in.uv);
 }
 
-@vertex
-fn vs_cast_actor(in: ActorVertex) -> Caster {
-    let point = animated(in.position, in.code.x, in.pivot, in.parent, in.entity, in.params);
-    return Caster(cascade_view * vec4<f32>(point + in.place.xyz, 1.0), in.uv);
-}
-
 @fragment
 fn fs_cast(in: Caster) {
     if (sprite(in.uv).a < 0.5) {

@@ -112,11 +112,6 @@ pub trait Piece: Send + Sync + 'static {
         &self.base().bbox
     }
 
-    /// The bounding box as `postProcess` of an earlier chunk may have moved it (scattered pieces).
-    fn current_bbox(&self) -> BoundingBox {
-        *self.bbox()
-    }
-
     /// `createTag`.
     fn to_nbt(&self) -> Compound {
         let b = self.base();

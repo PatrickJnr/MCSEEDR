@@ -1,10 +1,11 @@
 use crate::camera::{Camera, CameraBasis};
-use crate::entity_animation::animated_position;
 use crate::light::Lightmap;
 use crate::mesh::Vertex;
+use crate::pack::{KIND_CULLED, KIND_GATEWAY, KIND_GLOW, KIND_PORTAL};
 use crate::voxel::{GpuChunkMesh, GpuMesh};
 use anyhow::{Context, Result, bail};
 use mcseedr_core::AtlasImage;
+use mcseedr_core::paths::replace_file;
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::fs::File;
@@ -120,7 +121,7 @@ struct Triangle {
     columns: [usize; 2],
     rows: [usize; 2],
     distance: f32,
-    layer: f32,
+    kind: u8,
 }
 
 fn edge(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> f64 {
@@ -162,10 +163,13 @@ impl View {
         ]
     }
 
-    fn triangle(&self, mut corners: [Corner; 3], layer: f32) -> Option<Triangle> {
+    fn triangle(&self, mut corners: [Corner; 3], kind: u8) -> Option<Triangle> {
         let mut points = corners.map(|corner| self.to_screen(corner.at));
         let mut area = edge(points[0], points[1], points[2]);
         if area < 0.0 {
+            if kind == KIND_CULLED {
+                return None;
+            }
             points.swap(1, 2);
             corners.swap(1, 2);
             area = -area;
@@ -188,11 +192,11 @@ impl View {
             columns,
             rows,
             distance: corners.iter().map(|corner| corner.at[2]).sum(),
-            layer,
+            kind,
         })
     }
 
-    fn clip(&self, corners: [Corner; 3], layer: f32, out: &mut Vec<Triangle>) {
+    fn clip(&self, corners: [Corner; 3], kind: u8, out: &mut Vec<Triangle>) {
         let mut shape = [Corner::default(); 4];
         let mut count = 0;
         for index in 0..3 {
@@ -210,7 +214,7 @@ impl View {
             }
         }
         for index in 2..count {
-            out.extend(self.triangle([shape[0], shape[index - 1], shape[index]], layer));
+            out.extend(self.triangle([shape[0], shape[index - 1], shape[index]], kind));
         }
     }
 }
@@ -229,19 +233,13 @@ struct Band<'a> {
 
 impl Scene<'_> {
     fn corner(&self, origin: [f64; 3], vertex: &Vertex) -> Corner {
-        let time = if self.options.animate {
-            self.options.time
-        } else {
-            0.0
-        };
-        let local = animated_position(vertex, time);
         let shade = f32::from(vertex.shade[0]) * f32::from(vertex.shade[1]) / (255.0 * 255.0);
         let light = self.options.light.color(vertex.light, vertex.glow);
         let tint = |index: usize| f32::from(vertex.color[index]) / 255.0;
         let lit = |index: usize| tint(index) * shade * light[index];
         Corner {
             at: self.view.to_camera(std::array::from_fn(|axis| {
-                origin[axis] + f64::from(local[axis])
+                origin[axis] + f64::from(vertex.position[axis])
             })),
             values: [lit(0), lit(1), lit(2), tint(3), vertex.uv[0], vertex.uv[1]],
         }
@@ -258,25 +256,25 @@ impl Scene<'_> {
             else {
                 continue;
             };
-            let layer = mesh.vertices[indices[0] as usize].anim;
-            self.view.clip([*a, *b, *c], layer, out);
+            let kind = mesh.vertices[indices[0] as usize].kind;
+            self.view.clip([*a, *b, *c], kind, out);
         }
     }
 
     fn shade(
         &self,
         [r, g, b, alpha, u, v]: [f32; 6],
-        layer: f32,
+        kind: u8,
         [x, y]: [usize; 2],
         opaque: bool,
     ) -> Option<[f32; 4]> {
-        if layer > 49.5 {
+        if matches!(kind, KIND_PORTAL | KIND_GATEWAY) {
             let screen = [
                 (x as f32 + 0.5) / self.view.width as f32,
                 1.0 - (y as f32 + 0.5) / self.view.height as f32,
             ];
             let atlas = self.atlas.as_ref()?;
-            let layers = if layer > 50.5 { 16 } else { 15 };
+            let layers = if kind == KIND_GATEWAY { 16 } else { 15 };
             let [r, g, b] = atlas.image.portal_color(screen, layers, self.options.time);
             return Some([r, g, b, 1.0]);
         }
@@ -317,22 +315,24 @@ impl Scene<'_> {
                 };
                 let depth = 1.0 / blend(triangle.depth);
                 let index = (y - band.top) * width + x;
-                if depth >= band.depth[index] {
+                if depth > band.depth[index] {
                     continue;
                 }
                 let values = std::array::from_fn(|value| {
                     blend(triangle.values.map(|corner| corner[value])) * depth
                 });
-                let Some(color) = self.shade(values, triangle.layer, [x, y], opaque) else {
+                let Some(color) = self.shade(values, triangle.kind, [x, y], opaque) else {
                     continue;
                 };
                 if opaque {
                     band.depth[index] = depth;
                 }
-                blend_over(
-                    &mut band.rgba[index * 4..index * 4 + 4],
-                    self.fog(color, depth),
-                );
+                let under = &mut band.rgba[index * 4..index * 4 + 4];
+                if triangle.kind == KIND_GLOW {
+                    add_glow(under, color);
+                } else {
+                    blend_over(under, self.fog(color, depth));
+                }
             }
         }
     }
@@ -359,6 +359,14 @@ fn blend_over(under: &mut [u8], color: [f32; 4]) {
         under[channel] = mixed.round() as u8;
     }
     under[3] = (total * 255.0).round().min(255.0) as u8;
+}
+
+fn add_glow(under: &mut [u8], [r, g, b, alpha]: [f32; 4]) {
+    let light = [r, g, b].map(|value| (value * alpha * 255.0) as u8);
+    for (channel, light) in under.iter_mut().zip(light) {
+        *channel = channel.saturating_add(light);
+    }
+    under[3] = under[3].max(light.into_iter().fold(0, u8::max));
 }
 
 struct Canvas {
@@ -479,12 +487,26 @@ fn save_png(path: &Path, size: [u32; 2], color: png::ColorType, data: &[u8]) -> 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let file = File::create(path).with_context(|| format!("creating {}", path.display()))?;
-    let mut encoder = png::Encoder::new(BufWriter::new(file), size[0], size[1]);
-    encoder.set_color(color);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.write_header()?.write_image_data(data)?;
-    Ok(())
+    let mut draft = path.as_os_str().to_owned();
+    draft.push(".tmp");
+    let draft = Path::new(&draft);
+    let encode = || -> Result<()> {
+        let file = File::create(draft)?;
+        let mut encoder = png::Encoder::new(BufWriter::new(file), size[0], size[1]);
+        encoder.set_color(color);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(data)?;
+        writer.finish()?;
+        replace_file(draft, path)?;
+        Ok(())
+    };
+    let done = encode().with_context(|| format!("writing {}", path.display()));
+    if done.is_err() {
+        let _ = std::fs::remove_file(draft);
+    }
+    done
 }
 
 pub fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()> {
@@ -619,10 +641,10 @@ mod tests {
 
     #[test]
     fn raster_selects_animated_frames_and_portal_layers() {
-        let vertex = |x: f32, y: f32, anim: f32, uv: [f32; 2]| Vertex {
+        let vertex = |x: f32, y: f32, kind: u8, uv: [f32; 2]| Vertex {
             position: [x, y, 1.0],
             uv,
-            anim,
+            kind,
             ..Vertex::default()
         };
         let detail = DetailTexture {
@@ -657,13 +679,13 @@ mod tests {
             ..AtlasImage::default()
         };
         let camera = Camera::look_at([0.5, 0.5, 3.0], [0.5, 0.5, 1.0], 55.0);
-        let show = |anim: f32, translucent: bool, uv: [[f32; 2]; 3], time: f32, animate: bool| {
+        let show = |kind: u8, translucent: bool, uv: [[f32; 2]; 3], time: f32, animate: bool| {
             let [a, b, c] = uv;
             let chunk = mesh(
                 vec![
-                    vertex(-4.0, -4.0, anim, a),
-                    vertex(5.0, -4.0, anim, b),
-                    vertex(0.5, 8.0, anim, c),
+                    vertex(-4.0, -4.0, kind, a),
+                    vertex(5.0, -4.0, kind, b),
+                    vertex(0.5, 8.0, kind, c),
                 ],
                 translucent,
             );
@@ -682,11 +704,12 @@ mod tests {
             ))
         };
         let tile = [[0.75, 0.25]; 3];
-        assert_eq!(show(0.0, false, tile, 0.0, false), [255, 0, 0]);
-        assert_eq!(show(0.0, false, tile, 0.0, true), [0, 255, 0]);
-        assert_eq!(show(0.0, false, tile, 1.1, true), [0, 0, 255]);
+        assert_eq!(show(0, false, tile, 0.0, false), [255, 0, 0]);
+        assert_eq!(show(0, false, tile, 0.0, true), [0, 255, 0]);
+        assert_eq!(show(0, false, tile, 1.1, true), [0, 0, 255]);
         let local = [[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]];
-        let [portal, gateway] = [50.0, 51.0].map(|anim| show(anim, true, local, 0.0, true));
+        let [portal, gateway] =
+            [KIND_PORTAL, KIND_GATEWAY].map(|kind| show(kind, true, local, 0.0, true));
         assert!(
             portal[2] > 60 && gateway[2] > portal[2],
             "{portal:?} {gateway:?}"

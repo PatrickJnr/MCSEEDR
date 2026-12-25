@@ -1,9 +1,9 @@
 use super::*;
-use mcseedr_core::{SimpleEntity, VoxelSource};
+use mcseedr_core::{ActorClip, Mob, VoxelSource};
 use mcseedr_java::ChunkData;
 use mcseedr_renderer::{
     Camera, Effects, GpuMeshOptions, Lightmap, OrbitCamera, PackedMesh, RenderChunk, SolidTiles,
-    Vertex, mesh_gpu_chunk,
+    mesh_gpu_chunk,
 };
 
 const ALTITUDE: f64 = 4096.0;
@@ -19,6 +19,7 @@ const POOL: f32 = 4.6;
 const CLEARING: f32 = 3.2;
 const SPIN: f64 = 14.0;
 const BREATHING_ROOM: f64 = 1.3;
+const CALM: f64 = 0.15;
 pub(super) const FACING: f32 = -52.0;
 pub(super) const START: (f64, f64) = (30.0, 14.0);
 const ROOM_LIGHT: f32 = 0.45;
@@ -69,7 +70,7 @@ impl Home {
 
     fn block(self, x: i32, y: i32, z: i32) -> &'static str {
         let away = (x as f32 - 7.5).hypot(z as f32 - 7.5);
-        let chance = scatter(x, z);
+        let (chance, back) = (scatter(x, z), z < 8);
         let rough = (chance % 100) as f32 / 100.0;
         if y >= GROUND {
             let open = away > CLEARING && away < 6.2;
@@ -80,15 +81,15 @@ impl Home {
                 (Self::Meadow, 9) if first => "dandelion",
                 (Self::Meadow, 10) if first => "poppy",
                 (Self::Meadow, 11) if first => "oxeye_daisy",
-                (Self::Desert, 0) if y < GROUND + 2 => "cactus",
+                (Self::Desert, 0) if back && y < GROUND + 2 => "cactus",
                 (Self::Desert, 1..=2) if first => "dead_bush",
                 (Self::Snow, 0..=4) if first => "snow[layers=2]",
                 (Self::Snow, 5..=8) if first => "snow",
                 (Self::Cave, 0..=2) if first => "moss_carpet",
-                (Self::Cave, 3) if first => "torch",
+                (Self::Cave, 3) if back && first => "torch",
                 (Self::Nether, 0..=1) if first => "crimson_fungus",
                 (Self::Nether, 2..=6) if first => "crimson_roots",
-                (Self::End, 0) if first => "end_rod",
+                (Self::End, 0) if back && first => "end_rod",
                 _ => "air",
             };
         }
@@ -120,14 +121,11 @@ impl Home {
     }
 }
 
-#[derive(Clone, PartialEq)]
 pub(super) struct Subject {
-    pub(super) name: String,
     pub(super) home: Home,
-    pub(super) entity: Option<SimpleEntity>,
-    pub(super) quads: Vec<[Vertex; 4]>,
+    pub(super) look: Arc<str>,
+    pub(super) clip: Option<Arc<ActorClip>>,
     pub(super) lift: f32,
-    pub(super) moment: Option<f32>,
 }
 
 #[derive(Clone, Copy)]
@@ -167,8 +165,8 @@ pub(super) struct Studio {
     now: Aim,
     solid: Option<(u64, SolidTiles)>,
     stand: Option<(Home, ChunkData)>,
-    subject: Option<Subject>,
-    framed: String,
+    shown: Option<(Home, Arc<str>, f32)>,
+    framed: bool,
     mesh: Option<Arc<PackedMesh>>,
     clock: f64,
     pub(super) dock: f32,
@@ -188,8 +186,8 @@ impl Default for Studio {
             now: aim,
             solid: None,
             stand: None,
-            subject: None,
-            framed: String::new(),
+            shown: None,
+            framed: false,
             mesh: None,
             clock: 0.0,
             dock: 0.0,
@@ -197,24 +195,8 @@ impl Default for Studio {
     }
 }
 
-fn reach_of(vertices: &[Vertex]) -> Option<([f64; 3], f64)> {
-    let mut low = [f64::INFINITY; 3];
-    let mut high = [f64::NEG_INFINITY; 3];
-    for vertex in vertices {
-        for axis in 0..3 {
-            let at = f64::from(vertex.position[axis]);
-            low[axis] = low[axis].min(at);
-            high[axis] = high[axis].max(at);
-        }
-    }
-    if vertices.is_empty() {
-        return None;
-    }
-    let center = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
-    let half = (0..3)
-        .map(|axis| (high[axis] - low[axis]).powi(2))
-        .sum::<f64>();
-    Some((center, (half.sqrt() * 0.5).max(0.3)))
+fn length(way: [f64; 3]) -> f64 {
+    way.iter().map(|part| part * part).sum::<f64>().sqrt()
 }
 
 impl Studio {
@@ -224,7 +206,7 @@ impl Studio {
     }
 
     pub(super) fn settle(&mut self) {
-        self.framed.clear();
+        self.framed = false;
         (self.goal.yaw, self.goal.pitch, self.goal.zoom) = (START.0, START.1, 1.0);
         self.now = self.goal;
     }
@@ -241,14 +223,19 @@ impl Studio {
         &mut self,
         version: McVersion,
         textures: &BlockTextures,
-        subject: Subject,
+        subject: &Subject,
     ) -> Result<(), String> {
         let atlas = &textures.atlas;
         if self.solid.as_ref().is_none_or(|(id, _)| *id != atlas.id) {
             self.solid = Some((atlas.id, SolidTiles::of(atlas)));
-            (self.stand, self.mesh) = (None, None);
+            (self.stand, self.mesh, self.shown) = (None, None, None);
         }
-        if self.mesh.is_some() && self.subject.as_ref() == Some(&subject) {
+        if let Some(clip) = &subject.clip {
+            self.frame(clip, subject.lift);
+        }
+        let waiting = subject.clip.is_none() && textures.clips_pending();
+        let shown = (subject.home, subject.look.clone(), subject.lift);
+        if self.shown.as_ref() == Some(&shown) || waiting && self.shown.is_some() {
             return Ok(());
         }
         if self
@@ -265,50 +252,47 @@ impl Studio {
         let (Some((_, solid)), Some((_, stand))) = (&self.solid, &mut self.stand) else {
             return Ok(());
         };
-        let floor = GROUND as f32 + subject.lift;
-        let at = [MIDDLE as f32, floor, MIDDLE as f32];
-        stand.entities = subject
-            .entity
-            .iter()
-            .map(|entity| SimpleEntity {
-                x: at[0],
-                y: at[1],
-                z: at[2],
-                yaw: FACING,
-                ..entity.clone()
-            })
-            .collect();
+        stand.mobs = vec![Mob {
+            look: subject.look.clone(),
+            at: [MIDDLE as f32, GROUND as f32 + subject.lift, MIDDLE as f32],
+            yaw: FACING,
+        }];
         let mut sources: [Option<&dyn VoxelSource>; 9] = [None; 9];
         sources[4] = Some(stand);
         let options = GpuMeshOptions {
             mapping: Some(atlas.mapping()),
-            anim_time: subject.moment,
             smooth_lighting: true,
             ..GpuMeshOptions::default()
         };
         let mut mesh = PackedMesh::new(&mesh_gpu_chunk(&sources, &options), solid);
-        for mut vertex in subject.quads.iter().flatten().copied() {
-            for (value, offset) in vertex.position.iter_mut().zip(at) {
-                *value += offset;
-            }
-            mesh.actors.push(vertex);
-        }
         mesh.origin = [0.0, ALTITUDE, 0.0];
         mesh.bounds_min = [-16.0, 0.0, -16.0];
         mesh.bounds_max = [32.0, HEIGHT as f32, 32.0];
-        if self.framed != subject.name
-            && let Some((center, reach)) = reach_of(&mesh.actors)
-        {
-            let first = self.framed.is_empty();
-            self.framed.clone_from(&subject.name);
-            (self.goal.center, self.goal.reach) = (center, reach);
-            if first {
-                self.now = self.goal;
-            }
-        }
         self.mesh = Some(Arc::new(mesh));
-        self.subject = Some(subject);
+        self.shown = Some(shown);
         Ok(())
+    }
+
+    fn frame(&mut self, clip: &ActorClip, lift: f32) {
+        let (sin, cos) = f64::from(-FACING).to_radians().sin_cos();
+        let [low, high] = [clip.low, clip.high].map(|at| at.map(f64::from));
+        let [x, y, z] = std::array::from_fn(|axis| (low[axis] + high[axis]) * 0.5);
+        let center = [
+            MIDDLE + x * cos + z * sin,
+            f64::from(GROUND) + f64::from(lift) + y,
+            MIDDLE - x * sin + z * cos,
+        ];
+        let size = std::array::from_fn(|axis| high[axis] - low[axis]);
+        let reach = (length(size) * 0.5).max(0.3);
+        let old = self.goal;
+        let off = length(std::array::from_fn(|axis| center[axis] - old.center[axis]));
+        if self.framed && off < reach * CALM && (reach / old.reach - 1.0).abs() < CALM {
+            return;
+        }
+        (self.goal.center, self.goal.reach) = (center, reach);
+        if !std::mem::replace(&mut self.framed, true) {
+            self.now = self.goal;
+        }
     }
 
     fn camera(&self, window: egui::Rect, free: egui::Rect) -> Camera {
@@ -360,10 +344,10 @@ impl McseedrApp {
         let (subject, patch) = if self.shell.tool == Some(Tool::Player) {
             self.player_subject()
         } else {
-            (self.mob_subject(), None)
+            (self.mob_subject(&textures), None)
         };
         let version = McVersion::parse(&self.textures_version).unwrap_or(McVersion::LATEST);
-        if let Err(error) = self.studio.show(version, &textures, subject) {
+        if let Err(error) = self.studio.show(version, &textures, &subject) {
             let error = egui::RichText::new(error).color(c_error());
             ui.put(free, egui::Label::new(error).wrap());
             return;
@@ -382,6 +366,8 @@ impl McseedrApp {
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewportCallback {
+                ctx: ctx.clone(),
+                player: subject.clip.filter(|_| patch.is_some()),
                 globals: FrameGlobals {
                     patch,
                     ..self.studio_light(rect.size() * ctx.pixels_per_point(), camera)
@@ -397,7 +383,7 @@ impl McseedrApp {
     }
 
     fn studio_light(&self, pixels: egui::Vec2, camera: Camera) -> FrameGlobals {
-        let home = self.studio.subject.as_ref().map(|subject| subject.home);
+        let home = self.studio.shown.as_ref().map(|(home, ..)| *home);
         let home = home.unwrap_or(Home::Meadow);
         let (dimension, biome) = (home.dimension(), home.biome());
         let colors = &self.environment;

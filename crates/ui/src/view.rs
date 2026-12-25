@@ -695,9 +695,11 @@ impl McseedrApp {
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
             ViewportCallback {
+                ctx: ctx.clone(),
                 globals: self.scene(ctx, rect, &lens),
                 chunks: self.streamer.render_chunks(),
                 textures: self.textures.clone(),
+                player: None,
                 stats: self.gpu_stats.clone(),
             },
         ));

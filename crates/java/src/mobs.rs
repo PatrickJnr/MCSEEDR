@@ -1,0 +1,466 @@
+use crate::textures::BlockTextures;
+use crate::zoo::{DYES, Motion, Zoo, banner};
+use chunker_nbt::{Compound, Tag};
+use mcseedr_core::{ActorClip, Mob};
+use rustc_hash::FxHashMap;
+use std::collections::VecDeque;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+
+pub type MobTraits = Vec<(&'static str, Vec<String>)>;
+
+const SADDLE_HEIGHT: f64 = 0.5;
+
+const PATTERN_CODES: [(&str, &str); 41] = [
+    ("bl", "square_bottom_left"),
+    ("br", "square_bottom_right"),
+    ("tl", "square_top_left"),
+    ("tr", "square_top_right"),
+    ("bs", "stripe_bottom"),
+    ("ts", "stripe_top"),
+    ("ls", "stripe_left"),
+    ("rs", "stripe_right"),
+    ("cs", "stripe_center"),
+    ("ms", "stripe_middle"),
+    ("drs", "stripe_downright"),
+    ("dls", "stripe_downleft"),
+    ("ss", "small_stripes"),
+    ("cr", "cross"),
+    ("sc", "straight_cross"),
+    ("bt", "triangle_bottom"),
+    ("tt", "triangle_top"),
+    ("bts", "triangles_bottom"),
+    ("tts", "triangles_top"),
+    ("ld", "diagonal_left"),
+    ("rd", "diagonal_up_right"),
+    ("lud", "diagonal_up_left"),
+    ("rud", "diagonal_right"),
+    ("mc", "circle"),
+    ("mr", "rhombus"),
+    ("vh", "half_vertical"),
+    ("hh", "half_horizontal"),
+    ("vhr", "half_vertical_right"),
+    ("hhb", "half_horizontal_bottom"),
+    ("bo", "border"),
+    ("cbo", "curly_border"),
+    ("gra", "gradient"),
+    ("gru", "gradient_up"),
+    ("bri", "bricks"),
+    ("glb", "globe"),
+    ("cre", "creeper"),
+    ("sku", "skull"),
+    ("flo", "flower"),
+    ("moj", "mojang"),
+    ("pig", "piglin"),
+    ("b", "base"),
+];
+
+#[derive(Default)]
+struct Queue {
+    fresh: VecDeque<Arc<str>>,
+    again: VecDeque<Arc<str>>,
+    busy: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Mobs {
+    zoo: Mutex<Option<Option<Zoo>>>,
+    clips: RwLock<FxHashMap<Arc<str>, Option<Arc<ActorClip>>>>,
+    queue: Mutex<Queue>,
+}
+
+impl Mobs {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn known(&self, look: &str) -> Option<Option<Arc<ActorClip>>> {
+        let clips = self.clips.read().unwrap_or_else(PoisonError::into_inner);
+        clips.get(look).cloned()
+    }
+
+    fn learn(&self, look: Arc<str>, clip: Option<Arc<ActorClip>>) {
+        let mut clips = self.clips.write().unwrap_or_else(PoisonError::into_inner);
+        clips.insert(look, clip);
+    }
+
+    fn next(&self) -> Option<(Arc<str>, Motion)> {
+        let mut queue = self.queue();
+        if let Some(look) = queue.fresh.pop_front() {
+            return Some((look, Motion::Still));
+        }
+        let Some(look) = queue.again.pop_front() else {
+            queue.busy = false;
+            return None;
+        };
+        let walks = look.contains("walking=true");
+        Some((look, if walks { Motion::Walk } else { Motion::Idle }))
+    }
+}
+
+impl BlockTextures {
+    fn with_zoo<T>(&self, work: impl FnOnce(&mut Zoo) -> T) -> Option<T> {
+        let zoo = self.mobs.zoo.lock();
+        let mut zoo = zoo.unwrap_or_else(PoisonError::into_inner);
+        let zoo = zoo.get_or_insert_with(|| Zoo::open(Path::new(&self.source)));
+        zoo.as_mut().map(work)
+    }
+
+    pub fn mob_kinds(&self) -> Vec<String> {
+        let kinds = self.with_zoo(|zoo| zoo.kinds().map(str::to_string).collect());
+        kinds.unwrap_or_default()
+    }
+
+    pub fn mob_lives(&self, kind: &str) -> bool {
+        self.with_zoo(|zoo| zoo.lives(kind)).unwrap_or(false)
+    }
+
+    pub fn mob_traits(&self, kind: &str) -> MobTraits {
+        self.with_zoo(|zoo| zoo.traits(kind, self))
+            .unwrap_or_default()
+    }
+
+    pub fn mob_clip(&self, look: &str, motion: Motion) -> Option<ActorClip> {
+        let work = || {
+            banner(look, self)
+                .or_else(|| self.with_zoo(|zoo| zoo.clip(look, motion, self)).flatten())
+        };
+        catch_unwind(AssertUnwindSafe(work)).ok().flatten()
+    }
+
+    pub fn clip(self: &Arc<Self>, look: &Arc<str>) -> Option<Arc<ActorClip>> {
+        if let Some(known) = self.mobs.known(look) {
+            return known;
+        }
+        self.mobs.learn(look.clone(), None);
+        let mut queue = self.mobs.queue();
+        queue.fresh.push_back(look.clone());
+        if !std::mem::replace(&mut queue.busy, true) {
+            let textures = self.clone();
+            std::thread::spawn(move || textures.bake_clips());
+        }
+        None
+    }
+
+    pub fn clips_pending(&self) -> bool {
+        self.mobs.queue().busy
+    }
+
+    fn bake_clips(&self) {
+        while let Some((look, motion)) = self.mobs.next() {
+            let clip = self.mob_clip(&look, motion).map(Arc::new);
+            if clip.is_some() {
+                self.mobs.learn(look.clone(), clip);
+                if motion == Motion::Still {
+                    self.mobs.queue().again.push_back(look);
+                }
+            }
+        }
+    }
+}
+
+fn plain(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+fn dye(tag: &Compound, key: &str) -> Option<&'static str> {
+    if let Some(name) = tag.get_str(key).map(plain) {
+        return DYES.iter().find(|dye| **dye == name).copied();
+    }
+    let index = usize::try_from(tag.get_i32(key)?).ok()?;
+    DYES.get(index).copied()
+}
+
+fn look_of(tag: &Compound) -> Option<String> {
+    let kind = plain(tag.get_str("id")?);
+    let mut traits: Vec<(&str, String)> = Vec::new();
+    let on = |key: &str| tag.get_i32(key).is_some_and(|value| value != 0);
+    let off = |key: &str| tag.get_i32(key) == Some(0);
+    for key in ["variant", "Variant", "Type", "MainGene", "type"] {
+        if let Some(name) = tag.get_str(key) {
+            let name = plain(name).to_string();
+            traits.push(match (kind, key) {
+                ("salmon", _) => ("size", name),
+                ("boat" | "chest_boat", _) => ("wood", name),
+                _ => ("variant", name),
+            });
+            break;
+        }
+    }
+    for key in ["Variant", "RabbitType", "CatType"] {
+        if let Some(code) = tag.get_i32(key).filter(|code| *code != 0) {
+            traits.push(("code", code.to_string()));
+        }
+    }
+    if let Some(data) = tag.get_compound("VillagerData") {
+        for (key, name) in [("type", "biome"), ("profession", "job")] {
+            traits.extend(
+                data.get_str(key)
+                    .map(|value| (name, plain(value).to_string())),
+            );
+        }
+        let level = data.get_i32("level").unwrap_or(1).clamp(1, 5);
+        traits.push(("level", level.to_string()));
+    }
+    if matches!(kind, "sheep" | "shulker") {
+        traits.extend(dye(tag, "Color").map(|color| ("color", color.to_string())));
+    }
+    if matches!(kind, "slime" | "magma_cube" | "sulfur_cube") {
+        let size = match tag.get_i32("Size").unwrap_or(0) {
+            0 => "small",
+            1 => "medium",
+            _ => "big",
+        };
+        traits.push(("size", size.to_string()));
+    }
+    if let Some(state) = tag.get_i32("PuffState") {
+        let puff = ["none", "half", "full"][state.clamp(0, 2) as usize];
+        traits.push(("puff", puff.to_string()));
+    }
+    if on("Tame") || tag.contains_key("Owner") {
+        traits.push(("tame", "true".to_string()));
+        traits.extend(dye(tag, "CollarColor").map(|color| ("collar", color.to_string())));
+    }
+    let carried = tag.get_compound("carriedBlockState");
+    let shown = tag.get_compound("Item").and_then(|item| item.get_str("id"));
+    for (name, value) in [
+        ("carried", carried.and_then(|state| state.get_str("Name"))),
+        ("item", shown),
+    ] {
+        traits.extend(value.map(|value| (name, plain(value).to_string())));
+    }
+    let baby = on("IsBaby") || tag.get_i32("Age").is_some_and(|age| age < 0);
+    for (name, set) in [
+        ("baby", baby),
+        (
+            "sheared",
+            on("Sheared") || kind == "snow_golem" && off("Pumpkin"),
+        ),
+        ("saddle", on("Saddle") || tag.contains_key("SaddleItem")),
+        ("chested", on("ChestedHorse")),
+        ("sitting", on("Sitting")),
+        ("charged", on("powered")),
+        ("egg", on("HasEgg")),
+        ("small", on("Small")),
+        ("arms", on("ShowArms")),
+        ("no_plate", on("NoBasePlate")),
+        ("no_base", off("ShowBottom")),
+        ("no_left_horn", off("HasLeftHorn")),
+        ("no_right_horn", off("HasRightHorn")),
+    ] {
+        if set {
+            traits.push((name, "true".to_string()));
+        }
+    }
+    let equipment = tag.get_compound("equipment");
+    let listed = |list: &str, at: usize| tag.get_list(list)?.compounds().nth(at);
+    for (slot, list, at) in [
+        ("mainhand", "HandItems", 0),
+        ("offhand", "HandItems", 1),
+        ("feet", "ArmorItems", 0),
+        ("legs", "ArmorItems", 1),
+        ("chest", "ArmorItems", 2),
+        ("head", "ArmorItems", 3),
+        ("body", "", 0),
+        ("saddle", "", 0),
+    ] {
+        let stack = equipment.and_then(|equipment| equipment.get_compound(slot));
+        let stack = stack.or_else(|| match slot {
+            "body" => tag
+                .get_compound("body_armor_item")
+                .or_else(|| tag.get_compound("ArmorItem"))
+                .or_else(|| tag.get_compound("DecorItem")),
+            _ => listed(list, at),
+        });
+        let item = stack.and_then(|stack| stack.get_str("id")).map(plain);
+        if let Some(item) = item.filter(|item| *item != "air") {
+            traits.push((slot, item.to_string()));
+            if slot == "mainhand" && on("LeftHanded") {
+                traits.push(("left_handed", "true".to_string()));
+            }
+        }
+    }
+    if traits.is_empty() {
+        return Some(kind.to_string());
+    }
+    let traits: Vec<String> = traits
+        .iter()
+        .map(|(name, choice)| format!("{name}={choice}"))
+        .collect();
+    Some(format!("{kind}[{}]", traits.join(",")))
+}
+
+pub(crate) fn mobs_of(tag: &Compound, corner: [f64; 2]) -> Vec<Mob> {
+    let mut mobs = Vec::new();
+    let number = |list: &str, at: usize| tag.get_list(list)?.get(at).and_then(Tag::as_f64);
+    let place = [0, 1, 2].map(|axis| number("Pos", axis).unwrap_or(f64::NAN));
+    let Some(look) = look_of(tag).filter(|_| place.iter().all(|part| part.is_finite())) else {
+        return mobs;
+    };
+    let yaw = match (look.starts_with("painting"), tag.get_i32("Facing")) {
+        (_, None) => number("Rotation", 0).unwrap_or(0.0) as f32,
+        (true, Some(side)) => side as f32 * 90.0,
+        (false, Some(side)) => [0.0, 0.0, 180.0, 0.0, 90.0, 270.0][side.clamp(0, 5) as usize],
+    };
+    let [x, y, z] = place;
+    mobs.push(Mob {
+        look: look.into(),
+        at: [(x - corner[0]) as f32, y as f32, (z - corner[1]) as f32],
+        yaw: tag.get_i32("facing").map_or(yaw, |side| side as f32 * 90.0),
+    });
+    let riders = tag.get_list("Passengers").into_iter();
+    for rider in riders.flat_map(|list| list.compounds()) {
+        for rider in mobs_of(rider, corner) {
+            let [x, _, z] = mobs[0].at;
+            mobs.push(Mob {
+                at: [x, (y + SADDLE_HEIGHT) as f32, z],
+                ..rider
+            });
+        }
+    }
+    mobs
+}
+
+pub(crate) fn banner_look(block: &str, tag: &Compound) -> Option<String> {
+    let block = plain(block);
+    let (color, kind) = match block.strip_suffix("_wall_banner") {
+        Some(color) => (color, "wall_banner"),
+        None => (block.strip_suffix("_banner")?, "banner"),
+    };
+    let mut look = format!("{kind}/{color}");
+    let new = tag.get_list("patterns").into_iter();
+    for layer in new.flat_map(|list| list.compounds()) {
+        if let (Some(pattern), Some(color)) = (layer.get_str("pattern"), dye(layer, "color")) {
+            look += &format!("/{}:{color}", plain(pattern));
+        }
+    }
+    let old = tag.get_list("Patterns").into_iter();
+    for layer in old.flat_map(|list| list.compounds()) {
+        let code = layer.get_str("Pattern").unwrap_or_default();
+        let name = PATTERN_CODES.iter().find(|(known, _)| *known == code);
+        if let (Some((_, name)), Some(color)) = (name, dye(layer, "Color")) {
+            look += &format!("/{name}:{color}");
+        }
+    }
+    Some(look)
+}
+
+pub(crate) fn spawner_look(block: &str, tag: &Compound) -> Option<String> {
+    let next = tag.get_compound("SpawnData")?;
+    let mob = look_of(next.get_compound("entity").unwrap_or(next))?;
+    (plain(block) == "spawner").then(|| format!("spawner/{mob}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chunker_nbt::List;
+
+    #[test]
+    fn saved_mobs_become_look_names() {
+        let mut horse = Compound::new();
+        horse.insert("id", "minecraft:horse");
+        horse.insert("Variant", 0x0201);
+        horse.insert("Age", -24000);
+        assert_eq!(
+            look_of(&horse).as_deref(),
+            Some("horse[code=513,baby=true]")
+        );
+        let mut cow = Compound::new();
+        cow.insert("id", "minecraft:cow");
+        cow.insert("variant", "minecraft:cold");
+        let mut place = List::new();
+        for part in [33.5f64, 70.0, 18.25] {
+            place.push(part);
+        }
+        cow.insert("Pos", place);
+        let mut next = Compound::new();
+        next.insert("entity", cow.clone());
+        let mut spawner = Compound::new();
+        spawner.insert("SpawnData", next);
+        let look = spawner_look("minecraft:spawner", &spawner);
+        assert_eq!(look.as_deref(), Some("spawner/cow[variant=cold]"));
+        assert!(spawner_look("minecraft:trial_spawner", &spawner).is_none());
+        let mobs = mobs_of(&cow, [32.0, 16.0]);
+        assert_eq!(mobs.len(), 1);
+        assert_eq!(&*mobs[0].look, "cow[variant=cold]");
+        assert_eq!(mobs[0].at, [1.5, 70.0, 2.25]);
+        let mut zombie = Compound::new();
+        zombie.insert("id", "minecraft:zombie");
+        let mut gear = Compound::new();
+        let mut sword = Compound::new();
+        sword.insert("id", "minecraft:iron_sword");
+        gear.insert("mainhand", sword);
+        zombie.insert("equipment", gear);
+        zombie.insert("LeftHanded", true);
+        let look = look_of(&zombie);
+        assert_eq!(
+            look.as_deref(),
+            Some("zombie[mainhand=iron_sword,left_handed=true]")
+        );
+    }
+
+    #[test]
+    fn installed_jars_draw_their_mobs() {
+        let base = std::env::var_os("LOCALAPPDATA").unwrap_or_default();
+        let jars = Path::new(&base).join("MCSEEDR/jars");
+        for version in ["1.18", "1.21.1", "26.3"] {
+            let Some(textures) = BlockTextures::load_from_jars_dir(&jars, version) else {
+                continue;
+            };
+            let kinds = textures.mob_kinds();
+            assert!(kinds.len() > 100, "{version} {}", kinds.len());
+            let empty: Vec<&String> = kinds
+                .iter()
+                .filter(|kind| {
+                    let clip = textures.mob_clip(kind, Motion::Still);
+                    clip.is_none_or(|clip| clip.layers.is_empty() || clip.high[1] <= clip.low[1])
+                })
+                .collect();
+            eprintln!("{version} {} kinds, empty {empty:?}", kinds.len());
+            let cow = textures.mob_clip("cow", Motion::Idle).unwrap();
+            assert!((150..190).contains(&cow.frames), "{version} {}", cow.frames);
+            assert!(
+                cow.high[1] > 1.2 && cow.high[1] < 1.7,
+                "{version} {:?}",
+                cow.high
+            );
+            let walk = textures.mob_clip("cow[baby=true]", Motion::Walk).unwrap();
+            assert!(
+                (60..100).contains(&walk.frames),
+                "{version} {}",
+                walk.frames
+            );
+            assert!(walk.high[1] < cow.high[1], "{version} {:?}", walk.high);
+            let caged = textures.mob_clip("spawner/blaze", Motion::Idle).unwrap();
+            assert_eq!(caged.frames, 24, "{version}");
+            let inside = (0..3).all(|axis| caged.low[axis] > -0.5 && caged.high[axis] < 1.0);
+            assert!(inside, "{version} {:?} {:?}", caged.low, caged.high);
+        }
+    }
+
+    #[test]
+    fn banner_patterns_of_both_formats_give_the_same_look() {
+        let layer = |key: &str, pattern: &str, dye: &str, color: Tag| {
+            let mut layer = Compound::new();
+            layer.insert(key, pattern);
+            layer.insert(dye, color);
+            let mut list = List::new();
+            list.push(layer);
+            list
+        };
+        let mut new = Compound::new();
+        let cyan = Tag::from("cyan");
+        new.insert(
+            "patterns",
+            layer("pattern", "minecraft:rhombus", "color", cyan),
+        );
+        let mut old = Compound::new();
+        old.insert("Patterns", layer("Pattern", "mr", "Color", Tag::from(9)));
+        let wanted = Some("wall_banner/white/rhombus:cyan".to_string());
+        assert_eq!(banner_look("minecraft:white_wall_banner", &new), wanted);
+        assert_eq!(banner_look("minecraft:white_wall_banner", &old), wanted);
+        assert_eq!(banner_look("minecraft:chest", &new), None);
+    }
+}

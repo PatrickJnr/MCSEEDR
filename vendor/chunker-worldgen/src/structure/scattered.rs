@@ -10,13 +10,15 @@ use super::start::PieceBase;
 use crate::chunk::HeightmapKind;
 use crate::random::RandomSource;
 
-/// State `postProcess` changes on the shared piece (vanilla mutates the piece object).
-#[derive(Clone, Copy, Debug)]
+/// State `postProcess` changes on the piece (vanilla mutates the piece object).
+#[derive(Clone, Debug)]
 pub struct ScatteredLive {
     pub height_position: i32,
     pub bbox: super::geom::BoundingBox,
     /// Chests/traps/mobs already placed (meaning per kind).
     pub flags: [bool; 4],
+    /// Desert pyramids: potential suspicious sand positions and the collapsed roof position.
+    pub sand: Option<(Vec<BlockPos>, BlockPos)>,
 }
 
 impl ScatteredPiece {
@@ -67,8 +69,8 @@ impl ScatteredPiece {
     }
 
     pub(super) fn post_process_scattered(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
-        let mut guard = self.live.lock();
-        let live = guard.get_or_insert_with(|| ScatteredLive {
+        let live = ctx.piece_state(|s| s.scattered.take());
+        let mut live = live.unwrap_or_else(|| ScatteredLive {
             height_position: self.height_position,
             bbox: self.base.bbox,
             flags: match self.kind {
@@ -81,7 +83,13 @@ impl ScatteredPiece {
                     trap2,
                 } => [main_chest, trap1, trap2, hidden_chest],
             },
+            sand: None,
         });
+        self.place(&mut live, ctx, random);
+        ctx.piece_state(|s| s.scattered = Some(live));
+    }
+
+    fn place(&self, live: &mut ScatteredLive, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
         let (w, d) = (self.width, self.depth);
         match self.kind {
             ScatteredKind::SwampHut { .. } => {
@@ -709,7 +717,7 @@ impl ScatteredPiece {
                 let room_center = BlockPos::new(16, -4, 13);
                 cellar_stairs(ctx, b, room_center);
                 let (sands, roof) = cellar_room(ctx, b, room_center);
-                *self.sand.lock() = Some((sands, roof));
+                live.sand = Some((sands, roof));
             }
             ScatteredKind::JungleTemple { .. } => {
                 if !Self::update_average_ground_height(live, ctx, 0) {
@@ -1346,10 +1354,11 @@ pub fn desert_pyramid_after_place(start: &super::start::StructureStart, ctx: &mu
     }
     let mut unique: Vec<BlockPos> = Vec::new();
     let mut roofs = Vec::new();
-    for p in &start.pieces {
-        if let Some(sp) = p.as_any().downcast_ref::<ScatteredPiece>()
-            && let Some((sands, roof)) = sp.sand.lock().clone()
-        {
+    // `pieces.calculateBoundingBox()` sees the boxes `postProcess` moved to the ground.
+    let mut boxes = Vec::new();
+    for (bbox, live) in start.scattered(&ctx.region.piece_states) {
+        boxes.push(bbox);
+        if let Some((sands, roof)) = live.and_then(|l| l.sand) {
             unique.extend(sands);
             roofs.push(roof);
         }
@@ -1360,21 +1369,6 @@ pub fn desert_pyramid_after_place(start: &super::start::StructureStart, ctx: &mu
     // `SortedArraySet` with `Vec3i.compareTo`: y, then z, then x.
     unique.sort_by_key(|p| (p.y, p.z, p.x));
     unique.dedup();
-    // `pieces.calculateBoundingBox()` sees the boxes `postProcess` moved to the ground.
-    let boxes: Vec<super::geom::BoundingBox> = start
-        .pieces
-        .iter()
-        .map(|p| {
-            match p
-                .as_any()
-                .downcast_ref::<ScatteredPiece>()
-                .and_then(|sp| *sp.live.lock())
-            {
-                Some(live) => live.bbox,
-                None => *p.bbox(),
-            }
-        })
-        .collect();
     let Some(bb) = super::geom::BoundingBox::encapsulating(boxes.iter()) else {
         return;
     };

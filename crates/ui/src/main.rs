@@ -297,8 +297,11 @@ fn main() -> eframe::Result {
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = previous(adapter);
             descriptor.required_features |= adapter.features() & mcseedr_renderer::GPU_FEATURES;
-            descriptor.required_limits.max_buffer_size =
-                adapter.limits().max_buffer_size.min(1 << 30);
+            let limits = adapter.limits();
+            let wanted = &mut descriptor.required_limits;
+            wanted.max_buffer_size = limits.max_buffer_size.min(1 << 30);
+            wanted.max_storage_buffers_per_shader_stage =
+                limits.max_storage_buffers_per_shader_stage.min(8);
             descriptor
         });
     }

@@ -14,16 +14,21 @@ use mcseedr_cubiomes::{
 use mcseedr_export::{ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready};
 use mcseedr_java::{
     BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, EnvironmentColors,
-    FluidKind, Java263Data, legacy_block_name, load_entity_variants, top_visible_y,
+    FluidKind, Java263Data, Motion, Picture, jar_pictures, top_visible_y,
 };
 use mcseedr_renderer::{
-    EntityVariantTexture, Fog, GpuMeshOptions, Lightmap, OrbitCamera, RenderOptions,
-    mesh_gpu_chunk, model_version_key, render_entity_gallery, render_gpu_meshes, write_png,
+    Fog, GpuMeshOptions, Lightmap, OrbitCamera, RenderOptions, mesh_gpu_chunk, render_gpu_meshes,
+    render_mob, write_png,
 };
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
+
+const SHEET_COLOR: [u8; 3] = [34, 37, 43];
+const LABEL_COLOR: [u8; 3] = [205, 210, 218];
+const LABEL_HEIGHT: usize = 20;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -74,6 +79,26 @@ struct DataArgs {
     server_jar: Option<PathBuf>,
     #[arg(long)]
     allow_download: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+struct EntityArgs {
+    #[arg(long)]
+    version: String,
+    #[arg(long)]
+    jars_dir: Option<PathBuf>,
+    #[arg(long)]
+    client_jar: Option<PathBuf>,
+    #[arg(long)]
+    out: Option<PathBuf>,
+    #[arg(long, default_value_t = 128)]
+    cell: usize,
+    #[arg(long)]
+    look: Vec<String>,
+    #[arg(long)]
+    variants: bool,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -304,20 +329,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    Entities {
-        #[arg(long)]
-        version: String,
-        #[arg(long)]
-        jars_dir: Option<PathBuf>,
-        #[arg(long)]
-        client_jar: Option<PathBuf>,
-        #[arg(long)]
-        out: Option<PathBuf>,
-        #[arg(long, default_value_t = 128)]
-        cell: usize,
-        #[arg(long)]
-        json: bool,
-    },
+    Entities(EntityArgs),
     SavedExport {
         #[arg(long)]
         file: Option<PathBuf>,
@@ -1733,7 +1745,7 @@ fn chunk_json(chunk: &ChunkData) -> serde_json::Value {
         "surface_biomes": biomes,
         "surface_blocks": blocks,
         "block_entities": chunk.block_entities.iter().map(|entry| serde_json::json!({"x": entry.x, "y": entry.y, "z": entry.z, "kind": entry.kind})).collect::<Vec<_>>(),
-        "entities": chunk.entities.iter().map(|entry| serde_json::json!({"x": entry.x, "y": entry.y, "z": entry.z, "yaw": entry.yaw, "kind": entry.kind})).collect::<Vec<_>>(),
+        "entities": chunk.mobs.iter().map(|mob| serde_json::json!({"x": mob.at[0], "y": mob.at[1], "z": mob.at[2], "yaw": mob.yaw, "kind": &*mob.look})).collect::<Vec<_>>(),
     })
 }
 
@@ -1945,10 +1957,8 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
         max_y: cut,
         mapping: textures.as_ref().map(|entry| entry.atlas.mapping()),
         smooth_lighting: true,
-        model_version: model_version_key(&args.version),
-        ..GpuMeshOptions::default()
     };
-    let meshes: Vec<_> = around(radius)
+    let mut meshes: Vec<_> = around(radius)
         .into_par_iter()
         .map(|(x, z)| {
             let near: [Option<&dyn VoxelSource>; 9] = std::array::from_fn(|index| {
@@ -1958,6 +1968,26 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
             mesh_gpu_chunk(&near, &options)
         })
         .collect();
+    let mut mobs = 0;
+    if let Some(textures) = &textures {
+        let (motion, seconds) = if args.animate {
+            (Motion::Idle, args.time.max(0.0) as f32)
+        } else {
+            (Motion::Still, 0.0)
+        };
+        let looks = meshes.iter().flat_map(|mesh| &mesh.mobs);
+        let looks: BTreeSet<Arc<str>> = looks.map(|mob| mob.look.clone()).collect();
+        let clips = looks.into_iter().filter_map(|look| {
+            let clip = Arc::new(textures.mob_clip(&look, motion)?);
+            Some((look, clip))
+        });
+        let clips: HashMap<_, _> = clips.collect();
+        let size = [textures.atlas.width, textures.atlas.height].map(|side| side as f32);
+        for mesh in &mut meshes {
+            mobs += mesh.mobs.len();
+            mesh.draw_mobs(seconds, size, &|look| clips.get(look).cloned());
+        }
+    }
     let triangles: usize = meshes.iter().map(|mesh| mesh.triangle_count()).sum();
 
     let eye = camera.eye.map(|value| value.floor() as i32);
@@ -2036,6 +2066,7 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
                 "chunk_radius": radius,
                 "cut_y": cut,
                 "triangles": triangles,
+                "mobs": mobs,
                 "render_triangles": {"opaque": image.opaque_triangles, "translucent": image.translucent_triangles},
                 "image": {"width": width, "height": height, "path": args.out.display().to_string()},
                 "camera": {"eye": camera.eye, "target": camera.target, "fov_y_deg": camera.fov_y_deg},
@@ -2723,21 +2754,7 @@ fn run(cli: Cli) -> Result<()> {
             out.as_deref(),
             json,
         ),
-        Command::Entities {
-            version,
-            jars_dir,
-            client_jar,
-            out,
-            cell,
-            json,
-        } => cmd_entities(
-            &version,
-            jars_dir.as_deref(),
-            client_jar.as_deref(),
-            out.as_deref(),
-            cell,
-            json,
-        ),
+        Command::Entities(args) => cmd_entities(&args),
         Command::SavedExport {
             file,
             out,
@@ -2939,43 +2956,23 @@ fn cmd_textures(
         }
         write_png(out, textures.atlas.width, textures.atlas.height, &rgb)?;
     }
-    let legacy_ids: Vec<u16> = (0..=255u16)
-        .filter(|id| textures.legacy_appearance(*id, 0).is_some())
-        .collect();
-    let legacy_names: Vec<serde_json::Value> = legacy_ids
-        .iter()
-        .filter_map(|id| {
-            legacy_block_name(*id).map(|name| serde_json::json!({"id": id, "name": name}))
-        })
-        .collect();
     let info = serde_json::json!({
         "version": entry.id,
         "jar": jar.display().to_string(),
         "source": textures.source,
-        "legacy": textures.is_legacy(),
         "tile_count": textures.atlas.tile_count,
         "texture_count": textures.texture_count,
         "block_count": textures.block_count(),
-        "legacy_ids": legacy_ids,
-        "legacy_blocks": legacy_names,
         "atlas": out.map(|path| path.display().to_string()),
     });
     if json {
         println!("{}", serde_json::to_string_pretty(&info)?);
     } else {
         println!(
-            "Java {} textures: {} tiles, {} blocks, {}",
+            "Java {} textures: {} tiles, {} blocks",
             entry.id,
             textures.atlas.tile_count,
-            textures.block_count(),
-            if textures.is_legacy() {
-                format!(
-                    "legacy numeric palette with {} mapped ids",
-                    legacy_ids.len()
-                )
-            } else {
-                "modern blockstate and model palette".to_string()
-            }
+            textures.block_count()
         );
         println!("source: {}", textures.source);
         if let Some(out) = out {
@@ -2990,140 +2987,134 @@ fn cmd_textures(
     Ok(())
 }
 
-fn cmd_entities(
-    version_id: &str,
-    jars_dir: Option<&Path>,
-    client_jar: Option<&Path>,
-    out: Option<&Path>,
-    cell: usize,
-    json: bool,
-) -> Result<()> {
-    if cell > 512 {
-        bail!("--cell must be at most 512 pixels");
+fn mob_looks(textures: &BlockTextures, variants: bool) -> Vec<String> {
+    let mut looks = Vec::new();
+    for kind in textures.mob_kinds() {
+        looks.push(kind.clone());
+        let traits = variants.then(|| textures.mob_traits(&kind));
+        let traits = traits.into_iter().flatten();
+        for (name, choices) in traits.filter(|(name, _)| *name != "walking") {
+            let choices = choices.iter().filter(|choice| *choice != "false");
+            looks.extend(choices.map(|choice| format!("{kind}[{name}={choice}]")));
+        }
     }
-    let entry = java_version(version_id)?;
-    let jar = resolve_client_jar(entry, jars_dir, client_jar)?;
+    looks
+}
+
+fn write_label(sheet: &mut [u8], line: [usize; 4], font: &Picture, text: &str) {
+    let [width, start, top, room] = line;
+    let side = font.width / 16;
+    let mut left = start;
+    for letter in text.bytes().map(usize::from) {
+        let (x, y) = (letter % 16 * side, letter / 16 * side);
+        let solid = |column: usize, row: usize| {
+            font.rgba[((y + row) * font.width + x + column) * 4 + 3] > 127
+        };
+        let filled = (0..side).rfind(|column| (0..side).any(|row| solid(*column, row)));
+        for (row, column) in (0..side).flat_map(|row| (0..side).map(move |x| (row, x))) {
+            let pixel = ((top + row) * width + left + column) * 3;
+            if solid(column, row) && left + column < start + room {
+                sheet[pixel..pixel + 3].copy_from_slice(&LABEL_COLOR);
+            }
+        }
+        left += filled.map_or(side / 2, |last| last + 2);
+    }
+}
+
+fn cmd_entities(args: &EntityArgs) -> Result<()> {
+    let cell = args.cell;
+    if !(32..=512).contains(&cell) {
+        bail!("--cell must be between 32 and 512 pixels");
+    }
+    let entry = java_version(&args.version)?;
+    let jar = resolve_client_jar(entry, args.jars_dir.as_deref(), args.client_jar.as_deref())?;
     let textures = BlockTextures::load_from_client_jar(&jar)
         .ok_or_else(|| anyhow!("no block textures or models found in {}", jar.display()))?;
-    let variants = load_entity_variants(&jar)
-        .into_iter()
-        .map(|variant| EntityVariantTexture {
-            kind: variant.kind.to_string(),
-            label: variant.label,
-            pixels: variant.pixels,
-            tall: variant.tall,
-            model: variant.model.map(|name| name.to_string()),
-            overlays: variant.overlays,
-        })
-        .collect::<Vec<_>>();
-    let gallery = render_entity_gallery(&textures.atlas, &variants, cell);
-    if let Some(out) = out {
-        write_png(
-            out,
-            gallery.width as u32,
-            gallery.height as u32,
-            &gallery.rgb,
-        )?;
-    }
-    let flagged: Vec<_> = gallery
-        .entries
-        .iter()
-        .filter(|entry| !entry.flags.is_empty())
-        .collect();
-    let variant_flagged: Vec<_> = gallery
-        .variants
-        .iter()
-        .filter(|entry| !entry.flags.is_empty())
-        .collect();
-    let info = serde_json::json!({
-        "version": entry.id,
-        "jar": jar.display().to_string(),
-        "width": gallery.width,
-        "height": gallery.height,
-        "cell_size": gallery.cell_size,
-        "columns": gallery.columns,
-        "rows": gallery.rows,
-        "checked": gallery.entries.len(),
-        "flagged": flagged.len(),
-        "variants_checked": gallery.variants.len(),
-        "variants_flagged": variant_flagged.len(),
-        "entries": gallery.entries.iter().map(|entry| serde_json::json!({
-            "slot": entry.slot,
-            "kind": entry.kind,
-            "row": entry.row,
-            "column": entry.column,
-            "coverage": entry.coverage,
-            "foreground_pixels": entry.foreground_pixels,
-            "distinct_colors": entry.distinct_colors,
-            "rendered_aspect": entry.rendered_aspect,
-            "expected_aspect": entry.expected_aspect,
-            "animated_pixels": entry.animated_pixels,
-            "animation_class": entry.animation_class,
-            "animation_source": entry.animation_source,
-            "opaque_triangles": entry.opaque_triangles,
-            "translucent_triangles": entry.translucent_triangles,
-            "semi_alpha_pixels": entry.semi_alpha_pixels,
-            "transparent_pixels": entry.transparent_pixels,
-            "background_blended_pixels": entry.background_blended_pixels,
-            "translucent_sort_stable": entry.translucent_sort_stable,
-            "blend_inconsistent_pixels": entry.blend_inconsistent_pixels,
-            "cutout_background_pixels": entry.cutout_background_pixels,
-            "pose_frames": entry.pose_frames,
-            "flags": entry.flags,
-        })).collect::<Vec<_>>(),
-        "variants": gallery.variants.iter().map(|entry| serde_json::json!({
-            "kind": entry.kind,
-            "label": entry.label,
-            "row": entry.row,
-            "column": entry.column,
-            "foreground_pixels": entry.foreground_pixels,
-            "distinct_colors": entry.distinct_colors,
-            "differs_from_base": entry.differs_from_base,
-            "rendered_differs_from_base": entry.rendered_differs_from_base,
-            "flags": entry.flags,
-        })).collect::<Vec<_>>(),
-        "gallery": out.map(|path| path.display().to_string()),
-    });
-    if json {
-        println!("{}", serde_json::to_string_pretty(&info)?);
+    let looks = if args.look.is_empty() {
+        mob_looks(&textures, args.variants)
     } else {
-        println!(
-            "Java {} entities: checked {} kinds, {} flagged; {} variants checked, {} flagged",
-            entry.id,
-            gallery.entries.len(),
-            flagged.len(),
-            gallery.variants.len(),
-            variant_flagged.len()
-        );
-        for entry in &variant_flagged {
-            println!(
-                "  variant {} ({}): {}",
-                entry.label,
-                entry.kind,
-                entry.flags.join(", ")
-            );
-        }
-        for entry in &flagged {
-            println!(
-                "  slot {:2} {} (row {}, col {}): {}",
-                entry.slot,
-                entry.kind,
-                entry.row + 1,
-                entry.column + 1,
-                entry.flags.join(", ")
-            );
-        }
-        if let Some(out) = out {
-            println!(
-                "wrote {}x{} entity contact sheet to {}",
-                gallery.width,
-                gallery.height,
-                out.display()
-            );
-        }
+        args.look.clone()
+    };
+    let clips: Vec<_> = looks
+        .iter()
+        .map(|look| textures.mob_clip(look, Motion::Still))
+        .map(|clip| clip.filter(|clip| !clip.layers.is_empty()))
+        .collect();
+    let shown = looks.iter().zip(&clips);
+    let empty: Vec<&String> = shown
+        .filter_map(|(look, clip)| clip.is_none().then_some(look))
+        .collect();
+    if empty.len() == looks.len() {
+        bail!("no mob models could be read from {}", jar.display());
     }
-    if !flagged.is_empty() {
-        bail!("{} entity kinds have gallery flags", flagged.len());
+    let columns = ((looks.len() as f64).sqrt().ceil() as usize).max(4);
+    let (tall, rows) = (cell + LABEL_HEIGHT, looks.len().div_ceil(columns));
+    let (width, height) = (columns * cell, rows * tall);
+    if let Some(out) = &args.out {
+        let faces: Vec<_> = clips
+            .par_iter()
+            .map(|clip| render_mob(&textures.atlas, clip.as_ref()?, cell))
+            .collect();
+        let mut sheet = SHEET_COLOR.repeat(width * height);
+        let font = jar_pictures(&jar, &[&["font/ascii"]]).pop().flatten();
+        for (index, (look, face)) in looks.iter().zip(&faces).enumerate() {
+            let (left, top) = (index % columns * cell, index / columns * tall);
+            let pixels = face.iter().flat_map(|face| face.as_chunks::<4>().0);
+            for (at, [r, g, b, a]) in pixels.enumerate() {
+                let pixel = ((top + at / cell) * width + left + at % cell) * 3;
+                for (under, over) in sheet[pixel..pixel + 3].iter_mut().zip([r, g, b]) {
+                    let part = u32::from(*over) * u32::from(*a);
+                    *under = ((part + u32::from(*under) * (255 - u32::from(*a))) / 255) as u8;
+                }
+            }
+            let (kind, detail) = look.split_once('[').unwrap_or((look, ""));
+            let lines = [kind, detail.trim_end_matches(']')];
+            for (line, text) in lines.into_iter().enumerate() {
+                if let Some(font) = &font {
+                    let line = [width, left + 3, top + cell + line * 9 + 1, cell - 6];
+                    write_label(&mut sheet, line, font, text);
+                }
+            }
+        }
+        write_png(out, width as u32, height as u32, &sheet)?;
+    }
+    if args.json {
+        let shown = looks.iter().zip(&clips).enumerate();
+        let entries = shown.filter_map(|(index, (look, clip))| {
+            let clip = clip.as_ref()?;
+            let faces: usize = clip.layers.iter().map(|layer| layer.mesh.faces.len()).sum();
+            Some(serde_json::json!({
+                "look": look,
+                "row": index / columns,
+                "column": index % columns,
+                "layers": clip.layers.len(),
+                "faces": faces,
+                "low": clip.low,
+                "high": clip.high,
+            }))
+        });
+        let info = serde_json::json!({
+            "version": entry.id,
+            "jar": jar.display().to_string(),
+            "looks": looks.len(),
+            "empty": empty,
+            "image": {"width": width, "height": height, "cell": cell, "columns": columns},
+            "entries": entries.collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&info)?);
+        return Ok(());
+    }
+    println!(
+        "Java {} mobs: {} looks drawn from {}",
+        entry.id,
+        looks.len() - empty.len(),
+        jar.display()
+    );
+    for look in empty {
+        println!("  {look}: the game draws no model for this");
+    }
+    if let Some(out) = &args.out {
+        println!("wrote {width}x{height} contact sheet to {}", out.display());
     }
     Ok(())
 }

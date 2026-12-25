@@ -64,7 +64,7 @@ impl ChunkData {
             surface_heights,
             models,
             block_entities: Vec::new(),
-            entities: Vec::new(),
+            mobs: Vec::new(),
         })
     }
 }

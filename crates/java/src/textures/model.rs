@@ -163,7 +163,7 @@ fn face_from_name(name: &str) -> Option<u8> {
         .map(|index| index as u8)
 }
 
-fn box_face_corners(from: [f64; 3], to: [f64; 3], face: u8) -> [[f64; 3]; 4] {
+pub(super) fn box_face_corners(from: [f64; 3], to: [f64; 3], face: u8) -> [[f64; 3]; 4] {
     let [x1, y1, z1] = from;
     let [x2, y2, z2] = to;
     match face {
@@ -426,7 +426,6 @@ impl Baker<'_> {
                     .unwrap_or(-1)
                     .clamp(-1, 127) as i8,
                 translucent: false,
-                entity_slot: -1,
             };
             quads.push(ModelQuad {
                 translucent: forced || self.alphas(&quad).any(|alpha| alpha != 0 && alpha != 255),
@@ -565,9 +564,6 @@ mod tests {
             white_uv: [0.0; 2],
             source: String::new(),
             texture_count: 0,
-            entity_mask: [0; 4],
-            entity_tall_mask: [0; 4],
-            equipment_mask: 0,
             animations: Vec::new(),
             ..AtlasImage::default()
         }

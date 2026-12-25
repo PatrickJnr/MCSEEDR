@@ -1,4 +1,4 @@
-use crate::entities::push_entities;
+use crate::actors::MobSpot;
 use crate::light::LightVolume;
 use crate::mesh::Vertex;
 use crate::terrain::Terrain;
@@ -27,7 +27,7 @@ pub struct GpuChunkMesh {
     pub bounds_max: [f32; 3],
     pub opaque: GpuMesh,
     pub translucent: GpuMesh,
-    pub has_entities: bool,
+    pub mobs: Vec<MobSpot>,
 }
 
 impl GpuChunkMesh {
@@ -77,7 +77,7 @@ impl GpuChunkMesh {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.opaque.is_empty() && self.translucent.is_empty()
+        self.opaque.is_empty() && self.translucent.is_empty() && self.mobs.is_empty()
     }
 }
 
@@ -86,9 +86,6 @@ pub struct GpuMeshOptions {
     pub max_y: Option<i32>,
     pub mapping: Option<AtlasMapping>,
     pub smooth_lighting: bool,
-    pub entity_variant: u8,
-    pub model_version: Option<&'static str>,
-    pub anim_time: Option<f32>,
 }
 
 pub(crate) struct Face {
@@ -153,6 +150,8 @@ pub(crate) const FACES: [Face; 6] = [
     },
 ];
 
+const EYES: f32 = 0.6;
+
 pub(crate) const WHITE_QUAD: [[f32; 2]; 4] = [[0.5; 2]; 4];
 
 pub(crate) fn unit_byte(value: f32) -> u8 {
@@ -187,15 +186,29 @@ pub fn mesh_gpu_chunk(
         options.smooth_lighting,
     )
     .mesh(&mut mesh);
-    push_entities(&mut mesh, center, &light, options);
+    let seen = |height: f32| options.max_y.is_none_or(|top| height < (top + 1) as f32);
+    let mobs = center.mobs().iter().filter(|mob| seen(mob.at[1]));
+    mesh.mobs = mobs
+        .map(|mob| {
+            let [x, y, z] = mob.at;
+            let (sky, glow) = light.levels([x, y + EYES, z].map(|value| value.floor() as i32));
+            MobSpot {
+                look: mob.look.clone(),
+                at: mob.at,
+                yaw: mob.yaw,
+                light: [sky, glow].map(|level| f32::from(level) / 15.0),
+            }
+        })
+        .collect();
     mesh.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pack::{KIND_PORTAL, KIND_WATER_TOP};
     use mcseedr_core::{
-        AtlasMapping, BlockModel, BlockTraits, ModelQuad, SimpleEntity, VoxelBlock, VoxelFluid,
+        AtlasMapping, BlockModel, BlockTraits, Mob, ModelQuad, VoxelBlock, VoxelFluid,
     };
 
     #[derive(Default)]
@@ -204,7 +217,7 @@ mod tests {
         blocks: Vec<(i32, i32, i32, VoxelBlock)>,
         model: BlockModel,
         tint: Option<[u8; 3]>,
-        entities: Vec<SimpleEntity>,
+        mobs: Vec<Mob>,
     }
 
     impl VoxelSource for Scene {
@@ -235,8 +248,8 @@ mod tests {
             (id == 1).then_some(&self.model)
         }
 
-        fn entities(&self) -> &[SimpleEntity] {
-            &self.entities
+        fn mobs(&self) -> &[Mob] {
+            &self.mobs
         }
     }
 
@@ -295,7 +308,7 @@ mod tests {
         mesh.translucent
             .vertices
             .iter()
-            .filter(|vertex| vertex.anim == 2.0 && vertex.anim_pivot[2] == 1.0)
+            .filter(|vertex| vertex.kind == KIND_WATER_TOP)
             .collect()
     }
 
@@ -308,7 +321,7 @@ mod tests {
         for vertex in tops {
             let height = 8.0 / 9.0 * 10.0 / 12.0;
             assert!((vertex.position[1] - (1.0 + height - 0.001)).abs() < 1e-5);
-            assert!((vertex.anim_pivot[0] - 0.25).abs() < 1e-5);
+            assert!((vertex.water[0] - 0.25).abs() < 1e-5);
             assert_eq!(vertex.color, [52, 104, 220, 176]);
         }
         assert!(water_tops(&meshed(&scene(vec![(8, 1, 8, stone())]))).is_empty());
@@ -371,13 +384,13 @@ mod tests {
         };
         let west_mesh = mesh_gpu_chunk(&around(None, &west, Some(&east)), &options);
         let east_mesh = mesh_gpu_chunk(&around(Some(&west), &east, None), &options);
-        let border = |mesh: &GpuChunkMesh, x: f32| -> Vec<([f32; 3], f32, f32, [f32; 3])> {
+        let border = |mesh: &GpuChunkMesh, x: f32| -> Vec<([f32; 3], f32, f32, [f32; 2])> {
             let mut found: Vec<_> = water_tops(mesh)
                 .into_iter()
                 .filter(|vertex| vertex.position[0] == x)
                 .map(|vertex| {
                     let [_, y, z] = vertex.position;
-                    ([0.0, y, z], vertex.light, vertex.glow, vertex.anim_pivot)
+                    ([0.0, y, z], vertex.light, vertex.glow, vertex.water)
                 })
                 .collect();
             found.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -433,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn end_portal_layer_avoids_entity_animation_codes() {
+    fn end_portals_are_drawn_as_portal_layers() {
         let portal = VoxelBlock {
             emission: 15,
             layer: 1,
@@ -443,7 +456,7 @@ mod tests {
         assert!(mesh.opaque.is_empty());
         assert!(!mesh.translucent.is_empty());
         for vertex in &mesh.translucent.vertices {
-            assert_eq!(vertex.anim, 50.0);
+            assert_eq!(vertex.kind, KIND_PORTAL);
             assert!((vertex.position[1] - 3.75).abs() < 0.376);
         }
     }
@@ -664,82 +677,33 @@ mod tests {
     }
 
     #[test]
-    fn entities_add_lit_geometry() {
-        let floor = scene(vec![(8, 0, 8, stone())]);
-        let populated = Scene {
-            entities: vec![
-                SimpleEntity::new("villager", 8.5, 1.0, 8.5, 45.0),
-                SimpleEntity::new("painting", 4.0, 1.0, 4.0, 0.0),
-            ],
-            ..scene(floor.blocks.clone())
+    fn mobs_carry_the_light_around_them() {
+        let mob = |look: &str, at: [f32; 3]| Mob {
+            look: look.into(),
+            at,
+            yaw: 45.0,
         };
-        let mesh = meshed(&populated);
-        assert!(mesh.opaque.vertices.len() > meshed(&floor).opaque.vertices.len());
-        assert!((mesh.bounds_max[1] - 1.95).abs() < 1e-5);
-        assert!(mesh.opaque.vertices.iter().any(|vertex| {
-            vertex.position[1] > 1.9 && vertex.light == 1.0 && vertex.glow == 0.0
-        }));
-    }
-
-    #[test]
-    fn extracted_models_cover_common_mobs() {
-        let kinds = "cow pig sheep chicken horse wolf cat rabbit squid cod salmon tropical_fish \
-                     zombie skeleton creeper spider villager";
-        for kind in kinds.split_whitespace() {
-            let parts = crate::extracted_models::parts(kind).expect("extracted model");
-            assert!(!parts.is_empty(), "{kind}");
-            for part in &parts {
-                let mut values = part.uv.iter().flatten();
-                assert!(values.all(|value| (0.0..=1.0).contains(value)), "{kind}");
-                assert!((0..3).all(|axis| part.min[axis] <= part.max[axis]));
-            }
-        }
-        for (version, count) in crate::extracted_versions::model_counts() {
-            assert!(count >= 17, "{version} models {count}");
-        }
-        for slot in 0..mcseedr_core::ENTITY_KINDS.len() as u32 {
-            let kind = mcseedr_core::ENTITY_KINDS[slot as usize];
-            if matches!(kind, "item" | "falling_block") {
-                continue;
-            }
-            for tall in [false, true] {
-                let parts = crate::entity_model::model(slot, tall, None).expect(kind);
-                assert!(!parts.is_empty(), "{kind}");
-                let mut values = parts.iter().flat_map(|part| part.uv).flatten();
-                assert!(values.all(|value| (0.0..=1.0).contains(&value)), "{kind}");
-            }
-        }
-    }
-
-    #[test]
-    fn textured_entities_use_their_atlas_slot() {
-        let populated = Scene {
-            entities: vec![SimpleEntity::new("cow", 8.5, 1.0, 8.5, 30.0)],
-            ..scene(vec![(8, 0, 8, stone())])
+        let roof = (0..16).flat_map(|x| (0..16).map(move |z| (x, 6, z, stone())));
+        let mut blocks: Vec<_> = roof.collect();
+        let lamp = VoxelBlock {
+            emission: 15,
+            ..stone()
         };
-        let mapping = AtlasMapping {
-            entity_mask: [1, 0, 0, 0],
-            ..mapping()
+        blocks.push((8, 1, 8, lamp));
+        let center = Scene {
+            mobs: vec![mob("cow", [8.5, 7.0, 8.5]), mob("bat", [8.5, 2.0, 10.5])],
+            ..scene(blocks)
         };
-        let mesh = mesh_gpu_chunk(
-            &around(None, &populated, None),
-            &GpuMeshOptions {
-                mapping: Some(mapping),
-                ..GpuMeshOptions::default()
-            },
-        );
-        let corners = [
-            mapping.entity_uv(0, 0.0, 0.0),
-            mapping.entity_uv(0, 1.0, 1.0),
-        ];
-        let mut found = 0;
-        for vertex in mesh.opaque.vertices.iter().filter(|v| v.position[1] > 1.4) {
-            found += 1;
-            for axis in 0..2 {
-                assert!((corners[0][axis]..=corners[1][axis]).contains(&vertex.uv[axis]));
-            }
-            assert_eq!(vertex.color[0], vertex.color[1]);
-        }
-        assert!(found > 0);
+        let mesh = meshed(&center);
+        assert_eq!(mesh.mobs.len(), 2);
+        let [cow, bat] = [&mesh.mobs[0], &mesh.mobs[1]];
+        assert_eq!((&*cow.look, cow.yaw, cow.light[0]), ("cow", 45.0, 1.0));
+        assert!(bat.light[0] < 0.7 && bat.light[1] > 0.7, "{:?}", bat.light);
+        let options = GpuMeshOptions {
+            max_y: Some(5),
+            ..GpuMeshOptions::default()
+        };
+        let cut = mesh_gpu_chunk(&around(None, &center, None), &options);
+        assert_eq!(cut.mobs.len(), 1);
     }
 }

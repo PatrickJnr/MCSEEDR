@@ -1,10 +1,10 @@
 use super::*;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use mcseedr_core::ATLAS_SIZE;
+use mcseedr_core::{ATLAS_SIZE, ActorClip};
 use mcseedr_renderer::{
-    AtlasPatch, OrbitCamera, PlayerCape, PlayerPose, PlayerSheet, PlayerSkin, player_quads,
-    render_player, write_png_rgba,
+    AtlasPatch, OrbitCamera, PlayerCape, PlayerPose, PlayerSkin, player_clip, render_player,
+    write_png_rgba,
 };
 use std::io::Read;
 use std::time::Duration;
@@ -29,6 +29,8 @@ struct Found {
     cached: bool,
 }
 
+type Shape = (bool, bool, PlayerPose);
+
 #[derive(Default)]
 pub(super) struct Player {
     skin: Option<PlayerSkin>,
@@ -40,6 +42,7 @@ pub(super) struct Player {
     lookup: Job<(), Found>,
     saving: Job<(), PathBuf>,
     patch: Option<Arc<AtlasPatch>>,
+    figure: Option<(Shape, Arc<ActorClip>)>,
     large: bool,
 }
 
@@ -148,18 +151,6 @@ fn valid_name(name: &str) -> bool {
     (1..=16).contains(&name.len()) && name.chars().all(letter)
 }
 
-fn sheet_uv(sheet: PlayerSheet, [u, v]: [f32; 2]) -> [f32; 2] {
-    let down = if sheet == PlayerSheet::Cape {
-        64.0
-    } else {
-        0.0
-    };
-    [
-        (CORNER[0] as f32 + u) / ATLAS_SIZE as f32,
-        (CORNER[1] as f32 + v + down) / ATLAS_SIZE as f32,
-    ]
-}
-
 impl Player {
     fn cape(&self) -> Option<&PlayerCape> {
         self.file_cape.as_ref().or(self.account_cape.as_ref())
@@ -178,7 +169,6 @@ impl McseedrApp {
             slim: self.prefs.player_slim,
             idle: self.prefs.player_idle,
             walk: self.prefs.player_walk,
-            time: self.studio.clock(),
         }
     }
 
@@ -186,14 +176,15 @@ impl McseedrApp {
         if self.player.skin.is_none() {
             self.apply_default_player_skin();
         }
-        let cape = self.worn_cape();
-        let quads = match &self.player.skin {
-            Some(skin) => {
-                let pose = self.player_pose();
-                player_quads(skin.legacy, cape.is_some(), pose, FACING, sheet_uv)
-            }
-            None => Vec::new(),
-        };
+        let (cape, pose) = (self.worn_cape().is_some(), self.player_pose());
+        let shape = self.player.skin.as_ref();
+        let shape = shape.map(|skin| (skin.legacy, cape, pose));
+        if self.player.figure.as_ref().map(|(shape, _)| *shape) != shape {
+            self.player.figure = shape.map(|shape| {
+                let (legacy, cape, pose) = shape;
+                (shape, Arc::new(player_clip(legacy, cape, pose, CORNER)))
+            });
+        }
         if self.player.patch.is_none()
             && let Some(skin) = &self.player.skin
         {
@@ -206,13 +197,12 @@ impl McseedrApp {
                 rgba,
             }));
         }
+        let figure = self.player.figure.as_ref();
         let subject = Subject {
-            name: "player".to_string(),
             home: Home::Meadow,
-            entity: None,
-            quads,
+            look: "player".into(),
+            clip: figure.map(|(_, clip)| clip.clone()),
             lift: 0.0,
-            moment: None,
         };
         (subject, self.player.patch.clone())
     }
@@ -304,7 +294,7 @@ impl McseedrApp {
             return;
         };
         let cape = self.worn_cape().cloned();
-        let pose = self.player_pose();
+        let (pose, clock) = (self.player_pose(), self.studio.clock());
         let (yaw_deg, pitch_deg) = self.studio.angles();
         let camera = OrbitCamera {
             target: [0.0, 0.95, 0.0],
@@ -322,7 +312,7 @@ impl McseedrApp {
         self.player.saving.run(ctx, move |_| {
             let camera = camera.camera();
             let size = [side as usize; 2];
-            let image = render_player(&skin, cape.as_ref(), pose, FACING, &camera, size);
+            let image = render_player(&skin, cape.as_ref(), pose, clock, FACING, &camera, size);
             let folder = path.parent().unwrap_or(Path::new("."));
             std::fs::create_dir_all(folder).map_err(|err| err.to_string())?;
             write_png_rgba(&path, side, side, &image.rgba).map_err(|err| err.to_string())?;
@@ -445,8 +435,17 @@ mod tests {
     }
 
     #[test]
-    fn the_player_sheet_fits_the_atlas_corner() {
-        let last = sheet_uv(PlayerSheet::Cape, [64.0, 32.0]);
-        assert_eq!(last, [1.0, 1.0]);
+    fn the_player_stays_inside_the_atlas_corner() {
+        let pose = PlayerPose {
+            slim: false,
+            idle: true,
+            walk: true,
+        };
+        let clip = player_clip(false, true, pose, CORNER);
+        for layer in &clip.layers {
+            let [left, top, width, height] = layer.sheet;
+            assert!(left >= CORNER[0] && top >= CORNER[1]);
+            assert!(left + width <= ATLAS_SIZE && top + height <= ATLAS_SIZE);
+        }
     }
 }

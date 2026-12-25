@@ -1,3 +1,4 @@
+mod actors;
 mod arena;
 mod chunks;
 mod frame;
@@ -13,6 +14,8 @@ pub use frame::{
 };
 pub use weather::RAIN_RADIUS;
 
+use crate::actors::ClipOf;
+use actors::{Actors, Finish, Herd};
 use chunks::{Batch, Chunks, Layer};
 use frame::{CASCADES, Cascade, Frame, SHADOW_SIZE, Uniforms};
 use mcseedr_core::{AtlasImage, Dimension};
@@ -27,6 +30,7 @@ pub const GPU_FEATURES: wgpu::Features =
     wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::INDIRECT_FIRST_INSTANCE);
 const CASCADE_STRIDE: u32 = 256;
 const LINE_LIFT: f32 = 0.0006;
+const MOB_CASCADES: usize = 3;
 
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
@@ -41,6 +45,7 @@ pub struct FrameStats {
     pub triangles: u64,
     pub see_through_triangles: u64,
     pub sorted_chunks: usize,
+    pub mobs: usize,
     pub moving_chunks: usize,
     pub passes: Vec<(&'static str, f32)>,
 }
@@ -62,6 +67,7 @@ pub struct VoxelRenderer {
     globals_groups: [wgpu::BindGroup; 2],
     shadows: Shadows,
     chunks: Chunks,
+    actors: Actors,
     targets: Option<Targets>,
     stars: wgpu::Buffer,
     star_quads: u32,
@@ -104,12 +110,11 @@ fn depth_target(
     })
 }
 
-fn opaque_batches(chunks: &mut Chunks, frame: &Frame, in_view: bool) -> [Batch; 4] {
+fn opaque_batches(chunks: &mut Chunks, frame: &Frame, in_view: bool) -> [Batch; 3] {
     let layers = [
         (Layer::Solid, Some(true)),
         (Layer::Solid, Some(false)),
         (Layer::Cutout, None),
-        (Layer::Actors, None),
     ];
     chunks.lists(layers, in_view, |low, high| frame.sees(low, high))
 }
@@ -279,6 +284,7 @@ impl VoxelRenderer {
             globals,
             shadows: Shadows::new(device, &layouts),
             chunks: Chunks::new(device, wgpu::BufferUsages::empty()),
+            actors: Actors::new(),
             targets: None,
             stars: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("stars"),
@@ -297,6 +303,7 @@ impl VoxelRenderer {
         self.pipelines[usize::from(effects)].get().is_some()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -305,6 +312,7 @@ impl VoxelRenderer {
         view: &FrameGlobals,
         chunks: &[RenderChunk],
         atlas: Option<&AtlasImage>,
+        clip_of: ClipOf<'_>,
     ) -> FrameStats {
         self.frame += 1;
         let enabled = view.effects.enabled;
@@ -351,6 +359,11 @@ impl VoxelRenderer {
         self.chunks
             .place(device, queue, view, &frame, &mut activity);
         activity.sorted = self.chunks.sort_see_through(device, queue, view);
+        let bones = &self.layouts.bones;
+        let fresh = self
+            .actors
+            .gather(device, queue, bones, view, &self.chunks, clip_of);
+        self.chunks.generation += u64::from(fresh);
         let redraw = match &frame.cascades {
             Some(wanted) => {
                 let moving = view.animate || activity.moving > 0;
@@ -380,32 +393,39 @@ impl VoxelRenderer {
         for (frame, buffer) in [&frame].into_iter().chain(&mirror).zip(&self.globals) {
             queue.write_buffer(buffer, 0, bytemuck::bytes_of(&frame.uniforms));
         }
-        let casts: Vec<(usize, [Batch; 3])> = match &self.shadows.drawn {
+        let casts: Vec<(usize, [Batch; 2], Herd)> = match &self.shadows.drawn {
             Some((cascades, _)) => (0..CASCADES)
                 .filter(|index| redraw[*index])
                 .map(|index| {
-                    let layers = [Layer::Solid, Layer::Cutout, Layer::Actors];
                     let touches = |low, high| cascades[index].touches(low, high);
-                    let layers = layers.map(|layer| (layer, None));
-                    (index, self.chunks.lists(layers, false, touches))
+                    let layers = [(Layer::Solid, None), (Layer::Cutout, None)];
+                    let herd = if index < MOB_CASCADES {
+                        self.actors.list(touches)
+                    } else {
+                        Herd::default()
+                    };
+                    (index, self.chunks.lists(layers, false, touches), herd)
                 })
                 .collect(),
             None => Vec::new(),
         };
-        let reflected = mirror
-            .as_ref()
-            .map(|mirror| opaque_batches(&mut self.chunks, mirror, false));
-        let opaque = opaque_batches(&mut self.chunks, &frame, true);
+        let reflected = mirror.as_ref().map(|mirror| {
+            let herd = self.actors.list(|low, high| mirror.sees(low, high));
+            (opaque_batches(&mut self.chunks, mirror, false), herd)
+        });
+        let herd = self.actors.list(|low, high| frame.sees(low, high));
+        let opaque = (opaque_batches(&mut self.chunks, &frame, true), herd);
         let [water] = self
             .chunks
             .lists([(Layer::Water, None)], true, |low, high| {
                 frame.sees(low, high)
             });
         self.chunks.upload_commands(device, queue);
+        self.actors.upload(device, queue);
 
         self.timing.begin();
         let timing = &mut self.timing;
-        let scene = &self.chunks;
+        let (scene, actors) = (&self.chunks, &self.actors);
         let [globals_group, mirror_group] = &self.globals_groups;
         let groups = |pass: &mut wgpu::RenderPass<'_>, globals: &wgpu::BindGroup| {
             pass.set_bind_group(0, globals, &[]);
@@ -418,13 +438,15 @@ impl VoxelRenderer {
             pass.set_pipeline(pipelines.get(Pipe::Cloud));
             pass.draw(0..3, 0..1);
         };
-        let draw_opaque = |pass: &mut wgpu::RenderPass<'_>, batches: &[Batch; 4]| {
-            let pipes = [Pipe::Solid, Pipe::Cutout, Pipe::Cutout, Pipe::Actor];
+        let draw_opaque = |pass: &mut wgpu::RenderPass<'_>,
+                           (batches, herd): &([Batch; 3], Herd)| {
+            let pipes = [Pipe::Solid, Pipe::Cutout, Pipe::Cutout];
             let mut drawn = 0;
             for (pipe, batch) in pipes.into_iter().zip(batches) {
                 pass.set_pipeline(pipelines.get(pipe));
                 drawn += scene.draw(pass, batch);
             }
+            drawn += actors.draw(pass, pipelines.get(Pipe::Actor), herd, &[Finish::Solid]);
             pass.set_pipeline(pipelines.get(Pipe::Sky));
             pass.draw(0..3, 0..1);
             if overworld && !submerged && view.star_brightness > 0.0 {
@@ -432,11 +454,17 @@ impl VoxelRenderer {
                 pass.set_vertex_buffer(0, self.stars.slice(..));
                 pass.draw_indexed(0..self.star_quads * 6, 0, 0..1);
             }
+            for (pipe, finish) in [
+                (Pipe::ActorBlend, Finish::Blend),
+                (Pipe::ActorGlow, Finish::Glow),
+            ] {
+                drawn += actors.draw(pass, pipelines.get(pipe), herd, &[finish]);
+            }
             drawn
         };
 
         if let Some((cascades, _)) = &self.shadows.drawn {
-            for (index, batches) in &casts {
+            for (index, batches, herd) in &casts {
                 let index = *index;
                 let offset = index as u32 * CASCADE_STRIDE;
                 let matrix = cascades[index].matrix(frame.anchor);
@@ -455,11 +483,12 @@ impl VoxelRenderer {
                 pass.set_bind_group(0, globals_group, &[]);
                 pass.set_bind_group(1, &self.shadows.view_group, &[offset]);
                 scene.bind(&mut pass);
-                let pipes = [Pipe::CastSolid, Pipe::CastCutout, Pipe::CastActor];
-                for (pipe, batch) in pipes.into_iter().zip(batches) {
+                for (pipe, batch) in [Pipe::CastSolid, Pipe::CastCutout].into_iter().zip(batches) {
                     pass.set_pipeline(pipelines.get(pipe));
                     scene.draw(&mut pass, batch);
                 }
+                let solid = [Finish::Solid, Finish::Blend];
+                actors.draw(&mut pass, pipelines.get(Pipe::CastActor), herd, &solid);
             }
         }
 
@@ -673,6 +702,7 @@ impl VoxelRenderer {
         stats.visible_chunks = scene.placed.iter().filter(|chunk| chunk.visible).count();
         stats.triangles += stats.see_through_triangles;
         stats.sorted_chunks = activity.sorted;
+        stats.mobs = opaque.1.mobs;
         stats.moving_chunks = activity.moving;
         for (label, time) in &self.timing.passes {
             match stats.passes.iter_mut().find(|(name, _)| name == label) {

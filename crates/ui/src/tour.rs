@@ -208,6 +208,11 @@ impl McseedrApp {
             let small = !self.prefs.minimap || self.shell.clean || self.chart.ready();
             self.world_active && status.settled() && gpu.ready && queued == 0 && small
         };
+        let baking = self
+            .textures
+            .as_ref()
+            .is_some_and(|textures| textures.clips_pending());
+        let shown = shown && !baking && !self.gallery.busy();
         let ready = waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
         let late = waited > SETTLE_TIMEOUT_SECS;
         if !ready && !late || !tour.script.is_empty() {

@@ -300,7 +300,8 @@ impl McseedrApp {
         mut chosen: Option<StructureKind>,
     ) -> Option<StructureKind> {
         let width = ui.available_width();
-        select(ui, id, Self::kind_name(chosen), width, |ui| {
+        let size = egui::vec2(width, CONTROL);
+        select(ui, id, Self::kind_name(chosen), size, |ui| {
             let mut offer = |ui: &mut egui::Ui, kind| {
                 if self.kind_option(ui, kind, chosen == kind) {
                     chosen = kind;
@@ -721,7 +722,8 @@ impl McseedrApp {
         }
         let width = ui.available_width();
         let mut kind = self.search.seed_kind;
-        select(ui, "seed-kind", kind.label(), width, |ui| {
+        let size = egui::vec2(width, CONTROL);
+        select(ui, "seed-kind", kind.label(), size, |ui| {
             for offered in kinds {
                 if self.kind_option(ui, Some(offered), kind == offered) {
                     kind = offered;

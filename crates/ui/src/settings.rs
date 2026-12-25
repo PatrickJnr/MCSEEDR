@@ -278,7 +278,8 @@ impl McseedrApp {
             None => "Own settings".to_string(),
         };
         let mut chosen: Option<Option<WaterQuality>> = None;
-        select(ui, "water-quality", &shown, width, |ui| {
+        let size = egui::vec2(width, CONTROL);
+        select(ui, "water-quality", &shown, size, |ui| {
             if ui.selectable_label(preset == "auto", "Automatic").clicked() {
                 chosen = Some(None);
             }

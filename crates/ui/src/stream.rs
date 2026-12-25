@@ -7,7 +7,6 @@ use mcseedr_java::{
 };
 use mcseedr_renderer::{
     GpuMeshOptions, PackedMesh, RenderChunk, SolidTiles, mesh_gpu_chunk, mesh_id, mesh_lod_tile,
-    model_version_key,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -178,8 +177,6 @@ impl World {
             max_y: look.max_y,
             mapping: atlas.map(|atlas| atlas.mapping()),
             smooth_lighting: look.smooth_lighting,
-            model_version: model_version_key(&self.spec.version_id),
-            ..GpuMeshOptions::default()
         };
         let solid = self
             .solid

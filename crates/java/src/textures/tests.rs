@@ -58,37 +58,17 @@ fn loads_client_assets_when_available() {
     assert!(cactus.cube);
     assert!(textures.atlas.mip_levels.len() > 2);
     assert_eq!(textures.atlas.width, ATLAS_SIZE);
-    let kind_mask = textures.atlas.entity_mask[0] & ((1u128 << 98) - 1);
-    assert!(kind_mask.count_ones() >= 12);
-    assert!(kind_mask.count_ones() <= 98);
-    let special_mask = textures.atlas.entity_mask[0] >> 98;
-    assert!(special_mask & 1 != 0, "chest texture slot");
-    assert!(special_mask & (1u128 << 19) != 0, "banner texture slot");
-    let atlas_pixels = &textures.atlas.mip_levels[0];
-    let atlas_width = textures.atlas.width as usize;
-    let mut pattern_pixels = 0usize;
-    for y in 1792..1856 {
-        for x in 0..64 {
-            let index = (y * atlas_width + x) * 4;
-            if atlas_pixels[index + 3] > 0 {
-                pattern_pixels += 1;
-            }
-        }
+    let mut sheets: Vec<[u32; 4]> = textures.sheets.values().copied().collect();
+    sheets.sort_unstable();
+    assert!(sheets.len() > 400);
+    for (index, [x, y, w, h]) in sheets.iter().copied().enumerate() {
+        assert!(x + w <= ATLAS_SIZE && y >= SHEET_TOP && y + h <= SHEET_BOTTOM);
+        let apart = |other: &[u32; 4]| {
+            let [left, top, wide, tall] = *other;
+            left >= x + w || x >= left + wide || top >= y + h || y >= top + tall
+        };
+        assert!(sheets[index + 1..].iter().all(apart));
     }
-    assert!(pattern_pixels > 0, "banner pattern sprite pixels");
-    let mut pole_pixels = 0usize;
-    for y in 1856..1920 {
-        for x in 640..704 {
-            let index = (y * atlas_width + x) * 4;
-            if atlas_pixels[index + 3] > 0 {
-                pole_pixels += 1;
-            }
-        }
-    }
-    assert!(pole_pixels > 0, "banner base sprite pixels");
-    assert!(textures.atlas.equipment_mask.count_ones() >= 8);
-    assert!(textures.atlas.has_equipment(0));
-    assert!(textures.atlas.has_equipment(8));
 }
 
 #[test]
@@ -922,62 +902,6 @@ fn real_jar_required_block_models_cover_versions() {
 }
 
 #[test]
-#[ignore]
-fn entity_and_block_coverage_across_cached_jars() {
-    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
-        return;
-    };
-    let jars_dir = PathBuf::from(base).join("MCSEEDR").join("jars");
-    let Ok(entries) = fs::read_dir(&jars_dir) else {
-        return;
-    };
-    let mut versions: Vec<String> = entries
-        .filter_map(Result::ok)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect();
-    versions.sort();
-    let mut loaded = 0usize;
-    let mut total_slots = 0usize;
-    for version in versions {
-        let path = jars_dir
-            .join(&version)
-            .join(format!("client-{version}.jar"));
-        if !path.is_file() {
-            continue;
-        }
-        let Some(textures) = BlockTextures::load_from_client_jar(&path) else {
-            continue;
-        };
-        loaded += 1;
-        let slots = (textures.atlas.entity_mask[0] & ((1u128 << 98) - 1)).count_ones();
-        total_slots += slots as usize;
-        eprintln!(
-            "COVERAGE version={} blocks={} textures={} entity_slots={} tall_slots={} legacy={}",
-            version,
-            textures.block_count(),
-            textures.texture_count,
-            slots,
-            textures
-                .atlas
-                .entity_tall_mask
-                .iter()
-                .map(|word| word.count_ones())
-                .sum::<u32>(),
-            textures.is_legacy()
-        );
-    }
-    eprintln!(
-        "COVERAGE total jars={} average_entity_slots={:.1}",
-        loaded,
-        if loaded > 0 {
-            total_slots as f64 / loaded as f64
-        } else {
-            0.0
-        }
-    );
-}
-
-#[test]
 fn end_portal_and_gateway_use_jar_fx_layers_only() {
     let Some(textures) = BlockTextures::load() else {
         return;
@@ -1000,20 +924,4 @@ fn end_portal_and_gateway_use_jar_fx_layers_only() {
         .as_ref()
         .expect("jar end sky texture");
     assert_eq!((sky.width, sky.height), (128, 128));
-}
-
-#[test]
-fn extra_entity_slots_are_unique() {
-    let slots = crate::textures::entities::extra_entity_slots();
-    let mut seen = std::collections::HashSet::new();
-    for (slot, path) in &slots {
-        assert!(seen.insert(*slot), "duplicate slot {slot} for {path}");
-    }
-}
-
-#[test]
-fn extra_entity_slots_are_stable() {
-    let first = crate::textures::entities::extra_entity_slots();
-    let second = crate::textures::entities::extra_entity_slots();
-    assert_eq!(first, second);
 }

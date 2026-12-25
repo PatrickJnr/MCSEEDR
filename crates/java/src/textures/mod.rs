@@ -1,8 +1,7 @@
 use mcseedr_core::{
     ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_PAD, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasAnimation,
-    AtlasImage, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
-    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ItemModel, ItemTransform, ModelOption, ModelQuad,
-    NO_FACE, atlas_source_texel,
+    AtlasImage, BlockModel, DetailTexture, ModelOption, ModelQuad, NO_FACE, SHEET_BOTTOM,
+    SHEET_TOP, atlas_source_texel,
 };
 use serde_json::Value;
 use std::cell::RefCell;
@@ -26,25 +25,21 @@ const DEFAULT_DRY_FOLIAGE_TINT: [u8; 3] = [92, 105, 66];
 mod assets;
 mod block_entities;
 mod builder;
-mod entities;
-mod legacy;
 mod mip;
 mod model;
+mod props;
 #[cfg(test)]
 mod tests;
-mod variants;
 
 use assets::*;
 use block_entities::*;
 use builder::*;
-use entities::*;
-pub use entities::{entity_texture_path, equipment_texture_path};
-pub use legacy::legacy_block_name;
-use legacy::legacy_spec;
 use mip::*;
 use model::*;
-use variants::*;
-pub use variants::{EntityVariantTexture, load_entity_variants};
+pub(crate) use props::Prop;
+use props::*;
+
+use crate::mobs::Mobs;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockAppearance {
@@ -81,9 +76,9 @@ pub struct BlockTextures {
     appearances: HashMap<String, BlockAppearance>,
     states: HashMap<String, Value>,
     defs: HashMap<String, Option<RawModel>>,
-    item_models: HashMap<String, RawModel>,
-    item_pull_models: HashMap<String, Vec<(f32, RawModel)>>,
-    item_charge_models: HashMap<String, Vec<(u8, RawModel)>>,
+    items: HashMap<String, Value>,
+    sheets: HashMap<String, [u32; 4]>,
+    pub(crate) mobs: Mobs,
     sprites: HashMap<String, Sprite>,
     state_cache: Mutex<HashMap<String, StateAppearance>>,
     pub source: String,
@@ -93,7 +88,6 @@ pub struct BlockTextures {
     grass_colormap: Option<Vec<[u8; 3]>>,
     foliage_colormap: Option<Vec<[u8; 3]>>,
     dry_foliage_colormap: Option<Vec<[u8; 3]>>,
-    legacy: bool,
 }
 
 pub(crate) fn is_invisible(block_path: &str) -> bool {
@@ -336,246 +330,13 @@ impl BlockTextures {
     }
 
     pub fn block_count(&self) -> usize {
-        if self.legacy {
-            return (0u16..=255)
-                .filter(|id| self.legacy_appearance(*id, 0).is_some())
-                .count();
-        }
         self.appearances.len()
-    }
-
-    pub fn is_legacy(&self) -> bool {
-        self.legacy
-    }
-
-    pub fn legacy_appearance(&self, id: u16, meta: u8) -> Option<BlockAppearance> {
-        let spec = legacy_spec(id, meta)?;
-        if let Some(plant) = spec.plant {
-            let tile = self.tile(plant)?;
-            return Some(BlockAppearance {
-                face_tiles: [0; 6],
-                plant_tile: tile,
-                cube: false,
-            });
-        }
-        let side = self.tile(spec.side)?;
-        let top = if spec.top.is_empty() {
-            side
-        } else {
-            self.tile(spec.top).unwrap_or(side)
-        };
-        let bottom = if spec.bottom.is_empty() {
-            side
-        } else {
-            self.tile(spec.bottom).unwrap_or(side)
-        };
-        Some(BlockAppearance {
-            face_tiles: [side, side, top, bottom, side, side],
-            plant_tile: 0,
-            cube: true,
-        })
-    }
-
-    pub fn item_model(&self, id: &str) -> Option<ItemModel> {
-        self.item_model_for_raw(id, None)
-    }
-
-    fn item_model_for_raw(&self, id: &str, selected: Option<&RawModel>) -> Option<ItemModel> {
-        let item = id.strip_prefix("minecraft:").unwrap_or(id);
-        let raw = selected.or_else(|| self.item_models.get(item))?;
-        let transform = |key: &str| -> ItemTransform {
-            let value = raw.display.get(key);
-            let vec = |name: &str, default: [f32; 3]| -> [f32; 3] {
-                value
-                    .and_then(|entry| entry.get(name))
-                    .and_then(|array| array.as_array())
-                    .filter(|array| array.len() == 3)
-                    .map(|array| {
-                        [
-                            array[0].as_f64().unwrap_or(default[0] as f64) as f32,
-                            array[1].as_f64().unwrap_or(default[1] as f64) as f32,
-                            array[2].as_f64().unwrap_or(default[2] as f64) as f32,
-                        ]
-                    })
-                    .unwrap_or(default)
-            };
-            ItemTransform {
-                rotation: vec("rotation", [0.0; 3]),
-                translation: vec("translation", [0.0; 3]),
-                scale: vec("scale", [1.0; 3]),
-            }
-        };
-        let mut quads = Vec::new();
-        if let Some(special) = raw.special.as_deref() {
-            append_special_item_quads(raw, special, &self.baker(), &mut quads);
-        } else if let Some(elements) = raw.elements.as_ref() {
-            for element in elements {
-                self.baker()
-                    .element(raw, element, IDENTITY, false, &mut quads);
-            }
-        }
-        let mut bounds_min = [f32::INFINITY; 3];
-        let mut bounds_max = [f32::NEG_INFINITY; 3];
-        for quad in &quads {
-            for corner in quad.corners {
-                for axis in 0..3 {
-                    bounds_min[axis] = bounds_min[axis].min(corner[axis]);
-                    bounds_max[axis] = bounds_max[axis].max(corner[axis]);
-                }
-            }
-        }
-        if quads.is_empty() {
-            bounds_min = [0.0; 3];
-            bounds_max = [1.0; 3];
-        }
-        let mut fallback_slot = None;
-        let mut fallback_tile = None;
-        if quads.is_empty() {
-            let texture = raw
-                .textures
-                .get("layer0")
-                .map(|value| resolve_texture(raw, value))
-                .or_else(|| {
-                    raw.textures
-                        .values()
-                        .next()
-                        .map(|value| resolve_texture(raw, value))
-                });
-            if let Some(texture) = texture {
-                let normalized = normalize_texture_name(&texture);
-                let bare = normalized
-                    .strip_prefix("item/")
-                    .unwrap_or(&normalized)
-                    .to_string();
-                fallback_tile = self.tile(&normalized).or_else(|| self.tile(&bare));
-                fallback_slot = EQUIPMENT_PATHS
-                    .iter()
-                    .position(|path| {
-                        let path_name = normalize_texture_name(path);
-                        path_name.strip_prefix("item/").unwrap_or(&path_name) == bare
-                    })
-                    .map(|slot| slot as u32);
-            }
-        }
-        Some(ItemModel {
-            quads,
-            fallback_slot,
-            fallback_tile,
-            bounds_min,
-            bounds_max,
-            hand_right: transform("thirdperson_righthand"),
-            hand_left: transform("thirdperson_lefthand"),
-            ground: transform("ground"),
-        })
-    }
-
-    pub fn block_models_by_code(&self) -> HashMap<String, BlockModel> {
-        let props = HashMap::new();
-        self.states
-            .iter()
-            .map(|(name, definition)| (name.clone(), self.bake_state(definition, &props)))
-            .filter(|(_, model)| !model.is_empty())
-            .collect()
-    }
-
-    pub fn item_models_by_code(&self) -> HashMap<String, ItemModel> {
-        let mut out = HashMap::new();
-        for id in self.item_models.keys() {
-            if let Some(model) = self.item_model(id) {
-                out.insert(id.clone(), model);
-            }
-        }
-        out
-    }
-
-    pub fn item_pull_models_by_code(&self) -> HashMap<String, Vec<(f32, ItemModel)>> {
-        let mut out = HashMap::new();
-        for (id, states) in &self.item_pull_models {
-            let models: Vec<(f32, ItemModel)> = states
-                .iter()
-                .filter_map(|(progress, raw)| {
-                    self.item_model_for_raw(id, Some(raw))
-                        .map(|model| (*progress, model))
-                })
-                .collect();
-            if !models.is_empty() {
-                out.insert(id.clone(), models);
-            }
-        }
-        out
-    }
-
-    pub fn item_charge_models_by_code(&self) -> HashMap<String, Vec<(u8, ItemModel)>> {
-        let mut out = HashMap::new();
-        for (id, states) in &self.item_charge_models {
-            let models: Vec<(u8, ItemModel)> = states
-                .iter()
-                .filter_map(|(kind, raw)| {
-                    self.item_model_for_raw(id, Some(raw))
-                        .map(|model| (*kind, model))
-                })
-                .collect();
-            if !models.is_empty() {
-                out.insert(id.clone(), models);
-            }
-        }
-        out
     }
 
     pub fn tile_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self.sprites.keys().cloned().collect();
         names.sort();
         names
-    }
-}
-
-fn append_special_item_quads(
-    raw: &RawModel,
-    special: &str,
-    baker: &Baker,
-    quads: &mut Vec<ModelQuad>,
-) {
-    let boxes: &[([f64; 3], [f64; 3], [f64; 2])] = match special {
-        "shield" => &[
-            ([-6.0, -11.0, -2.0], [6.0, 11.0, -1.0], [0.0, 0.0]),
-            ([-1.0, -3.0, -1.0], [1.0, 3.0, 5.0], [26.0, 0.0]),
-        ],
-        "trident" => &[
-            ([-0.5, 2.0, -0.5], [0.5, 27.0, 0.5], [0.0, 6.0]),
-            ([-1.5, 0.0, -0.5], [1.5, 2.0, 0.5], [4.0, 0.0]),
-            ([-2.5, -3.0, -0.5], [-1.5, 1.0, 0.5], [4.0, 3.0]),
-            ([-0.5, -4.0, -0.5], [0.5, 0.0, 0.5], [0.0, 0.0]),
-            ([1.5, -3.0, -0.5], [2.5, 1.0, 0.5], [4.0, 3.0]),
-        ],
-        _ => &[],
-    };
-    let texture_size = 64.0f64;
-    let scale = 16.0 / texture_size;
-    for (min, max, offset) in boxes {
-        let dx = max[0] - min[0];
-        let dy = max[1] - min[1];
-        let dz = max[2] - min[2];
-        let u = offset[0];
-        let v = offset[1];
-        let face = |x: f64, y: f64, w: f64, h: f64| {
-            serde_json::json!({
-                "texture": "#tex",
-                "uv": [x * scale, y * scale, (x + w) * scale, (y + h) * scale]
-            })
-        };
-        let element = serde_json::json!({
-            "from": min,
-            "to": max,
-            "faces": {
-                "up": face(u + dz, v, dx, dz),
-                "down": face(u + dz + dx, v, dx, dz),
-                "east": face(u, v + dz, dz, dy),
-                "north": face(u + dz, v + dz, dx, dy),
-                "west": face(u + dz + dx, v + dz, dz, dy),
-                "south": face(u + dz + dx + dz, v + dz, dx, dy)
-            }
-        });
-        baker.element(raw, &element, IDENTITY, false, quads);
     }
 }
 
@@ -602,6 +363,12 @@ pub fn jar_pictures(jar: &Path, wanted: &[&[&str]]) -> Vec<Option<Picture>> {
         })
     };
     wanted.iter().map(first).collect()
+}
+
+pub fn jar_words(jar: &Path) -> HashMap<String, String> {
+    let words = Root::open(jar).and_then(|root| root.read("assets/minecraft/lang/en_us.json"));
+    let words = words.and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    words.unwrap_or_default()
 }
 
 enum Root {
