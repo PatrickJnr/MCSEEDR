@@ -6,7 +6,7 @@
 
 - Rust: `rust-toolchain.toml` pins the version, rustup installs it by itself.
 - A C compiler for the Cubiomes library. On Windows the Visual Studio C++ build tools are enough.
-- Python 3 for the scripts in `tools`. `make_logo.py` also needs Pillow.
+- Python 3 for the scripts in `tools`. `make_branding.py` also needs Pillow.
 - On Linux the usual X11 or Wayland and Vulkan packages. Java is never needed.
 
 ## Everyday commands

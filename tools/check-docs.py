@@ -72,22 +72,10 @@ def check_version_matrix():
         failures.append(f"VERSION_SUPPORT.md has {rows} matrix rows but registry has {entries} entries")
 
 
-def check_generated_icon():
-    icon = ROOT / "assets" / "icon" / "mcseedr.ico"
-    if not icon.is_file():
-        failures.append("missing assets/icon/mcseedr.ico")
-    for size in [16, 32, 48, 64, 128, 256, 512, 1024]:
-        if not (ROOT / "assets" / "icon" / f"mcseedr-{size}.png").is_file():
-            failures.append(f"missing icon size {size}")
-    if not (ROOT / "docs" / "logo.png").is_file():
-        failures.append("missing docs/logo.png")
-
-
 def main():
     check_links()
     check_csv_headers()
     check_version_matrix()
-    check_generated_icon()
     if failures:
         for failure in failures:
             print(f"FAIL: {failure}")

@@ -596,7 +596,8 @@ pub(super) fn decode_picture(bytes: &[u8]) -> Option<egui::ColorImage> {
 }
 
 pub(super) fn load_icon() -> Option<Arc<egui::IconData>> {
-    let image = decode_picture(include_bytes!("../../../assets/icon/mcseedr-256.png"))?;
+    let bytes = include_bytes!("../../../assets/branding/icon/mcseedr-icon-small-256.png");
+    let image = decode_picture(bytes)?;
     let [width, height] = image.resolution().map(|side| side as u32);
     let pixels = image.pixels().iter();
     Some(Arc::new(egui::IconData {

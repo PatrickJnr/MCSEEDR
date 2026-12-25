@@ -1,9 +1,9 @@
 fn main() {
-    println!("cargo:rerun-if-changed=../../assets/icon/mcseedr.ico");
+    println!("cargo:rerun-if-changed=../../assets/branding/icon/mcseedr-icon.ico");
     println!("cargo:rerun-if-changed=../../native/dxc/x64/dxcompiler.dll");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut resource = winresource::WindowsResource::new();
-        resource.set_icon("../../assets/icon/mcseedr.ico");
+        resource.set_icon("../../assets/branding/icon/mcseedr-icon.ico");
         resource.set("FileDescription", "MCSEEDR World Explorer");
         resource.set("ProductName", "MCSEEDR");
         if let Err(error) = resource.compile() {

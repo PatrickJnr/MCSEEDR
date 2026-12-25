@@ -183,10 +183,55 @@ pub(super) struct Shell {
     pub(super) keys_open: bool,
     toasts: Vec<Toast>,
     hint: Option<Instant>,
-    logo: Option<egui::TextureHandle>,
+    marks: [Option<egui::TextureHandle>; MARKS.len()],
+    lockup: Option<egui::TextureHandle>,
+}
+
+const LOCKUP: &[u8] = include_bytes!("../../../assets/branding/app/about-480.png");
+const MARKS: [(f32, &[u8]); 5] = [
+    (
+        24.0,
+        include_bytes!("../../../assets/branding/icon/mcseedr-icon-24.png"),
+    ),
+    (
+        32.0,
+        include_bytes!("../../../assets/branding/icon/mcseedr-icon-32.png"),
+    ),
+    (
+        48.0,
+        include_bytes!("../../../assets/branding/icon/mcseedr-icon-48.png"),
+    ),
+    (
+        64.0,
+        include_bytes!("../../../assets/branding/icon/mcseedr-icon-64.png"),
+    ),
+    (
+        128.0,
+        include_bytes!("../../../assets/branding/icon/mcseedr-icon-128.png"),
+    ),
+];
+
+fn brand_picture(ctx: &egui::Context, bytes: &[u8]) -> egui::TextureHandle {
+    let image = decode_picture(bytes).unwrap_or_else(egui::ColorImage::example);
+    ctx.load_texture("brand", image, egui::TextureOptions::LINEAR)
 }
 
 impl Shell {
+    pub(super) fn mark(&mut self, ui: &mut egui::Ui, side: f32) {
+        let pixels = (side * ui.ctx().pixels_per_point()).round();
+        let fitting = MARKS.iter().position(|(size, _)| *size >= pixels);
+        let index = fitting.unwrap_or(MARKS.len() - 1);
+        let mark = self.marks[index].get_or_insert_with(|| brand_picture(ui.ctx(), MARKS[index].1));
+        ui.add(egui::Image::new((mark.id(), egui::Vec2::splat(side))));
+    }
+
+    pub(super) fn lockup(&mut self, ui: &mut egui::Ui) {
+        let lockup = self
+            .lockup
+            .get_or_insert_with(|| brand_picture(ui.ctx(), LOCKUP));
+        ui.add(egui::Image::new((lockup.id(), vec2(240.0, 73.0))).alt_text("MCSEEDR"));
+    }
+
     pub(super) fn hint(&mut self) {
         self.hint = Some(Instant::now());
     }
@@ -525,7 +570,9 @@ impl McseedrApp {
             at,
             Margin::symmetric(8, 7),
             |ui| {
+                ui.spacing_mut().interact_size.y = CONTROL;
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.y = CONTROL_SMALL;
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if width >= 1310.0 {
                         self.brand(ui);
@@ -572,13 +619,7 @@ impl McseedrApp {
     }
 
     fn brand(&mut self, ui: &mut egui::Ui) {
-        let logo = self.shell.logo.get_or_insert_with(|| {
-            let image = decode_picture(include_bytes!("../../../assets/icon/mcseedr-64.png"));
-            let image = image.unwrap_or_else(egui::ColorImage::example);
-            ui.ctx()
-                .load_texture("logo", image, egui::TextureOptions::LINEAR)
-        });
-        ui.add(egui::Image::new((logo.id(), vec2(24.0, 24.0))));
+        self.shell.mark(ui, 24.0);
         ui.label(bold("MCSEEDR", 14.0));
         ui.add_space(4.0);
     }

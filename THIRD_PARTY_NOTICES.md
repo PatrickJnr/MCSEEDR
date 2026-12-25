@@ -672,6 +672,8 @@ The Windows build links about 270 crates in total. Their licences are MIT, Apach
 
 The fonts that come with egui are distributed under `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`.
 
+The tagline and the labels in the pictures under `assets/branding` are drawn with Aileron Regular by Sora Sagano, which comes with Pillow. Its licence record reads "No Rights Reserved" (CC0). The font file is not part of this repository.
+
 ## Selected transitive licence notices
 
 `r-efi` is Copyright (c) the r-efi contributors (`https://github.com/r-efi/r-efi`). MCSEEDR selects the MIT OR Apache-2.0 option from its MIT OR Apache-2.0 OR LGPL-2.1-or-later licence set. It is a target-only dependency and is not linked into the Windows build. The MIT and Apache-2.0 licence texts are the standard texts also listed for the other Rust dependencies.

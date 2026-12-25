@@ -837,11 +837,7 @@ impl McseedrApp {
     }
 
     fn welcome_text(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.label(
-            RichText::new(icons::GLOBE_HEMISPHERE_WEST)
-                .size(36.0)
-                .color(c_accent()),
-        );
+        self.shell.mark(ui, 64.0);
         let name = format!("{} {}", edition_short(self.edition), self.version_key);
         if self.download.busy() {
             ui.label(bold(format!("Getting {name}"), 16.0));

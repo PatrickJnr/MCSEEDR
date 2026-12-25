@@ -168,32 +168,30 @@ fn ui_themes_are_distinct_and_readable() {
     let mut bgs = Vec::new();
     for theme in Theme::ALL {
         let p = palette(theme);
-        assert!(contrast(p.text, p.bg) >= 7.0, "text on bg for {:?}", theme);
-        assert!(
-            contrast(p.text, p.panel) >= 7.0,
-            "text on panel for {:?}",
-            theme
-        );
-        assert!(
-            contrast(p.text, p.card) >= 7.0,
-            "text on card for {:?}",
-            theme
-        );
-        assert!(
-            contrast(p.muted, p.card) >= 4.0,
-            "muted text on card for {:?}",
-            theme
-        );
-        assert!(
-            contrast(p.accent_text, p.accent) >= 4.5,
-            "text on accent for {:?}",
-            theme
-        );
-        assert!(
-            contrast(p.accent, p.bg) >= 3.0,
-            "accent on bg for {:?}",
-            theme
-        );
+        let surfaces = [p.bg, p.panel, p.card, p.tab];
+        let states = [p.exact, p.compatible, p.approx, p.unsupported];
+        let mut pairs = vec![
+            (p.accent_text, p.accent, 4.5),
+            (p.accent, p.accent_dim, 4.5),
+            (p.text, p.hover, 4.5),
+            (p.text, p.selection, 4.5),
+        ];
+        for surface in surfaces {
+            pairs.push((p.text, surface, 7.0));
+            for ink in [p.muted, p.accent, p.warn, p.error]
+                .into_iter()
+                .chain(states)
+            {
+                pairs.push((ink, surface, 4.5));
+            }
+        }
+        for (ink, surface, least) in pairs {
+            let found = contrast(ink, surface);
+            assert!(
+                found >= least,
+                "{theme:?}: {ink:?} on {surface:?} is {found}"
+            );
+        }
         bgs.push(p);
     }
     for i in 0..bgs.len() {

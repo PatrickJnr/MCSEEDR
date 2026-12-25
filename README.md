@@ -1,7 +1,5 @@
 <div align="center">
-  <img src="docs/logo.png" alt="MCSEEDR logo: a grass block with a sprout" width="112">
-  <h1>MCSEEDR</h1>
-  <p><strong>Type a Minecraft seed. Walk through its world.</strong></p>
+  <h1><img src="assets/branding/social/readme-header.png" alt="MCSEEDR. Type a Minecraft seed. Walk through its world. A small voxel world with a mountain, trees and a bay. One grass block with a sprout floats above the hole it came from."></h1>
   <p>
     <a href="#versions"><img src="https://img.shields.io/badge/3D_worlds-Java_1.18.2_to_26.4-2EA043?style=flat-square" alt="3D worlds for Java 1.18.2 to 26.4"></a>
     <a href="#versions"><img src="https://img.shields.io/badge/Maps-Java_Beta_1.7_and_later-2F81F7?style=flat-square" alt="Maps for Java Beta 1.7 and later"></a>

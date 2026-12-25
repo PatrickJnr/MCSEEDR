@@ -79,4 +79,4 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 | `tools/names.py`, `tools/fetch_mappings.py` | Rebuild the name table for obfuscated versions |
 | `tools/check-docs.py` | Checks links, pictures and the version table of the documentation |
 | `tools/compare_official_chunks.py` | Compares generated chunks with region files of an official server |
-| `tools/make_logo.py` | Draws the logo and the icons |
+| `tools/make_branding.py` | Draws every logo, icon and banner in `assets/branding`, `--check` compares them with the drawings |

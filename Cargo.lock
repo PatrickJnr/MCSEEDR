@@ -2147,6 +2147,7 @@ dependencies = [
  "mcseedr-renderer",
  "rayon",
  "serde_json",
+ "winresource",
 ]
 
 [[package]]

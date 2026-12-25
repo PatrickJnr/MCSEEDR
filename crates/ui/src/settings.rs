@@ -527,7 +527,8 @@ impl McseedrApp {
 
     pub(super) fn about_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add_space(4.0);
-        ui.label(bold("MCSEEDR", 20.0).color(c_accent()));
+        self.shell.lockup(ui);
+        ui.add_space(6.0);
         note(
             ui,
             format!("Version {}  ·  MIT licence", env!("CARGO_PKG_VERSION")),

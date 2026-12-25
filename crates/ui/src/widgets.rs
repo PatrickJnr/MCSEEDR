@@ -11,7 +11,17 @@ pub(super) const CONTROL: f32 = 30.0;
 pub(super) const CONTROL_SMALL: f32 = 24.0;
 const BOLD: &str = "bold";
 const BOLD_WEIGHT: f32 = 620.0;
+const TEXT_LIFT: f32 = -0.07;
+const ICON_LIFT: f32 = -0.02;
 const PILL_PAD: egui::Vec2 = egui::vec2(8.0, 4.0);
+
+fn lifted(font: egui::FontData, lift: f32) -> egui::FontData {
+    let tweak = egui::FontTweak {
+        y_offset_factor: lift,
+        ..font.tweak.clone()
+    };
+    font.tweak(tweak)
+}
 
 fn system_font(names: &[&str]) -> Option<Vec<u8>> {
     let folder = PathBuf::from(std::env::var_os("WINDIR")?).join("Fonts");
@@ -28,6 +38,9 @@ pub(super) fn install_fonts(ctx: &egui::Context) {
     };
     let mut text = family(&fonts, &FontFamily::Proportional);
     let mut bold = text.clone();
+    let icons = egui_phosphor::Variant::Regular.font_data();
+    let icons = lifted(icons, ICON_LIFT);
+    fonts.font_data.insert("phosphor".into(), Arc::new(icons));
     let mut mono = family(&fonts, &FontFamily::Monospace);
     if let Some(bytes) = system_font(&["SegUIVar.ttf"]) {
         let heavy = egui::FontTweak {
@@ -35,21 +48,19 @@ pub(super) fn install_fonts(ctx: &egui::Context) {
             ..Default::default()
         };
         let heavy = egui::FontData::from_owned(bytes.clone()).tweak(heavy);
-        fonts
-            .font_data
-            .insert("text".into(), Arc::new(egui::FontData::from_owned(bytes)));
+        let light = lifted(egui::FontData::from_owned(bytes), TEXT_LIFT);
+        let heavy = lifted(heavy, TEXT_LIFT);
+        fonts.font_data.insert("text".into(), Arc::new(light));
         fonts.font_data.insert(BOLD.into(), Arc::new(heavy));
         text.insert(0, "text".into());
         bold.insert(0, BOLD.into());
     } else if let (Some(regular), Some(heavy)) =
         (system_font(&["segoeui.ttf"]), system_font(&["seguisb.ttf"]))
     {
-        fonts
-            .font_data
-            .insert("text".into(), Arc::new(egui::FontData::from_owned(regular)));
-        fonts
-            .font_data
-            .insert(BOLD.into(), Arc::new(egui::FontData::from_owned(heavy)));
+        let light = lifted(egui::FontData::from_owned(regular), TEXT_LIFT);
+        let heavy = lifted(egui::FontData::from_owned(heavy), TEXT_LIFT);
+        fonts.font_data.insert("text".into(), Arc::new(light));
+        fonts.font_data.insert(BOLD.into(), Arc::new(heavy));
         text.insert(0, "text".into());
         bold.insert(0, BOLD.into());
     }
