@@ -70,6 +70,7 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 | `MCSEEDR_RESOURCE_PACK` | Resource pack laid over the game's textures |
 | `MCSEEDR_CLIENT_JAR`, `MCSEEDR_ASSETS` | Client jar or unpacked assets to read textures from |
 | `MCSEEDR_WINDOW_SIZE` | Window size at start, for example `1600x1000` |
+| `MCSEEDR_TELEMETRY_URL` | Server that gets the usage statistics, to test against a website on your own computer |
 | `MCSEEDR_TOUR` | Plan of a picture tour, set by `tools/tour.py` |
 
 ## Conventions

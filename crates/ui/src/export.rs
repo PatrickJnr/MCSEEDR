@@ -22,7 +22,7 @@ pub(super) struct Exports {
     result: Option<ExportSummary>,
     error: Option<String>,
     batch: Job<(usize, usize), SavedExport>,
-    photo: Job<(), PathBuf>,
+    pub(super) photo: Job<(), PathBuf>,
     slot: PhotoSlot,
 }
 

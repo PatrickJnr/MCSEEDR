@@ -126,7 +126,7 @@ pub(super) const TOOLS: [ToolInfo; 8] = [
         Tool::Settings,
         icons::GEAR_SIX,
         "Settings",
-        &["Graphics", "View", "Data", "About"],
+        &["Graphics", "View", "Data", "Privacy", "About"],
     ),
 ];
 
@@ -174,7 +174,8 @@ impl Toast {
 #[derive(Default)]
 pub(super) struct Shell {
     pub(super) tool: Option<Tool>,
-    tabs: [u8; TOOLS.len()],
+    pub(super) tabs: [u8; TOOLS.len()],
+    pub(super) files: usize,
     pub(super) stage: Stage,
     bare: Option<Instant>,
     pub(super) clean: bool,
@@ -296,6 +297,7 @@ impl Shell {
     }
 
     pub(super) fn say_file(&mut self, text: impl Into<String>, path: PathBuf) {
+        self.files += 1;
         self.toast(text.into(), false, Then::Folder(path));
     }
 
@@ -990,6 +992,7 @@ impl McseedrApp {
                         (Tool::Settings, 0) => self.graphics_panel(ui),
                         (Tool::Settings, 1) => self.view_panel(ui, ctx),
                         (Tool::Settings, 2) => self.data_panel(ui, ctx),
+                        (Tool::Settings, 3) => self.privacy_panel(ui, ctx),
                         (Tool::Settings, _) => self.about_panel(ui, ctx),
                     });
             },

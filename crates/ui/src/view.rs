@@ -19,9 +19,9 @@ const NIGHT_VISION: f32 = 0.6;
 const MARK_LIFT: f64 = 9.0;
 
 pub(super) struct BiomeShare {
-    name: String,
+    pub(super) name: String,
     water: [f32; 3],
-    weight: f32,
+    pub(super) weight: f32,
 }
 
 pub(super) struct Grab {

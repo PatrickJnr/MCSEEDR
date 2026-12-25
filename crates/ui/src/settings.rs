@@ -161,6 +161,16 @@ fn theme_card(ui: &mut egui::Ui, theme: Theme, on: bool, width: f32) -> egui::Re
     with_focus_ring(response, RADIUS).on_hover_text(theme.description())
 }
 
+fn facts(ui: &mut egui::Ui, facts: &[&str]) {
+    for fact in facts {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            note(ui, "·");
+            note(ui, *fact);
+        });
+    }
+}
+
 pub(super) fn light_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
     toggle(
         ui,
@@ -405,12 +415,6 @@ impl McseedrApp {
             "Draw all the time",
             "Keeps water and leaves moving. Turn this off to save power.",
         );
-        toggle(
-            ui,
-            &mut prefs.update_on_launch,
-            "Look for updates at the start",
-            "Asks GitHub for the newest release and sends no personal data.",
-        );
     }
 
     pub(super) fn poll_data(&mut self, ctx: &egui::Context) {
@@ -523,6 +527,90 @@ impl McseedrApp {
         if btn("Measure again").small().clicked(ui) {
             self.data.report = None;
         }
+    }
+
+    pub(super) fn privacy_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        section(ui, "Usage statistics");
+        let busy = self.forgetting();
+        ui.add_enabled_ui(!busy, |ui| {
+            toggle(
+                ui,
+                &mut self.prefs.telemetry,
+                "Send anonymous usage statistics",
+                "Shows the maker of MCSEEDR what is used and what needs care.",
+            );
+        });
+        if !self.prefs.telemetry {
+            self.prefs.telemetry_seeds = false;
+        }
+        ui.add_enabled_ui(self.prefs.telemetry && !busy, |ui| {
+            toggle(
+                ui,
+                &mut self.prefs.telemetry_seeds,
+                "Also send the numbers of the seeds I open",
+                "Shows which worlds people look at most.",
+            );
+        });
+        note(
+            ui,
+            "Both are off until you switch them on. This is sent while the first one is on:",
+        );
+        facts(ui, &telemetry::SENT);
+        ui.add(egui::Label::new(bold(telemetry::NEVER_SENT, 11.5)).wrap());
+        note(ui, "This is what the server does with it:");
+        facts(ui, &telemetry::STORED);
+        note(ui, telemetry::STOPPING);
+        if !self.prefs.install_id.is_empty() {
+            let id = RichText::new(&self.prefs.install_id).monospace().size(11.5);
+            ui.label("Your ID");
+            ui.add(egui::Label::new(id).wrap());
+            ui.horizontal(|ui| {
+                if btn("Copy").small().clicked(ui) {
+                    self.copy(ctx, self.prefs.install_id.clone());
+                }
+                let new = btn("New ID").tip("What was sent before stays under the old ID");
+                if new.small().enabled(!busy).clicked(ui) {
+                    self.renew_install_id();
+                }
+                let text = if busy { "Deleting" } else { "Delete my data" };
+                let delete = btn(text).tip("Also switches the statistics off");
+                if delete.small().danger().enabled(!busy).clicked(ui) {
+                    self.forget_me(ctx);
+                }
+            });
+        }
+        let page = btn("Privacy page")
+            .icon(icons::ARROW_SQUARE_OUT)
+            .tip("The same facts on the website");
+        if page.small().clicked(ui) {
+            let page = format!("{}/privacy/", telemetry::WEBSITE);
+            ctx.open_url(egui::OpenUrl::new_tab(page));
+        }
+
+        section(ui, "Discord status");
+        let width = ui.available_width();
+        let options = [
+            (PresenceMode::Off, "Off", "Discord shows nothing"),
+            (PresenceMode::HideSeed, "Hide seed", "Exploring a seed"),
+            (PresenceMode::ShowSeed, "Show seed", "Viewing seed 2013921"),
+        ];
+        segments(ui, &options, &mut self.prefs.discord, Some(width));
+        note(
+            ui,
+            "Shows on your Discord profile that you are in MCSEEDR, with the biome and the dimension. Others can see the seed only if you choose to show it. MCSEEDR talks to the Discord app on this computer and to nobody else for this.",
+        );
+
+        section(ui, "Connections");
+        toggle(
+            ui,
+            &mut self.prefs.update_on_launch,
+            "Look for updates at the start",
+            "Asks GitHub for the newest release and sends no personal data.",
+        );
+        note(
+            ui,
+            "MCSEEDR gets game files from Mojang, and the skin of a player when you enter a name. It contacts nobody else by itself.",
+        );
     }
 
     pub(super) fn about_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

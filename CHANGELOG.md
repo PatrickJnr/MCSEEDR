@@ -35,6 +35,7 @@
 - New logo, icons and lettering. The icons up to 48 pixels are drawn for their size, and both programs carry them.
 - Every text colour of all four themes has a contrast of at least 4.5 to 1, and icons sit in the middle of their buttons.
 - Copying and links work, screen readers get names for all controls, more system fonts are supported.
+- Anonymous usage statistics and a status on your Discord profile, both off until you switch them on. The new page Privacy in the settings lists everything that would be sent.
 - A stored game file that is damaged or belongs to another version is downloaded again.
 - After a crash the app writes a log and says where it is.
 - Zooming in narrow caves no longer loses the camera, and a warning that was closed stays closed.

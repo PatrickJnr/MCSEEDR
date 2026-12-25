@@ -12,12 +12,14 @@ mod map;
 mod places;
 mod player;
 mod pool;
+mod presence;
 mod saved_seeds;
 mod search;
 mod settings;
 mod shell;
 mod stream;
 mod studio;
+mod telemetry;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -34,9 +36,11 @@ use export::Exports;
 use helpers::*;
 use jobs::Job;
 use places::{Pin, Places};
+use presence::{Presence, PresenceMode};
 use search::Search;
 use settings::{DataPage, QUALITIES, light_controls};
 use shell::*;
+use telemetry::Telemetry;
 use theme::*;
 use widgets::*;
 use world::*;
@@ -109,6 +113,8 @@ struct McseedrApp {
     places: Places,
     exports: Exports,
     data: DataPage,
+    telemetry: Telemetry,
+    presence: Presence,
     gallery: gallery::Gallery,
     player: player::Player,
     studio: studio::Studio,
@@ -186,6 +192,8 @@ impl McseedrApp {
             places: Places::load(),
             exports: Exports::default(),
             data: DataPage::default(),
+            telemetry: Telemetry::default(),
+            presence: Presence::default(),
             gallery: gallery::Gallery::default(),
             player: player::Player::default(),
             studio: studio::Studio::default(),
@@ -280,6 +288,7 @@ impl eframe::App for McseedrApp {
         self.keep_settings();
         self.keep_session();
         self.exports.finish_picture();
+        self.presence.leave();
     }
 }
 

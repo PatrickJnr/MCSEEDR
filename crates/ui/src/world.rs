@@ -553,6 +553,8 @@ impl McseedrApp {
         self.poll_places(ctx);
         self.poll_exports();
         self.poll_data(ctx);
+        self.watch_use();
+        self.show_presence();
     }
 
     pub(super) fn frame_tick(&mut self) {

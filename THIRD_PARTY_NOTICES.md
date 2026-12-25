@@ -659,6 +659,7 @@ Crates used directly by the workspace:
 | `cc`, `winresource` (build only) | 1.x, 0.1 | MIT OR Apache-2.0, MIT |
 | `clap` | 4.6 | MIT OR Apache-2.0 |
 | `crossbeam-channel`, `rayon` | 0.5, 1.12 | MIT OR Apache-2.0 |
+| `discord-rich-presence` | 1.2 | MIT |
 | `lz4_flex` | 0.11 | MIT |
 | `png` | 0.18 | MIT OR Apache-2.0 |
 | `pollster` (tests only) | 1.0 | MIT OR Apache-2.0 |

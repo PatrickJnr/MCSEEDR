@@ -67,8 +67,19 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 - `stream.rs` and `pool.rs` keep a pool of workers busy with the chunks nearest to the camera. A newer task replaces an outdated one.
 - Mob animations are recorded on their own thread.
 - GPU pipelines are compiled in the background while the first chunks load.
+- `telemetry.rs` and `presence.rs` talk to the website and to Discord, each on a thread that starts only if the user has switched it on.
 
 `shell.rs` holds the bars, tools and keys, `commands.rs` the search field behind Ctrl+K, `studio.rs` and `gallery.rs` the mob and player views, `theme.rs` colours and spacing, `widgets.rs` the shared controls.
+
+## Connections
+
+MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for updates. Two more connections exist, both off by default:
+
+**Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants at the top of the file. The privacy page of the website has the same ones, so change both or neither.
+
+**Discord status** (`presence.rs`). It writes to the pipe of the Discord app on the same computer: no bot, no login, no network. The status changes at most every 15 seconds, is repeated once a minute in case Discord was restarted, and is cleared at the end. It is off by default because it shows other people what somebody is looking at, and a seed can belong to a private world. Whoever wants it can choose to show or to hide the seed.
+
+The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is MIT licensed, had its last release in December 2026, has no unsafe code, opens nothing but the local pipe and adds only one other small crate. `discord-presence` is heavier, `filthy-rich` needs an async runtime, and `discord-sdk` had its last release in 2024.
 
 ## Tools
 
