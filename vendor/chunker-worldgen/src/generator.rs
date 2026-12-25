@@ -186,7 +186,7 @@ impl Generator {
             BlockRegistry::for_version(version),
         ));
         Ok(Self {
-            biomes: BiomeRegistry::load(&registries.packs)?,
+            biomes: BiomeRegistry::load(&registries.packs, version)?,
             env: BlockEnv::load(&registries)?,
             registries,
             seed,

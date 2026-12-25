@@ -3,6 +3,7 @@
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
+use chunker_data::McVersion;
 use serde_json::Value;
 
 use crate::codec::{self, field};
@@ -28,10 +29,11 @@ pub struct BiomeClimate {
 pub struct BiomeData {
     pub climate: BiomeClimate,
     pub json: Value,
+    version: McVersion,
 }
 
 impl BiomeData {
-    pub fn parse(json: Value) -> Result<Self> {
+    pub fn parse(json: Value, version: McVersion) -> Result<Self> {
         let modifier = match json.get("temperature_modifier").and_then(Value::as_str) {
             None | Some("none") => TemperatureModifier::None,
             Some("frozen") => TemperatureModifier::Frozen,
@@ -47,7 +49,7 @@ impl BiomeData {
             temperature_modifier: modifier,
             downfall: codec::f32_field(&json, "downfall")?,
         };
-        Ok(Self { climate, json })
+        Ok(Self { climate, json, version })
     }
 
     /// `TemperatureModifier.modifyTemperature`.
@@ -55,11 +57,11 @@ impl BiomeData {
         match self.climate.temperature_modifier {
             TemperatureModifier::None => base,
             TemperatureModifier::Frozen => {
-                let n = noises();
-                let large = (n.frozen_get(x as f64 * 0.05, z as f64 * 0.05) * 7.0) as f64;
-                let edge = n.biome_info.get2(x as f64 * 0.2, z as f64 * 0.2) as f64;
+                let n = noises(self.version);
+                let large = n.frozen_times_7(x as f64 * 0.05, z as f64 * 0.05);
+                let edge = n.biome_info(x as f64 * 0.2, z as f64 * 0.2);
                 if large + edge < 0.3 {
-                    let small = n.biome_info.get2(x as f64 * 0.09, z as f64 * 0.09) as f64;
+                    let small = n.biome_info(x as f64 * 0.09, z as f64 * 0.09);
                     if small < 0.8 {
                         return 0.2;
                     }
@@ -74,7 +76,7 @@ impl BiomeData {
         let adjusted = self.modify_temperature(x, z, self.climate.temperature);
         let snow_level = sea_level + 17;
         if y > snow_level {
-            let v = noises()
+            let v = noises(self.version)
                 .temperature
                 .get2((x as f32 / 8.0) as f64, (z as f32 / 8.0) as f64)
                 * 8.0;
@@ -100,35 +102,54 @@ impl BiomeData {
 /// `Biome.TEMPERATURE_NOISE`, `FROZEN_TEMPERATURE_NOISE`, `BIOME_INFO_NOISE`.
 pub struct BiomeNoises {
     pub temperature: SimplexNoise,
-    frozen: [(SimplexNoise, f64, f32); 3],
-    pub biome_info: SimplexNoise,
+    frozen: [SimplexNoise; 3],
+    biome_info: SimplexNoise,
+    /// `PerlinSimplexNoise` returned doubles up to 26.2, `SimplexNoise` returns floats.
+    doubles: bool,
 }
 
 impl BiomeNoises {
-    /// `NoiseStack.get(x, y)` over the three simplex layers.
-    fn frozen_get(&self, x: f64, z: f64) -> f32 {
-        let mut v = 0.0f32;
-        for (n, freq, amp) in &self.frozen {
-            v += amp * n.get2(x * freq, z * freq);
+    pub fn biome_info(&self, x: f64, z: f64) -> f64 {
+        let value = self.biome_info.value2(x, z);
+        if self.doubles { value } else { value as f32 as f64 }
+    }
+
+    /// The three simplex layers of the frozen ocean, times 7.
+    fn frozen_times_7(&self, x: f64, z: f64) -> f64 {
+        const FREQUENCIES: [f64; 3] = [1.0, 0.5, 0.25];
+        let layers = self.frozen.iter().zip(FREQUENCIES);
+        if self.doubles {
+            let mut amplitude = 1.0 / 7.0;
+            let mut v = 0.0f64;
+            for (n, freq) in layers {
+                v += n.value2(x * freq, z * freq) * amplitude;
+                amplitude *= 2.0;
+            }
+            v * 7.0
+        } else {
+            let mut v = 0.0f32;
+            for ((n, freq), amp) in layers.zip([0.14285715f32, 0.2857143, 0.5714286]) {
+                v += amp * n.get2(x * freq, z * freq);
+            }
+            (v * 7.0) as f64
         }
-        v
     }
 }
 
-pub fn noises() -> &'static BiomeNoises {
-    static N: OnceLock<BiomeNoises> = OnceLock::new();
-    N.get_or_init(|| {
+pub fn noises(version: McVersion) -> &'static BiomeNoises {
+    static DOUBLES: OnceLock<BiomeNoises> = OnceLock::new();
+    static FLOATS: OnceLock<BiomeNoises> = OnceLock::new();
+    let doubles = version < McVersion::V26_3;
+    let cell = if doubles { &DOUBLES } else { &FLOATS };
+    cell.get_or_init(|| {
+        let simplex = |random: &mut WorldgenRandom| SimplexNoise::new_discard_offset(random, true);
         let wg = |seed: i64| WorldgenRandom::new(AnyRandom::Legacy(LegacyRandom::new(seed)));
-        let temperature = SimplexNoise::new_discard_offset(&mut wg(1234), true);
-        let mut r = wg(3456);
-        let a = SimplexNoise::new_discard_offset(&mut r, true);
-        let b = SimplexNoise::new_discard_offset(&mut r, true);
-        let c = SimplexNoise::new_discard_offset(&mut r, true);
-        let biome_info = SimplexNoise::new_discard_offset(&mut wg(2345), true);
+        let mut frozen = wg(3456);
         BiomeNoises {
-            temperature,
-            frozen: [(a, 1.0, 0.14285715), (b, 0.5, 0.2857143), (c, 0.25, 0.5714286)],
-            biome_info,
+            temperature: simplex(&mut wg(1234)),
+            frozen: std::array::from_fn(|_| simplex(&mut frozen)),
+            biome_info: simplex(&mut wg(2345)),
+            doubles,
         }
     })
 }

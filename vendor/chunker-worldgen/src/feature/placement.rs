@@ -279,20 +279,16 @@ impl Placement {
                 factor,
                 offset,
             } => {
-                let noise = crate::biome::data::noises()
-                    .biome_info
-                    .get2(origin.x as f64 / factor, origin.z as f64 / factor)
-                    as f64;
+                let noise = crate::biome::data::noises(region.env.version)
+                    .biome_info(origin.x as f64 / factor, origin.z as f64 / factor);
                 let n = ((noise + offset) * *ratio as f64).ceil() as i32;
                 for _ in 0..n {
                     out.push(origin);
                 }
             }
             Placement::NoiseThresholdCount { level, below, above } => {
-                let noise = crate::biome::data::noises()
-                    .biome_info
-                    .get2(origin.x as f64 / 200.0, origin.z as f64 / 200.0)
-                    as f64;
+                let noise = crate::biome::data::noises(region.env.version)
+                    .biome_info(origin.x as f64 / 200.0, origin.z as f64 / 200.0);
                 let n = if noise < *level { *below } else { *above };
                 for _ in 0..n {
                     out.push(origin);

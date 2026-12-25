@@ -10,7 +10,7 @@ mod stored;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chunker_data::{DataPacks, Identifier};
+use chunker_data::{DataPacks, Identifier, McVersion};
 use rustc_hash::FxHashMap;
 
 pub use overworld_builder::{nether_parameters, overworld_parameters};
@@ -29,7 +29,7 @@ pub struct BiomeRegistry {
 }
 
 impl BiomeRegistry {
-    pub fn load(packs: &DataPacks) -> Result<Arc<Self>> {
+    pub fn load(packs: &DataPacks, version: McVersion) -> Result<Arc<Self>> {
         let ids = packs.list("worldgen/biome");
         anyhow::ensure!(!ids.is_empty(), "no biomes in data packs");
         let by_id = ids
@@ -40,7 +40,7 @@ impl BiomeRegistry {
         let data = ids
             .iter()
             .map(|id| {
-                data::BiomeData::parse(packs.require_json("worldgen/biome", id)?)
+                data::BiomeData::parse(packs.require_json("worldgen/biome", id)?, version)
                     .with_context(|| format!("biome {id}"))
             })
             .collect::<Result<_>>()?;

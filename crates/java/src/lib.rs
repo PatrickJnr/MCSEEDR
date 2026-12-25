@@ -135,9 +135,8 @@ pub struct BiomeEntry {
 impl BiomeEntry {
     pub fn grass_at(&self, x: i32, z: i32) -> [u8; 3] {
         if self.swamp_grass {
-            let noise = chunker_worldgen::biome::data::noises()
-                .biome_info
-                .get2(x as f64 * 0.0225, z as f64 * 0.0225);
+            let noise = chunker_worldgen::biome::data::noises(McVersion::LATEST)
+                .biome_info(x as f64 * 0.0225, z as f64 * 0.0225);
             if noise < -0.1 {
                 [76, 118, 60]
             } else {
@@ -1019,7 +1018,7 @@ impl Java263Data {
             packs,
             BlockRegistry::for_version(version),
         ));
-        let biomes = BiomeRegistry::load(&registries.packs)?;
+        let biomes = BiomeRegistry::load(&registries.packs, version)?;
         let env = BlockEnv::load(&registries)?;
         Ok(Arc::new(Self {
             version,
@@ -4453,5 +4452,16 @@ mod tests {
             assert_eq!(hides("oak_leaves"), 0, "{version:?}");
             assert_eq!(hides("glass"), 0, "{version:?}");
         }
+    }
+
+    #[test]
+    fn plant_noise_has_the_precision_of_its_version() {
+        let kelp = |version| {
+            let noise = chunker_worldgen::biome::data::noises(version);
+            (noise.biome_info(51.0, 318.6) * 80.0).ceil() as i32
+        };
+        assert_eq!(kelp(McVersion::V1_18_2), 11);
+        assert_eq!(kelp(McVersion::V26_2), 11);
+        assert_eq!(kelp(McVersion::V26_3), 12);
     }
 }

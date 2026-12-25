@@ -607,7 +607,11 @@ impl Default for EnvironmentColors {
 }
 
 impl EnvironmentColors {
-    fn load_archive<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, out: &mut Self) -> usize {
+    fn load_archive<R: Read + Seek>(
+        archive: &mut zip::ZipArchive<R>,
+        out: &mut Self,
+        version: McVersion,
+    ) -> usize {
         let names: Vec<String> = archive.file_names().flatten().map(String::from).collect();
         let mut loaded = 0usize;
         for name in names {
@@ -667,7 +671,7 @@ impl EnvironmentColors {
                 {
                     out.biome_water_fog_end.insert(id.to_string(), end);
                 }
-                if let Ok(data) = BiomeData::parse(value) {
+                if let Ok(data) = BiomeData::parse(value, version) {
                     out.biome_climate.insert(id.to_string(), data);
                 }
                 loaded += 1;
@@ -758,7 +762,7 @@ impl EnvironmentColors {
 
     pub fn open(version: McVersion, server_jar: Option<&Path>, client_jar: Option<&Path>) -> Self {
         let mut colors = server_jar
-            .and_then(Self::load_server_jar)
+            .and_then(|jar| Self::load_server_jar(jar, version))
             .unwrap_or_default();
         colors.load_generated_worldgen(version);
         colors.end_flashes = version >= McVersion::V1_21_9;
@@ -768,16 +772,16 @@ impl EnvironmentColors {
         colors
     }
 
-    fn load_server_jar(path: &Path) -> Option<Self> {
+    fn load_server_jar(path: &Path, version: McVersion) -> Option<Self> {
         let file = std::fs::File::open(path).ok()?;
         let mut archive = zip::ZipArchive::new(file).ok()?;
         let mut out = Self::default();
-        let mut loaded = Self::load_archive(&mut archive, &mut out);
+        let mut loaded = Self::load_archive(&mut archive, &mut out, version);
         if loaded == 0
             && let Some(bytes) = Self::embedded_inner_jar(&mut archive)
             && let Ok(mut inner) = zip::ZipArchive::new(Cursor::new(bytes))
         {
-            loaded = Self::load_archive(&mut inner, &mut out);
+            loaded = Self::load_archive(&mut inner, &mut out, version);
         }
         out.source = format!("{} ({} biomes, dimension types)", path.display(), loaded);
         (loaded > 0).then_some(out)
@@ -790,7 +794,7 @@ impl EnvironmentColors {
         let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
             return false;
         };
-        let loaded = Self::load_archive(&mut archive, self);
+        let loaded = Self::load_archive(&mut archive, self, version);
         if loaded > 0 {
             self.source = format!("{} + generated {} worldgen tables", self.source, version);
             true
@@ -1124,7 +1128,7 @@ mod tests {
         let cache = mcseedr_core::default_cache_dir();
         let jar_263 = cache.join("26.3").join("server-26.3.jar");
         if jar_263.is_file() {
-            let colors = EnvironmentColors::load_server_jar(&jar_263).unwrap();
+            let colors = EnvironmentColors::load_server_jar(&jar_263, McVersion::V26_3).unwrap();
             assert!(close(
                 colors.sky_color(Dimension::Overworld, "minecraft:plains"),
                 [120, 167, 255]
@@ -1185,7 +1189,7 @@ mod tests {
         }
         let jar_1201 = cache.join("1.20.1").join("server-1.20.1.jar");
         if jar_1201.is_file() {
-            let colors = EnvironmentColors::load_server_jar(&jar_1201).unwrap();
+            let colors = EnvironmentColors::load_server_jar(&jar_1201, McVersion::V1_20_1).unwrap();
             assert!(close(
                 colors.sky_color(Dimension::Overworld, "minecraft:plains"),
                 [120, 167, 255]
@@ -1203,7 +1207,7 @@ mod tests {
         }
         let jar_261 = cache.join("26.1").join("server-26.1.jar");
         if jar_261.is_file() {
-            let colors = EnvironmentColors::load_server_jar(&jar_261).unwrap();
+            let colors = EnvironmentColors::load_server_jar(&jar_261, McVersion::V26_1).unwrap();
             assert!(close(
                 colors.sky_color(Dimension::Overworld, "minecraft:plains"),
                 [120, 167, 255]

@@ -33,7 +33,6 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 - The game fills neighbouring chunks in no fixed order. Where two of them touch, single ores or plants depend on that order and can differ, also between two runs of the game.
 - Up to 1.21.1 the game picks the side of a tree for a bee nest at random. The nest is on the right tree but maybe on another side.
 - A spider corridor of a mineshaft that crosses three chunks can in rare cases have two spawners.
-- Up to 26.2 the game computes the noise that thins out some plants with lower precision, so a patch can now and then have one plant more or less.
 - Animals that the game adds to new chunks are not shown yet. Villagers, golems, cats, shulkers and other mobs that belong to a structure are.
 
 **Water and lava**

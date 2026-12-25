@@ -39,6 +39,11 @@ impl SimplexNoise {
     }
 
     pub fn get2(&self, xin: f64, yin: f64) -> f32 {
+        self.value2(xin, yin) as f32
+    }
+
+    /// `SimplexNoise.getValue(x, y)` up to 26.2: the result stays a double.
+    pub fn value2(&self, xin: f64, yin: f64) -> f64 {
         let b = &self.base;
         let xin = xin + b.offset_x;
         let yin = yin + b.offset_y;
@@ -61,7 +66,7 @@ impl SimplexNoise {
         let n0 = Self::corner(gi0, x0, y0, 0.0, 0.5);
         let n1 = Self::corner(gi1, x1, y1, 0.0, 0.5);
         let n2 = Self::corner(gi2, x2, y2, 0.0, 0.5);
-        (70.0 * (n0 + n1 + n2)) as f32
+        70.0 * (n0 + n1 + n2)
     }
 
     pub fn get(&self, xin: f64, yin: f64, zin: f64) -> f32 {
