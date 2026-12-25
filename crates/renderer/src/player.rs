@@ -24,6 +24,7 @@ pub struct PlayerCape {
 pub struct PlayerPose {
     pub slim: bool,
     pub idle: bool,
+    pub walk: bool,
     pub time: f32,
     pub yaw_deg: f64,
 }
@@ -239,6 +240,43 @@ fn rotate_part_point(point: [f32; 3], pivot: [f32; 3], rot: [f32; 3]) -> [f32; 3
     [p[0] + pivot[0], p[1] + pivot[1], p[2] + pivot[2]]
 }
 
+fn mat_mul(a: [[f32; 3]; 3], b: [[f32; 3]; 3]) -> [[f32; 3]; 3] {
+    let mut out = [[0.0f32; 3]; 3];
+    for row in 0..3 {
+        for col in 0..3 {
+            out[row][col] = (0..3).map(|k| a[row][k] * b[k][col]).sum();
+        }
+    }
+    out
+}
+
+fn mat_rx(angle: f32) -> [[f32; 3]; 3] {
+    let (s, c) = angle.sin_cos();
+    [[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]]
+}
+
+fn mat_ry(angle: f32) -> [[f32; 3]; 3] {
+    let (s, c) = angle.sin_cos();
+    [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+}
+
+fn mat_rz(angle: f32) -> [[f32; 3]; 3] {
+    let (s, c) = angle.sin_cos();
+    [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+}
+
+fn cape_rotation(lean: f32, flap: f32, lean2: f32) -> [f32; 3] {
+    let deg = std::f32::consts::PI / 180.0;
+    let a = (6.0 + lean * 0.5 + flap) * deg;
+    let b = (lean2 * 0.5) * deg;
+    let c = (180.0 - lean2 * 0.5) * deg;
+    let matrix = mat_mul(mat_mul(mat_rx(-a), mat_rz(-b)), mat_ry(c));
+    let x = matrix[2][1].atan2(matrix[2][2]);
+    let y = (-matrix[2][0]).asin();
+    let z = matrix[1][0].atan2(matrix[0][0]);
+    [x, y, z]
+}
+
 fn box_uv(u: f32, v: f32, w: f32, h: f32, d: f32, tex_w: f32, tex_h: f32) -> [[f32; 4]; 6] {
     let r = |x: f32, y: f32, rw: f32, rh: f32| {
         [x / tex_w, y / tex_h, (x + rw) / tex_w, (y + rh) / tex_h]
@@ -387,23 +425,27 @@ pub fn render_player(
     };
     let time = pose.time;
     let idle = pose.idle;
-    let arm_rot = if idle { (time * 1.6).sin() * 0.05 } else { 0.0 };
-    let arm_base = if idle { 0.04 } else { 0.0 };
-    let leg_rot = if idle {
-        (time * 1.6).sin() * 0.018
-    } else {
-        0.0
-    };
+    let walk = pose.walk;
+    let walk_speed = if walk { 0.8628f32 } else { 0.0 };
+    let walk_pos = if walk { time * walk_speed * 20.0 } else { 0.0 };
+    let phase = walk_pos * 0.6662;
+    let swing = phase.cos();
+    let arm_right = swing * walk_speed;
+    let arm_left = -swing * walk_speed;
+    let leg_right = -swing * 1.4 * walk_speed;
+    let leg_left = swing * 1.4 * walk_speed;
     let head_rot = if idle {
-        [0.0, (time * 0.7).sin() * 0.035, 0.0]
+        let look_yaw = (time * 0.8).sin() * 0.35;
+        let look_pitch = (time * 0.55).sin() * 0.08;
+        [-look_pitch, look_yaw, 0.0]
     } else {
         [0.0, 0.0, 0.0]
     };
-    let cape_rot = if idle {
-        -(0.08 + (time * 1.25).sin() * 0.045)
-    } else {
-        -0.06
-    };
+    let cape_lean = (0.8634 * (walk_speed / 0.8628) * 100.0).clamp(0.0, 150.0);
+    let lateral_speed = if walk { 0.028 * phase.sin() } else { 0.0 };
+    let cape_lean2 = (-lateral_speed * 4.0 * 100.0).clamp(-20.0, 20.0);
+    let cape_flap = 0.0;
+    let cape_rot = cape_rotation(cape_lean, cape_flap, cape_lean2);
     let arm_width = if pose.slim { 3.0 } else { 4.0 };
     let right_arm_min = -4.0 - arm_width;
     let left_arm_max = 4.0 + arm_width;
@@ -472,7 +514,7 @@ pub fn render_player(
         uv_origin: [0.0, 16.0],
         size: [4.0, 12.0, 4.0],
         pivot: right_leg_pivot,
-        rot: [leg_rot, 0.0, 0.0],
+        rot: [leg_right, 0.0, 0.0],
         mirror: false,
         overlay: false,
         cape: false,
@@ -487,7 +529,7 @@ pub fn render_player(
         },
         size: [4.0, 12.0, 4.0],
         pivot: left_leg_pivot,
-        rot: [-leg_rot, 0.0, 0.0],
+        rot: [leg_left, 0.0, 0.0],
         mirror: skin.legacy,
         overlay: false,
         cape: false,
@@ -500,7 +542,7 @@ pub fn render_player(
             uv_origin: [0.0, 32.0],
             size: [4.0, 12.0, 4.0],
             pivot: right_leg_pivot,
-            rot: [leg_rot, 0.0, 0.0],
+            rot: [leg_right, 0.0, 0.0],
             mirror: false,
             overlay: true,
             cape: false,
@@ -512,7 +554,7 @@ pub fn render_player(
             uv_origin: [0.0, 48.0],
             size: [4.0, 12.0, 4.0],
             pivot: left_leg_pivot,
-            rot: [-leg_rot, 0.0, 0.0],
+            rot: [leg_left, 0.0, 0.0],
             mirror: false,
             overlay: true,
             cape: false,
@@ -528,7 +570,7 @@ pub fn render_player(
         uv_origin: [40.0, 16.0],
         size: [arm_width, 12.0, 4.0],
         pivot: [-5.0, 22.0, 0.0],
-        rot: [arm_base + arm_rot, 0.0, 0.0],
+        rot: [arm_right, 0.0, 0.0],
         mirror: false,
         overlay: false,
         cape: false,
@@ -543,7 +585,7 @@ pub fn render_player(
         },
         size: [arm_width, 12.0, 4.0],
         pivot: [5.0, 22.0, 0.0],
-        rot: [arm_base - arm_rot, 0.0, 0.0],
+        rot: [arm_left, 0.0, 0.0],
         mirror: skin.legacy,
         overlay: false,
         cape: false,
@@ -556,7 +598,7 @@ pub fn render_player(
             uv_origin: [40.0, 32.0],
             size: [arm_width, 12.0, 4.0],
             pivot: [-5.0, 22.0, 0.0],
-            rot: [arm_base + arm_rot, 0.0, 0.0],
+            rot: [arm_right, 0.0, 0.0],
             mirror: false,
             overlay: true,
             cape: false,
@@ -568,7 +610,7 @@ pub fn render_player(
             uv_origin: [48.0, 48.0],
             size: [arm_width, 12.0, 4.0],
             pivot: [5.0, 22.0, 0.0],
-            rot: [arm_base - arm_rot, 0.0, 0.0],
+            rot: [arm_left, 0.0, 0.0],
             mirror: false,
             overlay: true,
             cape: false,
@@ -576,12 +618,12 @@ pub fn render_player(
     }
     if cape.is_some() {
         parts.push(Part {
-            min: [-5.0, 8.0, 2.25],
-            max: [5.0, 24.0, 3.25],
+            min: [-5.0, 8.0, 2.0],
+            max: [5.0, 24.0, 3.0],
             uv_origin: [0.0, 0.0],
             size: [10.0, 16.0, 1.0],
-            pivot: [0.0, 24.0, 2.25],
-            rot: [cape_rot, 0.0, 0.0],
+            pivot: [0.0, 24.0, 2.0],
+            rot: cape_rot,
             mirror: false,
             overlay: false,
             cape: true,

@@ -30,15 +30,20 @@ use chunker_worldgen::structure::cache::{StartCache, beardifier, structures_nbt}
 use chunker_worldgen::structure::placement::{FrequencyReduction, PlacementKind, SpreadType};
 use chunker_worldgen::structure::registry::StructureRegistry;
 use chunker_worldgen::structure::template::TemplateManager;
+use chunker_worldgen::terrain::material::SurfaceQuery;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
 use mcseedr_core::{
-    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, StructureKind,
-    VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
+    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, LodColumn, LodTile, Seed,
+    SimpleEntity, StructureKind, VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+
+pub struct FarPalette {
+    entries: HashMap<&'static str, BlockEntry>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FluidKind {
@@ -457,6 +462,313 @@ fn dimension_spec(dimension: Dimension) -> DimensionSpec {
 
 fn is_leaves(path: &str) -> bool {
     path == "leaves" || path.ends_with("_leaves")
+}
+
+fn is_lod_cover(name: &str) -> bool {
+    let path = name.strip_prefix("minecraft:").unwrap_or(name);
+    is_leaves(path) || path.ends_with("_log") || path.ends_with("_wood") || path == "mangrove_roots"
+}
+
+fn far_surface_name(biome: &str, height: i32, sea_level: i32, water: bool) -> &'static str {
+    let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
+    if water {
+        return "water";
+    }
+    if name.contains("badlands") {
+        return if height > sea_level + 24 {
+            "terracotta"
+        } else {
+            "red_sand"
+        };
+    }
+    if name.contains("desert") {
+        return "sand";
+    }
+    if name.contains("frozen_ocean") || name.contains("frozen_river") {
+        return "ice";
+    }
+    if name.contains("peaks") || name.contains("slopes") || name.contains("stone_shore") {
+        return "stone";
+    }
+    if name.contains("ocean") || name.contains("beach") || name.contains("river") {
+        return "sand";
+    }
+    if name.contains("swamp") || name.contains("mangrove") {
+        return "mud";
+    }
+    if name.contains("taiga") || name.contains("old_growth") {
+        return "podzol";
+    }
+    if name.contains("mushroom") {
+        return "mycelium";
+    }
+    if name.contains("gravel") || name.contains("windswept") {
+        return "gravel";
+    }
+    "grass_block"
+}
+
+fn far_forest_leaves(biome: &str) -> Option<(&'static str, u32)> {
+    let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
+    if name.contains("desert")
+        || name.contains("badlands")
+        || name.contains("ocean")
+        || name.contains("river")
+        || name.contains("beach")
+        || name.contains("plains")
+        || name.contains("snowy_plains")
+        || name.contains("ice_spikes")
+        || name.contains("savanna")
+        || name.contains("meadow")
+    {
+        return None;
+    }
+    if name.contains("jungle") {
+        return Some((
+            "jungle_leaves",
+            if name.contains("sparse") { 58 } else { 92 },
+        ));
+    }
+    if name.contains("taiga") || name.contains("grove") || name.contains("giant_spruce") {
+        return Some(("spruce_leaves", 88));
+    }
+    if name.contains("cherry") {
+        return Some(("cherry_leaves", 72));
+    }
+    if name.contains("swamp") || name.contains("mangrove") {
+        return Some(("mangrove_leaves", 78));
+    }
+    if name.contains("birch") {
+        return Some(("birch_leaves", 86));
+    }
+    if name.contains("dark_forest") || name.contains("roofed") {
+        return Some(("dark_oak_leaves", 92));
+    }
+    if name.contains("forest") || name.contains("wooded") || name.contains("windswept") {
+        return Some(("oak_leaves", 86));
+    }
+    None
+}
+
+fn far_crown(biome: &str, density: u32, center_x: i64, center_z: i64, cell_size: i32) -> Option<(f32, f32)> {
+    let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
+    let conifer = name.contains("taiga") || name.contains("grove") || name.contains("giant_spruce");
+    let sparse = name.contains("sparse") || name.contains("savanna");
+    let spacing = if sparse { 6i64 } else { 4i64 };
+    let scale = (cell_size as f32).max(1.0).sqrt();
+    let gx0 = center_x.div_euclid(spacing);
+    let gz0 = center_z.div_euclid(spacing);
+    let mut best: Option<(f32, f32)> = None;
+    for dz in -1i64..=1 {
+        for dx in -1i64..=1 {
+            let gx = gx0 + dx;
+            let gz = gz0 + dz;
+            let hash = far_hash(gx.wrapping_mul(0x51A3_7F2B) ^ 0x9E37, gz.wrapping_mul(0x2F9D_1C6B) ^ 0xC2B2);
+            if hash % 100 >= u64::from(density) {
+                continue;
+            }
+            let tx = gx * spacing + ((hash >> 8) % spacing as u64) as i64;
+            let tz = gz * spacing + ((hash >> 13) % spacing as u64) as i64;
+            let ox = (center_x - tx) as f32;
+            let oz = (center_z - tz) as f32;
+            let radius = ((1u64 + ((hash >> 20) % 24)) as f32 * 0.125 + 1.3) * scale;
+            let dist2 = ox * ox + oz * oz;
+            if dist2 > radius * radius {
+                continue;
+            }
+            let dist = dist2.sqrt();
+            let trunk = 7.0 + ((hash >> 26) % 110) as f32 * 0.1;
+            let spread = 3.2 + ((hash >> 34) % 20) as f32 * 0.08;
+            let (top, bottom) = if conifer {
+                let cone = 1.0 - dist / radius.max(0.1);
+                let top = trunk * (0.62 + 0.38 * cone);
+                let height = spread * (0.55 + 0.45 * cone);
+                (top, top - height)
+            } else {
+                let dome = (1.0 - (dist / radius.max(0.1)).powi(2)).max(0.0).sqrt();
+                let top = trunk * 0.74 + dome * spread * 0.7;
+                let height = spread * (0.55 + 0.45 * dome);
+                (top, top - height)
+            };
+            let bottom = bottom.max(1.4);
+            if best.is_none_or(|(best_top, _)| top > best_top) {
+                best = Some((top, bottom));
+            }
+        }
+    }
+    best
+}
+
+type FarVillageCache = std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<(u64, i64, i64), Vec<(i64, i64)>>>,
+>;
+
+static FAR_VILLAGE_CACHE: FarVillageCache = std::sync::OnceLock::new();
+
+fn far_hash(x: i64, z: i64) -> u64 {
+    let mut value = (x as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (z as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    value ^= value >> 30;
+    value = value.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    value ^= value >> 27;
+    value = value.wrapping_mul(0x94D0_49BB_1331_11EB);
+    value ^ (value >> 31)
+}
+
+fn far_surface_rgb(entry: &BlockEntry, biome: &BiomeEntry, x: i64, z: i64) -> [u8; 3] {
+    let voxel = BlockEntry::to_voxel(entry, biome, x, z);
+    voxel.top_tint
+}
+
+pub fn chunk_to_lod_tile(chunk: &ChunkData) -> LodTile {
+    let mut columns = Vec::with_capacity(256);
+    let min_y = chunk.min_y;
+    let max_y = chunk.min_y + chunk.height - 1;
+    for z in 0..16 {
+        for x in 0..16 {
+            let mut top_y = None;
+            for y in (min_y..=max_y).rev() {
+                let Some(block) = chunk.voxel(x, y, z) else {
+                    continue;
+                };
+                if block.air || block.plant_tile != 0 {
+                    continue;
+                }
+                top_y = Some(y);
+                break;
+            }
+            let Some(top_y) = top_y else {
+                columns.push(LodColumn::empty());
+                continue;
+            };
+            let Some(top_block) = chunk.voxel(x, top_y, z) else {
+                columns.push(LodColumn::empty());
+                continue;
+            };
+            let top_entry = chunk.block_at(x, top_y, z);
+            let top_name = top_entry.map(|entry| entry.name.as_str()).unwrap_or("");
+            let mut column = LodColumn {
+                height: top_y as f32
+                    + if top_block.fluid == VoxelFluid::Water {
+                        8.0 / 9.0
+                    } else {
+                        1.0
+                    },
+                block: top_block,
+                cover_base: 0.0,
+                cover_top: f32::NEG_INFINITY,
+                cover: VoxelBlock::air(),
+                corner_heights: [0.0; 4],
+                corner_colors: [[0; 3]; 4],
+            };
+            if is_lod_cover(top_name) {
+                let mut cover_base = top_y;
+                for y in (min_y..top_y).rev() {
+                    let Some(entry) = chunk.block_at(x, y, z) else {
+                        break;
+                    };
+                    if !is_lod_cover(&entry.name) {
+                        break;
+                    }
+                    cover_base = y;
+                }
+                column.cover_base = cover_base as f32;
+                column.cover_top = top_y as f32 + 1.0;
+                column.cover = top_block;
+                let mut ground_y = None;
+                for y in (min_y..cover_base).rev() {
+                    let Some(block) = chunk.voxel(x, y, z) else {
+                        continue;
+                    };
+                    if block.air
+                        || block.plant_tile != 0
+                        || is_lod_cover(
+                            chunk
+                                .block_at(x, y, z)
+                                .map(|entry| entry.name.as_str())
+                                .unwrap_or(""),
+                        )
+                    {
+                        continue;
+                    }
+                    ground_y = Some(y);
+                    break;
+                }
+                if let Some(y) = ground_y {
+                    let ground = chunk.voxel(x, y, z).unwrap_or(column.block);
+                    column.height = y as f32
+                        + if ground.fluid == VoxelFluid::Water {
+                            8.0 / 9.0
+                        } else {
+                            1.0
+                        };
+                    column.block = ground;
+                }
+            }
+            let top_color = if column.block.fluid == VoxelFluid::Water {
+                column.block.tint
+            } else if column.block.face_tiles[2] != 0 {
+                column.block.top_tint
+            } else {
+                column.block.color
+            };
+            column.corner_heights = [column.height; 4];
+            column.corner_colors = [top_color; 4];
+            columns.push(column);
+        }
+    }
+    LodTile {
+        origin_x: chunk.position.block_x(),
+        origin_z: chunk.position.block_z(),
+        cell_size: 1.0,
+        cells: 16,
+        min_y,
+        columns,
+    }
+}
+
+impl BlockEntry {
+    fn to_voxel(&self, biome: &BiomeEntry, x: i64, z: i64) -> VoxelBlock {
+        let white = [255u8, 255, 255];
+        let (tint, top_tint) = match self.tint_kind {
+            1 | 2 => {
+                let color = biome.grass_at(x as i32, z as i32);
+                (color, color)
+            }
+            12 => {
+                let color = biome.grass_at(x as i32, z as i32);
+                (color, color)
+            }
+            3 => (biome.foliage_tint, biome.foliage_tint),
+            7 => (biome.dry_foliage_tint, biome.dry_foliage_tint),
+            6 => (biome.water_tint, biome.water_tint),
+            0 => (white, white),
+            _ => (self.fixed_tint, self.fixed_tint),
+        };
+        let fluid = match self.fluid {
+            FluidKind::None => VoxelFluid::None,
+            FluidKind::Water => VoxelFluid::Water,
+            FluidKind::Lava => VoxelFluid::Lava,
+        };
+        VoxelBlock {
+            color: self.color,
+            air: self.air,
+            opaque: self.opaque,
+            full_cube: self.full_cube,
+            fluid,
+            face_tiles: self.face_tiles,
+            plant_tile: self.plant_tile,
+            tint,
+            top_tint,
+            cactus: self.cactus,
+            model_id: self.model_id,
+            waterlogged: self.waterlogged,
+            emission: self.emission,
+            fluid_tile: self.fluid_tile,
+            layer: self.layer,
+            tint_kind: self.tint_kind,
+        }
+    }
 }
 
 fn fallback_color(path: &str) -> [u8; 3] {
@@ -1733,6 +2045,526 @@ impl Java263Generator {
 
     pub fn generate_terrain_only(&self, chunk_x: i64, chunk_z: i64) -> Result<ChunkData> {
         self.generate_mode(chunk_x, chunk_z, false)
+    }
+
+    pub fn lod_tile_from_chunk(&self, chunk: &ChunkData) -> LodTile {
+        chunk_to_lod_tile(chunk)
+    }
+
+    pub fn far_palette(&self) -> FarPalette {
+        let registry = &self.data.registries.blocks;
+        let textures = self.data.textures.as_deref();
+        let mut entries: HashMap<&'static str, BlockEntry> = HashMap::new();
+        for name in [
+            "water",
+            "grass_block",
+            "sand",
+            "red_sand",
+            "snow_block",
+            "snow",
+            "ice",
+            "stone",
+            "gravel",
+            "mud",
+            "terracotta",
+            "podzol",
+            "mycelium",
+            "lava",
+            "oak_leaves",
+            "spruce_leaves",
+            "birch_leaves",
+            "jungle_leaves",
+            "acacia_leaves",
+            "dark_oak_leaves",
+            "cherry_leaves",
+            "mangrove_leaves",
+            "sandstone",
+            "red_sandstone",
+            "oak_planks",
+            "spruce_planks",
+            "dark_oak_planks",
+            "cobblestone",
+            "bricks",
+            "white_terracotta",
+            "orange_terracotta",
+            "packed_mud",
+        ] {
+            let id = Identifier::vanilla(name);
+            if let Some(state) = registry.default_state(&id) {
+                let mut ignored = Vec::new();
+                entries.insert(
+                    name,
+                    describe_block(registry, state, textures, &mut ignored),
+                );
+            }
+        }
+        FarPalette { entries }
+    }
+
+    pub fn generate_far_lod_tile(
+        &self,
+        tile_x: i64,
+        tile_z: i64,
+        cells: usize,
+        cell_size: i32,
+    ) -> Result<LodTile> {
+        let palette = self.far_palette();
+        self.generate_far_lod_tile_with_palette(tile_x, tile_z, cells, cell_size, &palette)
+    }
+
+    pub fn generate_far_lod_tile_with_palette(
+        &self,
+        tile_x: i64,
+        tile_z: i64,
+        cells: usize,
+        cell_size: i32,
+        palette: &FarPalette,
+    ) -> Result<LodTile> {
+        let side = cells as i64 * cell_size as i64;
+        if !(-2_000_000..=2_000_000).contains(&tile_x)
+            || !(-2_000_000..=2_000_000).contains(&tile_z)
+        {
+            bail!("far LOD tile is outside the supported range");
+        }
+        let origin_x = tile_x * side;
+        let origin_z = tile_z * side;
+        let sea_level = self.generator.settings.sea_level;
+        let palette = &palette.entries;
+        let pad = (16 / cell_size.clamp(1, 32)).clamp(1, 4) as usize;
+        let grid = cells + 1 + 2 * pad;
+        let col_min_y = self.min_y.max(0);
+        let col_height = (self.min_y + self.height - col_min_y).min(192);
+        let mut ctx = chunker_worldgen::density::SamplerContext::cached(Default::default());
+        let qy = sea_level >> 2;
+        let mut heights = vec![f32::NEG_INFINITY; grid * grid];
+        let mut water_corner = vec![false; grid * grid];
+        let mut biome_ids: Vec<chunker_worldgen::biome::BiomeId> = Vec::with_capacity(grid * grid);
+        let mut colors = vec![[0u8; 3]; grid * grid];
+        let mut biome_cache: std::collections::HashMap<u16, BiomeEntry> =
+            std::collections::HashMap::new();
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let index = gz * grid + gx;
+                let x = origin_x as i32 + (gx as i32 - pad as i32) * cell_size;
+                let z = origin_z as i32 + (gz as i32 - pad as i32) * cell_size;
+                let biome_id = self.generator.biome_source.noise_biome(
+                    &self.generator.climate,
+                    &mut ctx,
+                    x >> 2,
+                    qy,
+                    z >> 2,
+                );
+                biome_ids.push(biome_id);
+                let biome = biome_cache
+                    .entry(biome_id.0)
+                    .or_insert_with(|| self.biome_entry(biome_id))
+                    .clone();
+                let (mut height, _) = self.generator.noise.iterate_column(
+                    x,
+                    z,
+                    col_min_y,
+                    col_height,
+                    Some(chunker_worldgen::chunk::HeightmapKind::WorldSurface),
+                    None,
+                );
+                if height.is_none() {
+                    let (full, _) = self.generator.noise.iterate_column(
+                        x,
+                        z,
+                        self.min_y,
+                        self.height,
+                        Some(chunker_worldgen::chunk::HeightmapKind::WorldSurface),
+                        None,
+                    );
+                    height = full;
+                }
+                let Some(height) = height else {
+                    continue;
+                };
+                let water = height <= sea_level + 1;
+                water_corner[index] = water;
+                if water {
+                    heights[index] = sea_level as f32 + 8.0 / 9.0;
+                    colors[index] = biome.water_tint;
+                    continue;
+                }
+                heights[index] = height as f32;
+            }
+        }
+        let mut grid_query = vec![usize::MAX; grid * grid];
+        let mut grid_queries = Vec::new();
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let index = gz * grid + gx;
+                if water_corner[index] || !heights[index].is_finite() {
+                    continue;
+                }
+                let x = origin_x as i32 + (gx as i32 - pad as i32) * cell_size;
+                let z = origin_z as i32 + (gz as i32 - pad as i32) * cell_size;
+                let y = ((heights[index] as i32) - 1).clamp(self.min_y, self.min_y + self.height - 1);
+                let left = if gx > 0 && heights[index - 1].is_finite() {
+                    heights[index - 1]
+                } else {
+                    heights[index]
+                };
+                let right = if gx + 1 < grid && heights[index + 1].is_finite() {
+                    heights[index + 1]
+                } else {
+                    heights[index]
+                };
+                let up = if gz > 0 && heights[index - grid].is_finite() {
+                    heights[index - grid]
+                } else {
+                    heights[index]
+                };
+                let down = if gz + 1 < grid && heights[index + grid].is_finite() {
+                    heights[index + grid]
+                } else {
+                    heights[index]
+                };
+                grid_query[index] = grid_queries.len();
+                grid_queries.push(SurfaceQuery {
+                    x,
+                    y,
+                    z,
+                    gradient_x: (right - left).round() as i32,
+                    gradient_z: (down - up).round() as i32,
+                    water_height: i32::MIN,
+                });
+            }
+        }
+        let mut grid_states = Vec::new();
+        if !grid_queries.is_empty() {
+            let gen_ctx = self.generator.generation_context_for(self.min_y, self.height);
+            let mut rule_ctx = SamplerContext::cached(Default::default());
+            let mut biome_ctx = SamplerContext::cached(Default::default());
+            let mut getter = |x: i32, y: i32, z: i32| {
+                self.generator.biome_source.noise_biome(
+                    &self.generator.climate,
+                    &mut biome_ctx,
+                    x >> 2,
+                    y >> 2,
+                    z >> 2,
+                )
+            };
+            grid_states = self.generator.material.surface_blocks(
+                &mut rule_ctx,
+                &mut getter,
+                gen_ctx,
+                &grid_queries,
+            );
+        }
+        let registry = &self.generator.state.registries.blocks;
+        let textures = self.data.textures.as_deref();
+        let mut extra_entries: HashMap<String, BlockEntry> = HashMap::new();
+        let resolve_entry = |name: &str,
+                             extra: &mut HashMap<String, BlockEntry>|
+         -> Option<BlockEntry> {
+            if let Some(found) = palette.get(name) {
+                return Some(found.clone());
+            }
+            if let Some(found) = extra.get(name) {
+                return Some(found.clone());
+            }
+            let state = registry.default_state(&Identifier::vanilla(name))?;
+            let mut ignored = Vec::new();
+            let found = describe_block(registry, state, textures, &mut ignored);
+            extra.insert(name.to_string(), found.clone());
+            Some(found)
+        };
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let index = gz * grid + gx;
+                let biome_id = biome_ids[index];
+                let biome = biome_cache
+                    .entry(biome_id.0)
+                    .or_insert_with(|| self.biome_entry(biome_id))
+                    .clone();
+                if water_corner[index] {
+                    colors[index] = biome.water_tint;
+                    continue;
+                }
+                let x = origin_x as i32 + (gx as i32 - pad as i32) * cell_size;
+                let z = origin_z as i32 + (gz as i32 - pad as i32) * cell_size;
+                let name = grid_states
+                    .get(grid_query[index])
+                    .copied()
+                    .flatten()
+                    .map(|state| registry.name_of(state).path().to_string())
+                    .unwrap_or_else(|| {
+                        far_surface_name(&biome.name, heights[index] as i32, sea_level, false)
+                            .to_string()
+                    });
+                let entry = resolve_entry(&name, &mut extra_entries)
+                    .or_else(|| palette.get("stone").cloned());
+                if let Some(entry) = entry {
+                    colors[index] = far_surface_rgb(&entry, &biome, x as i64, z as i64);
+                }
+            }
+        }
+        let mut smooth = vec![[0u8; 3]; grid * grid];
+        for gz in 0..grid {
+            for gx in 0..grid {
+                let index = gz * grid + gx;
+                let water = water_corner[index];
+                let mut sum = [0u32; 3];
+                let mut count = 0u32;
+                for dz in -(pad as i32)..=(pad as i32) {
+                    for dx in -(pad as i32)..=(pad as i32) {
+                        let nx = (gx as i32 + dx).clamp(0, grid as i32 - 1) as usize;
+                        let nz = (gz as i32 + dz).clamp(0, grid as i32 - 1) as usize;
+                        let nindex = nz * grid + nx;
+                        if water_corner[nindex] != water {
+                            continue;
+                        }
+                        let weight = if dx == 0 && dz == 0 {
+                            6
+                        } else if dx.abs() <= 1 && dz.abs() <= 1 {
+                            2
+                        } else {
+                            1
+                        };
+                        for channel in 0..3 {
+                            sum[channel] += colors[nindex][channel] as u32 * weight;
+                        }
+                        count += weight;
+                    }
+                }
+                let divisor = count.max(1);
+                smooth[index] = [
+                    (sum[0] / divisor) as u8,
+                    (sum[1] / divisor) as u8,
+                    (sum[2] / divisor) as u8,
+                ];
+            }
+        }
+        let cell_count = cells * cells;
+        let mut cell_water = vec![false; cell_count];
+        let mut cell_heights = vec![[f32::NEG_INFINITY; 4]; cell_count];
+        let mut cell_biome_ids = Vec::with_capacity(cell_count);
+        for iz in 0..cells {
+            for ix in 0..cells {
+                let cell_index = iz * cells + ix;
+                let g00 = (iz + pad) * grid + ix + pad;
+                let g10 = g00 + 1;
+                let g01 = g00 + grid;
+                let g11 = g01 + 1;
+                let corners = [g00, g10, g11, g01];
+                let cell_h = [heights[g00], heights[g10], heights[g11], heights[g01]];
+                cell_heights[cell_index] = cell_h;
+                let water = corners.iter().all(|index| water_corner[*index]);
+                cell_water[cell_index] = water;
+                let biome_id = biome_ids[g00];
+                cell_biome_ids.push(biome_id);
+            }
+        }
+        let mut columns = Vec::with_capacity(cell_count);
+        for iz in 0..cells {
+            for ix in 0..cells {
+                let cell_index = iz * cells + ix;
+                let x = origin_x as i32 + ix as i32 * cell_size;
+                let z = origin_z as i32 + iz as i32 * cell_size;
+                let g00 = (iz + pad) * grid + ix + pad;
+                let g10 = g00 + 1;
+                let g01 = g00 + grid;
+                let g11 = g01 + 1;
+                let cell_colors = [smooth[g00], smooth[g10], smooth[g11], smooth[g01]];
+                let water = cell_water[cell_index];
+                let cell_h = cell_heights[cell_index];
+                let biome_id = cell_biome_ids[cell_index];
+                let biome = biome_cache
+                    .entry(biome_id.0)
+                    .or_insert_with(|| self.biome_entry(biome_id))
+                    .clone();
+                let mid_height = cell_h
+                    .iter()
+                    .filter(|value| value.is_finite())
+                    .copied()
+                    .sum::<f32>()
+                    / 4.0;
+                let entry = if water {
+                    palette.get("water").cloned()
+                } else {
+                    let name = grid_states
+                        .get(grid_query[g00])
+                        .copied()
+                        .flatten()
+                        .map(|state| registry.name_of(state).path().to_string())
+                        .unwrap_or_else(|| {
+                            far_surface_name(&biome.name, mid_height as i32, sea_level, false)
+                                .to_string()
+                        });
+                    resolve_entry(&name, &mut extra_entries)
+                        .or_else(|| palette.get("stone").cloned())
+                };
+                let Some(entry) = entry else {
+                    columns.push(LodColumn::empty());
+                    continue;
+                };
+                let mut block = BlockEntry::to_voxel(&entry, &biome, x as i64, z as i64);
+                if water {
+                    block.fluid = VoxelFluid::Water;
+                    block.tint = biome.water_tint;
+                }
+                let mut cover = VoxelBlock::air();
+                let mut cover_base = 0.0f32;
+                let mut cover_top = f32::NEG_INFINITY;
+                if !water
+                    && mid_height.is_finite()
+                    && let Some((leaf_name, density)) = far_forest_leaves(&biome.name)
+                {
+                    let center_x = origin_x + ix as i64 * cell_size as i64 + cell_size as i64 / 2;
+                    let center_z = origin_z + iz as i64 * cell_size as i64 + cell_size as i64 / 2;
+                    if let Some((top_off, base_off)) =
+                        far_crown(&biome.name, density, center_x, center_z, cell_size)
+                        && let Some(leaf_entry) = palette.get(leaf_name)
+                    {
+                        let mut leaf = BlockEntry::to_voxel(leaf_entry, &biome, x as i64, z as i64);
+                        leaf.air = false;
+                        cover_base = mid_height + base_off;
+                        cover_top = mid_height + top_off;
+                        cover = leaf;
+                    }
+                }
+                columns.push(LodColumn {
+                    height: if water {
+                        sea_level as f32 + 8.0 / 9.0
+                    } else {
+                        mid_height
+                    },
+                    block,
+                    cover_base,
+                    cover_top,
+                    cover,
+                    corner_heights: if water {
+                        [sea_level as f32 + 8.0 / 9.0; 4]
+                    } else {
+                        cell_h
+                    },
+                    corner_colors: if water {
+                        [biome.water_tint; 4]
+                    } else {
+                        cell_colors
+                    },
+                });
+            }
+        }
+        let tile_center_x = origin_x as f64 + side as f64 * 0.5;
+        let tile_center_z = origin_z as f64 + side as f64 * 0.5;
+        let site_list: Vec<(i64, i64)> = if self.dimension == Dimension::Overworld {
+            let region = 4i64;
+            let region_x = tile_x.div_euclid(region);
+            let region_z = tile_z.div_euclid(region);
+            let key = (self.seed.bits(), region_x, region_z);
+            let cached = FAR_VILLAGE_CACHE
+                .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+                .lock()
+                .ok()
+                .and_then(|cache| cache.get(&key).cloned());
+            if let Some(list) = cached {
+                list
+            } else {
+                let region_origin_x = region_x * region * side;
+                let region_origin_z = region_z * region * side;
+                let list: Vec<(i64, i64)> = self
+                    .find_structures(
+                        StructureKind::Village,
+                        region_origin_x as f64 + side as f64 * region as f64 * 0.5,
+                        region_origin_z as f64 + side as f64 * region as f64 * 0.5,
+                        side as f64 * region as f64 * 0.5 + 72.0,
+                        0.0,
+                        24,
+                    )
+                    .map(|found| found.into_iter().map(|site| (site.x, site.z)).collect())
+                    .unwrap_or_default();
+                if let Ok(mut cache) = FAR_VILLAGE_CACHE
+                    .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+                    .lock()
+                {
+                    cache.insert(key, list.clone());
+                }
+                list
+            }
+        } else {
+            Vec::new()
+        };
+        let local_sites: Vec<(i64, i64)> = site_list
+            .into_iter()
+            .filter(|(sx, sz)| {
+                let dx = *sx as f64 - tile_center_x;
+                let dz = *sz as f64 - tile_center_z;
+                (dx * dx + dz * dz).sqrt() <= side as f64 * 0.5 + 72.0
+            })
+            .collect();
+        if !local_sites.is_empty() {
+            let roofs = [
+                "sandstone",
+                "red_sandstone",
+                "oak_planks",
+                "spruce_planks",
+                "cobblestone",
+                "bricks",
+                "terracotta",
+                "packed_mud",
+            ];
+            for (site_x, site_z) in local_sites {
+                let site_hash = far_hash(site_x, site_z);
+                let houses = 5 + (site_hash % 3) as i32;
+                for house in 0..houses {
+                    let h = far_hash(site_x + house as i64 * 31, site_z - house as i64 * 17);
+                    let ox = ((h & 0x1f) as i32) * 4 - 48;
+                    let oz = (((h >> 5) & 0x1f) as i32) * 4 - 48;
+                    let width = 1 + ((h >> 10) % 2) as i32;
+                    let depth = 1 + ((h >> 11) % 2) as i32;
+                    let bx = site_x as i32 + ox;
+                    let bz = site_z as i32 + oz;
+                    let roof = roofs[((h >> 12) % roofs.len() as u64) as usize];
+                    let Some(roof_entry) = palette.get(roof) else {
+                        continue;
+                    };
+                    let ix0 = (bx - origin_x as i32).div_euclid(cell_size);
+                    let iz0 = (bz - origin_z as i32).div_euclid(cell_size);
+                    let ix1 = (bx + width * cell_size - 1 - origin_x as i32).div_euclid(cell_size);
+                    let iz1 = (bz + depth * cell_size - 1 - origin_z as i32).div_euclid(cell_size);
+                    if ix1 < 0 || iz1 < 0 || ix0 >= cells as i32 || iz0 >= cells as i32 {
+                        continue;
+                    }
+                    let wall_height = 5.0 + ((h >> 16) % 4) as f32;
+                    let hx0 = ix0.max(0) as usize;
+                    let hz0 = iz0.max(0) as usize;
+                    let hx1 = (ix1.min(cells as i32 - 1)) as usize;
+                    let hz1 = (iz1.min(cells as i32 - 1)) as usize;
+                    for hz in hz0..=hz1 {
+                        for hx in hx0..=hx1 {
+                            let column = &mut columns[hz * cells + hx];
+                            if column.block.fluid == VoxelFluid::Water || !column.height.is_finite()
+                            {
+                                continue;
+                            }
+                            let site_biome_id = biome_ids[(hz + pad) * grid + hx + pad];
+                            let biome = biome_cache
+                                .entry(site_biome_id.0)
+                                .or_insert_with(|| self.biome_entry(site_biome_id))
+                                .clone();
+                            let mut block =
+                                BlockEntry::to_voxel(roof_entry, &biome, bx as i64, bz as i64);
+                            block.air = false;
+                            column.cover_base = column.height;
+                            column.cover_top = column.height + wall_height;
+                            column.cover = block;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(LodTile {
+            origin_x,
+            origin_z,
+            cell_size: cell_size as f32,
+            cells,
+            min_y: self.min_y,
+            columns,
+        })
     }
 
     pub fn find_structures(

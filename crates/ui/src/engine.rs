@@ -271,7 +271,10 @@ impl McseedrApp {
     pub(super) fn request_view_screenshot(&mut self, ctx: &egui::Context) {
         let gallery_open = self.panel == PanelKind::Gallery && self.panel_open;
         let map_open = self.panel == PanelKind::Biomes && self.panel_open;
-        if self.screenshot_busy || (!self.world_active && !gallery_open && !map_open) {
+        let player_open = self.panel == PanelKind::Player && self.panel_open;
+        if self.screenshot_busy
+            || (!self.world_active && !gallery_open && !map_open && !player_open)
+        {
             return;
         }
         self.screenshot_busy = true;
@@ -544,6 +547,8 @@ impl McseedrApp {
             player_slim: self.player_slim,
             player_turntable: self.player_turntable,
             player_idle: self.player_idle,
+            player_walk: self.player_walk,
+            player_cape_visible: self.player_cape_visible,
             player_username: self.player_username.clone(),
             player_skin_path: self.player_skin_path.clone(),
             player_yaw: self.player_yaw,
@@ -1658,6 +1663,17 @@ impl McseedrApp {
                     autoplay.frames.push(dt);
                 }
             }
+        }
+        if self
+            .autoplay
+            .as_ref()
+            .is_some_and(|autoplay| autoplay.stage == 171 && autoplay.frames.len() >= 480)
+        {
+            self.autoplay_report(171);
+            if let Some(autoplay) = &mut self.autoplay {
+                autoplay.stage = AUTOPLAY_STAGES.len() + 1;
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if self.world_active && self.continuous {
             self.frame_times.push_back(dt);

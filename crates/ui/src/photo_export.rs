@@ -151,8 +151,8 @@ impl McseedrApp {
                 let sized = (screen[0] - photo.internal_w as f32).abs() <= 2.0
                     && (screen[1] - photo.internal_h as f32).abs() <= 2.0;
                 let settled = !self.stream_status.busy
-                    && self.stream_status.near_total == 324
-                    && self.stream_status.lod_total == 1021
+                    && self.stream_status.near_total > 0
+                    && self.stream_status.lod_total > 0
                     && self.stream_status.near_loaded == self.stream_status.near_total
                     && self.stream_status.lod_loaded == self.stream_status.lod_total
                     && self.stream_status.queued_jobs == 0;

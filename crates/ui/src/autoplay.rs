@@ -51,6 +51,7 @@ impl McseedrApp {
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
                 model_version: Some("26.3"),
+                anim_time: None,
             },
         );
         Some(RenderChunk {
@@ -59,6 +60,7 @@ impl McseedrApp {
             bounds_min: mesh.bounds_min,
             bounds_max: mesh.bounds_max,
             mesh: Arc::new(mesh),
+            fade_in: false,
         })
     }
 
@@ -149,6 +151,7 @@ impl McseedrApp {
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
                 model_version: mcseedr_renderer::model_version_key(&self.version_key),
+                anim_time: None,
             },
         );
         Some(RenderChunk {
@@ -157,6 +160,7 @@ impl McseedrApp {
             bounds_min: mesh.bounds_min,
             bounds_max: mesh.bounds_max,
             mesh: Arc::new(mesh),
+            fade_in: false,
         })
     }
 
@@ -1661,6 +1665,37 @@ impl McseedrApp {
                     self.pending_auto_y = false;
                     self.panel_open = false;
                 }
+                178..=186 => {
+                    let (target, yaw, pitch, distance) = match stage {
+                        178 => ([35.0, 66.0, 159.0], 33.0, 14.0, 24.0),
+                        179 => ([2056.0, 65.0, -2041.0], 35.0, 10.0, 24.0),
+                        180 => ([22.0, 71.0, 183.0], 90.0, 12.0, 180.0),
+                        181 => ([2056.0, 68.0, -2040.0], 35.0, 14.0, 300.0),
+                        182 => ([35.0, 66.0, 159.0], 35.0, 20.0, 150.0),
+                        183 => ([22.0, 100.0, 183.0], 90.0, 20.0, 700.0),
+                        184 => ([35.0, 66.0, 159.0], 33.0, 8.0, 64.0),
+                        185 => ([1950.0, 72.0, -2040.0], 90.0, 8.0, 150.0),
+                        _ => ([0.0, 67.0, 0.0], 35.0, 14.0, 24.0),
+                    };
+                    self.view_distance = 8;
+                    self.lod_enabled = true;
+                    self.lod_range = crate::stream::LOD_RANGE_DEFAULT;
+                    self.setup_biome_view(ctx, Dimension::Overworld, target, yaw, pitch, distance);
+                    self.time_of_day = 0.25;
+                    self.time_cycle = false;
+                    self.weather = false;
+                    self.animations = true;
+                    self.panel_open = false;
+                    self.orbit_target = target;
+                    self.orbit_goal_target = target;
+                    self.orbit_yaw = yaw;
+                    self.orbit_goal_yaw = yaw;
+                    self.orbit_pitch = pitch;
+                    self.orbit_goal_pitch = pitch;
+                    self.orbit_distance = distance;
+                    self.orbit_goal_distance = distance;
+                    self.pending_auto_y = false;
+                }
                 148..=150 => {
                     let (time, target, yaw, pitch, distance) = match stage {
                         149 => (0.62, [16.0, 68.0, 177.0], 35.0, 14.0, 24.0),
@@ -1719,7 +1754,7 @@ impl McseedrApp {
                     self.cache_report = Some(cache_data::panel_report());
                     self.show_panel(PanelKind::Cache);
                 }
-                95..=147 | 154..=157 => self.setup_round95_stage(ctx, stage),
+                95..=147 | 154..=157 | 177 => self.setup_round95_stage(ctx, stage),
                 91..=94 => {
                     self.panel_open = true;
                     self.edition = Edition::Java;
@@ -3013,7 +3048,7 @@ impl McseedrApp {
             || matches!(stage, 50..=86)
             || matches!(stage, 148..=153)
             || matches!(stage, 158..=170 | 174 | 175)
-            || matches!(stage, 172..=176)
+            || matches!(stage, 172..=186)
         {
             let name = AUTOPLAY_STAGES[stage].0;
             if matches!(stage, 158..=170 | 174 | 175) && !matches!(stage, 159 | 170 | 174 | 175) {
@@ -3393,10 +3428,19 @@ impl McseedrApp {
                 self.orbit_goal_distance = distance;
                 self.pending_auto_y = false;
             }
-            if matches!(stage, 172 | 173 | 176) {
+            if matches!(stage, 172 | 173 | 176 | 178..=186) {
                 let (target, yaw, pitch, distance) = match stage {
                     173 => ([2056.0, 68.0, -2040.0], 35.0, 12.0, 300.0),
                     176 => ([22.0, 100.0, 183.0], 90.0, 20.0, 700.0),
+                    178 => ([35.0, 66.0, 159.0], 33.0, 14.0, 24.0),
+                    179 => ([2056.0, 65.0, -2041.0], 35.0, 10.0, 24.0),
+                    180 => ([22.0, 71.0, 183.0], 90.0, 12.0, 180.0),
+                    181 => ([2056.0, 68.0, -2040.0], 35.0, 14.0, 300.0),
+                    182 => ([35.0, 66.0, 159.0], 35.0, 20.0, 150.0),
+                    183 => ([22.0, 100.0, 183.0], 90.0, 20.0, 700.0),
+                    184 => ([35.0, 66.0, 159.0], 33.0, 8.0, 64.0),
+                    185 => ([1950.0, 72.0, -2040.0], 90.0, 8.0, 150.0),
+                    186 => ([0.0, 67.0, 0.0], 35.0, 14.0, 24.0),
                     _ => ([22.0, 71.0, 183.0], 90.0, 12.0, 160.0),
                 };
                 if self.orbit_goal_target[0] != target[0]
@@ -3415,7 +3459,7 @@ impl McseedrApp {
                     self.orbit_goal_pitch = pitch;
                     self.orbit_distance = distance;
                     self.orbit_goal_distance = distance;
-                    self.pending_auto_y = stage != 176;
+                    self.pending_auto_y = stage != 176 && !(178..=186).contains(&stage);
                 }
             }
             if (61..=63).contains(&stage) {
@@ -3552,7 +3596,7 @@ impl McseedrApp {
                 false
             } else if matches!(stage, 148..=150) {
                 (settled && !self.stream_status.busy) || timer >= 30.0
-            } else if matches!(stage, 172 | 173 | 176) {
+            } else if matches!(stage, 172 | 173 | 176 | 178..=186) {
                 (settled && !self.stream_status.busy) || timer >= 90.0
             } else if matches!(stage, 158..=170 | 174 | 175) {
                 (settled && !self.stream_status.busy) || timer >= 28.0
@@ -4202,23 +4246,25 @@ impl McseedrApp {
             }
         }
         let dt = (self.frame_ms / 1000.0).clamp(0.0005, 0.1) as f64;
-        if ((95..=147).contains(&stage) || matches!(stage, 154..=157))
+        if ((95..=147).contains(&stage) || matches!(stage, 154..=157 | 177))
             && self.orbit_target[0].abs() < 1.0
         {
             self.setup_round95_stage(ctx, stage);
         }
-        if ((91..=94).contains(&stage) || (95..=147).contains(&stage) || matches!(stage, 154..=157))
+        if ((91..=94).contains(&stage)
+            || (95..=147).contains(&stage)
+            || matches!(stage, 154..=157 | 177))
             && let Some(autoplay) = &mut self.autoplay
         {
             autoplay.camera_timer += dt as f32;
         }
-        if ((95..=147).contains(&stage) || matches!(stage, 154..=156))
+        if ((95..=147).contains(&stage) || matches!(stage, 154..=156 | 177))
             && self
                 .autoplay
                 .as_ref()
                 .is_some_and(|a| a.camera_timer > 5.0 && a.motion_frames == 0)
             && self.screenshot_message.is_none()
-            && (if matches!(stage, 141..=143) || stage == 146 || matches!(stage, 154..=156) {
+            && (if matches!(stage, 141..=143) || stage == 146 || matches!(stage, 154..=156 | 177) {
                 self.gallery.frame_ready()
             } else if stage == 98 || stage == 99 {
                 true
@@ -5478,7 +5524,7 @@ impl McseedrApp {
             }
         }
         self.streamer.set_fixture_entities(entities);
-        if matches!(stage, 141..=143) || stage == 146 || matches!(stage, 154..=157) {
+        if matches!(stage, 141..=143) || stage == 146 || matches!(stage, 154..=157 | 177) {
             self.show_panel(PanelKind::Gallery);
             self.gallery.apply_stage(stage);
         }

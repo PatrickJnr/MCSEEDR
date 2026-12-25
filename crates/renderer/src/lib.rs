@@ -2,6 +2,7 @@ pub mod camera;
 mod entity_animation;
 pub mod entity_gallery;
 mod entity_model;
+mod extracted_animations;
 mod extracted_models;
 mod extracted_versions;
 pub mod gpu;
@@ -22,8 +23,8 @@ pub use camera::{
 pub use entity_gallery::{
     EntityGallery, EntityGalleryEntry, EntityVariantEntry, EntityVariantTexture,
     GALLERY_BACKGROUND, GalleryLayerInfo, GalleryMobDetails, GalleryMobMesh, GalleryPreview,
-    gallery_baby_model, gallery_mob_details, gallery_mob_mesh, render_entity_gallery,
-    render_gallery_mesh, render_gallery_mob,
+    gallery_baby_model, gallery_keyframed, gallery_mob_details, gallery_mob_mesh,
+    render_entity_gallery, render_gallery_mesh, render_gallery_mob,
 };
 pub use extracted_versions::{
     canonical_version as model_version_key, model_counts as extracted_model_counts,
@@ -41,7 +42,8 @@ pub use raster::{
     render_gpu_meshes_rgba, render_meshes, write_png, write_png_rgba,
 };
 pub use raymarch::{
-    RAY_QUAD_CUTOUT, RAY_QUAD_ENTITY, RAY_QUAD_SMOKE, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
+    FAR_LEVELS, FAR_TILE_WORDS, RAY_QUAD_CUTOUT, RAY_QUAD_ENTITY, RAY_QUAD_SMOKE,
+    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX, RAYMARCH_FLAG_FAR,
     RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA,
     RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT,
     RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial,
@@ -53,7 +55,7 @@ pub use rayquery::{RayQueryMesh, RayQueryMeshes, build_ray_query_meshes, unpack_
 pub use sky::end_flash_state;
 pub use voxel::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, mesh_gpu_chunk, mesh_gpu_lod,
-    mesh_gpu_lod_with,
+    mesh_gpu_lod_tile, mesh_gpu_lod_with,
 };
 pub use water::{
     AUTO_WARMUP_FRAMES, WATER_COMMON, WaterParams, WaterQuality, auto_preset_for_p95,

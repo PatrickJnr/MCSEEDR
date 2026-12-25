@@ -2382,6 +2382,7 @@ mod tests {
                 lighting: crate::voxel::LightingMode::Simple,
                 entity_variant: 0,
                 model_version: None,
+                anim_time: None,
             },
         );
         let camera = Camera::look_at([13.0, 8.0, 13.0], [8.5, 4.5, 8.5], 55.0);

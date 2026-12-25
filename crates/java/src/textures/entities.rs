@@ -310,7 +310,7 @@ pub(super) const ENTITY_PATHS: [&[&str]; 108] = [
     &["boat/oak.png"],
 ];
 
-pub(super) const EXTRA_ENTITY_PATHS: [&str; 27] = [
+pub(super) const EXTRA_ENTITY_PATHS: [&str; 39] = [
     "cow/cow_temperate_baby.png",
     "pig/pig_temperate_baby.png",
     "sheep/sheep_baby.png",
@@ -338,6 +338,18 @@ pub(super) const EXTRA_ENTITY_PATHS: [&str; 27] = [
     "projectile/arrow.png",
     "minecart/minecart.png",
     "boat/oak.png",
+    "sheep/sheep_wool_baby.png",
+    "shield/shield_base.png",
+    "shield/shield_base_nopattern.png",
+    "cat/ocelot_baby.png",
+    "squid/squid_baby.png",
+    "squid/glow_squid_baby.png",
+    "turtle/turtle_baby.png",
+    "zombie/zombie_baby.png",
+    "zombie/husk_baby.png",
+    "zombie/drowned_baby.png",
+    "sniffer/snifflet.png",
+    "cat/cat_collar_baby.png",
 ];
 
 pub(super) fn extra_entity_slots() -> Vec<(u32, &'static str)> {

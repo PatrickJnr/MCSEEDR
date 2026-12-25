@@ -11,11 +11,15 @@ pub(super) enum PlayerFileMode {
     Cape,
 }
 
+#[derive(Clone)]
 pub(super) enum PlayerLookupResult {
     Ok {
         name: String,
         skin: PlayerSkin,
         cape: Option<PlayerCape>,
+        cape_url: Option<String>,
+        cape_error: Option<String>,
+        cape_checked: bool,
         slim: bool,
         cached: bool,
     },
@@ -92,6 +96,8 @@ fn read_cached_player(username: &str) -> Option<PlayerLookupResult> {
         .and_then(|bytes| PlayerCape::from_png(&bytes).ok());
     let mut name = username.trim().to_string();
     let mut slim = false;
+    let mut cape_url = None;
+    let mut cape_checked = false;
     if let Ok(text) = std::fs::read_to_string(dir.join("profile.json"))
         && let Ok(value) = serde_json::from_str::<serde_json::Value>(&text)
     {
@@ -102,11 +108,27 @@ fn read_cached_player(username: &str) -> Option<PlayerLookupResult> {
             .get("slim")
             .and_then(|value| value.as_bool())
             .unwrap_or(false);
+        cape_url = value
+            .get("cape_url")
+            .and_then(|value| value.as_str())
+            .map(str::to_string);
+        cape_checked = value
+            .get("cape_checked")
+            .and_then(|value| value.as_bool())
+            .unwrap_or(cape.is_some() || cape_url.is_some());
     }
+    let cape_error = if cape_url.is_some() && cape.is_none() {
+        Some("the cached cape PNG is missing or invalid".to_string())
+    } else {
+        None
+    };
     Some(PlayerLookupResult::Ok {
         name,
         skin,
         cape,
+        cape_url,
+        cape_error,
+        cape_checked,
         slim,
         cached: true,
     })
@@ -129,24 +151,30 @@ fn download_png(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
     let response = agent
         .get(url)
         .call()
-        .map_err(|err| format!("skin download failed: {err}"))?;
+        .map_err(|err| format!("texture download failed: {err}"))?;
     let mut bytes = Vec::new();
     response
         .into_reader()
         .take(4 * 1024 * 1024)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("skin download failed: {err}"))?;
+        .map_err(|err| format!("texture download failed: {err}"))?;
     if bytes.is_empty() {
-        return Err("skin download was empty".to_string());
+        return Err("texture download was empty".to_string());
     }
     Ok(bytes)
 }
 
 fn lookup_player(username: &str) -> PlayerLookupResult {
-    let username = username.trim();
-    if let Some(cached) = read_cached_player(username) {
-        return cached;
+    let cached = read_cached_player(username);
+    let result = lookup_player_network(username);
+    match result {
+        PlayerLookupResult::Ok { .. } => result,
+        _ => cached.unwrap_or(result),
     }
+}
+
+fn lookup_player_network(username: &str) -> PlayerLookupResult {
+    let username = username.trim();
     let agent = ureq::AgentBuilder::new()
         .timeout(Duration::from_secs(15))
         .user_agent(concat!("MCSEEDR/", env!("CARGO_PKG_VERSION")))
@@ -267,26 +295,41 @@ fn lookup_player(username: &str) -> PlayerLookupResult {
     let cape_url = textures
         .get("CAPE")
         .and_then(|value| value.get("url"))
-        .and_then(|value| value.as_str());
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
     let mut cape_bytes = None;
     let mut cape = None;
-    if let Some(url) = cape_url
-        && let Ok(bytes) = download_png(&agent, url)
-        && let Ok(parsed) = PlayerCape::from_png(&bytes)
-    {
-        cape = Some(parsed);
-        cape_bytes = Some(bytes);
+    let mut cape_error = None;
+    if let Some(url) = &cape_url {
+        match download_png(&agent, url) {
+            Ok(bytes) => match PlayerCape::from_png(&bytes) {
+                Ok(parsed) => {
+                    cape = Some(parsed);
+                    cape_bytes = Some(bytes);
+                }
+                Err(err) => cape_error = Some(format!("Mojang cape texture was invalid: {err}")),
+            },
+            Err(err) => cape_error = Some(err),
+        }
     }
     let dir = player_cache_dir(username);
     if std::fs::create_dir_all(&dir).is_ok() {
         let _ = std::fs::write(dir.join("skin.png"), &skin_bytes);
-        if let Some(bytes) = &cape_bytes {
-            let _ = std::fs::write(dir.join("cape.png"), bytes);
+        match &cape_bytes {
+            Some(bytes) => {
+                let _ = std::fs::write(dir.join("cape.png"), bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(dir.join("cape.png"));
+            }
         }
         let profile = serde_json::json!({
             "id": uuid,
             "name": name,
             "slim": slim,
+            "cape_url": cape_url,
+            "cape_cached": cape.is_some(),
+            "cape_checked": true,
         });
         if let Ok(text) = serde_json::to_string_pretty(&profile) {
             let _ = std::fs::write(dir.join("profile.json"), text);
@@ -296,6 +339,9 @@ fn lookup_player(username: &str) -> PlayerLookupResult {
         name,
         skin,
         cape,
+        cape_url,
+        cape_error,
+        cape_checked: true,
         slim,
         cached: false,
     }
@@ -389,6 +435,35 @@ impl McseedrApp {
         if let Ok(value) = std::env::var("MCSEEDR_PLAYER_IDLE") {
             self.player_idle = value != "0";
         }
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_WALK") {
+            self.player_walk = value != "0";
+        }
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_CAPE_VISIBLE") {
+            self.player_cape_visible = value != "0";
+        }
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_DELAY")
+            && let Ok(seconds) = value.trim().parse::<f32>()
+        {
+            self.player_auto_delay = seconds.clamp(0.0, 30.0);
+        }
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_SHOT") {
+            self.player_auto_shot = value != "0";
+        }
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_EXPORT")
+            && !value.trim().is_empty()
+        {
+            let size = std::env::var("MCSEEDR_PLAYER_EXPORT_SIZE")
+                .ok()
+                .and_then(|text| {
+                    let (width, height) = text.split_once('x')?;
+                    Some((
+                        width.trim().parse::<usize>().ok()?.clamp(1, 8192),
+                        height.trim().parse::<usize>().ok()?.clamp(1, 8192),
+                    ))
+                })
+                .unwrap_or((1024, 1024));
+            self.player_auto_export = Some((PathBuf::from(value.trim()), size.0, size.1));
+        }
         self.player_skin_default = startup_path.is_empty();
         if !startup_path.is_empty() {
             self.load_player_path(Path::new(&startup_path), PlayerFileMode::Skin, false);
@@ -403,6 +478,11 @@ impl McseedrApp {
             self.start_player_lookup();
         }
         self.apply_default_player_skin();
+        if let Ok(value) = std::env::var("MCSEEDR_PLAYER_CAPE")
+            && !value.trim().is_empty()
+        {
+            self.load_player_path(Path::new(value.trim()), PlayerFileMode::Cape, false);
+        }
         self.player_dirty = true;
     }
 
@@ -445,8 +525,16 @@ impl McseedrApp {
             },
             PlayerFileMode::Cape => match PlayerCape::from_png(&bytes) {
                 Ok(cape) => {
-                    self.player_cape = Some(cape);
-                    self.player_message = "Cape loaded.".to_string();
+                    let file_name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().to_string())
+                        .unwrap_or_else(|| path.display().to_string());
+                    self.player_loaded_cape = Some(cape);
+                    self.player_message = if self.player_profile_cape.is_some() {
+                        format!("Loaded cape {file_name}; it overrides the profile cape.")
+                    } else {
+                        format!("Loaded cape {file_name}.")
+                    };
                     self.player_message_error = false;
                     self.player_dirty = true;
                 }
@@ -498,12 +586,16 @@ impl McseedrApp {
                         name,
                         skin,
                         cape,
+                        cape_url,
+                        cape_error,
+                        cape_checked,
                         slim,
                         cached,
                     } => {
                         self.player_skin = Some(skin);
                         self.player_skin_default = false;
-                        self.player_cape = cape;
+                        let has_cape = cape.is_some();
+                        self.player_profile_cape = cape;
                         self.player_slim = slim;
                         self.player_skin_name = format!("{name} (Mojang)");
                         self.player_username = name.clone();
@@ -511,12 +603,52 @@ impl McseedrApp {
                         if cached_path.is_file() {
                             self.player_skin_path = cached_path.display().to_string();
                         }
-                        self.player_message = if cached {
-                            format!("Loaded cached skin for {name}.")
+                        let mut message = if cached {
+                            if has_cape {
+                                format!("Loaded cached skin and cape for {name}.")
+                            } else if let Some(err) = &cape_error {
+                                format!(
+                                    "Loaded cached skin for {name}; the profile cape could not be loaded: {err}."
+                                )
+                            } else if cape_url.is_some() {
+                                format!(
+                                    "Loaded cached skin for {name}; the profile lists a cape but no cape PNG is cached."
+                                )
+                            } else if cape_checked {
+                                format!("Loaded cached skin for {name}; this profile has no cape.")
+                            } else {
+                                format!(
+                                    "Loaded cached skin for {name}; no cape is cached for this profile."
+                                )
+                            }
+                        } else if has_cape {
+                            format!(
+                                "Downloaded skin and cape for {name} from Mojang and cached them locally."
+                            )
+                        } else if let Some(err) = &cape_error {
+                            format!(
+                                "Downloaded skin for {name} from Mojang; the profile cape could not be loaded: {err}."
+                            )
+                        } else if cape_url.is_some() {
+                            format!(
+                                "Downloaded skin for {name} from Mojang; the profile lists a cape URL but no usable cape PNG was returned."
+                            )
                         } else {
-                            format!("Downloaded skin for {name} from Mojang and cached it locally.")
+                            format!(
+                                "Downloaded skin for {name} from Mojang; this profile has no cape."
+                            )
                         };
+                        if self.player_loaded_cape.is_some() && has_cape {
+                            message.push_str(" The loaded cape PNG overrides the profile cape.");
+                        }
+                        self.player_message = message;
                         self.player_message_error = false;
+                        if (has_cape || self.player_loaded_cape.is_some())
+                            && self.player_cape_visible
+                        {
+                            self.player_goal_yaw = 330.0;
+                            self.player_goal_pitch = 10.0;
+                        }
                         self.player_dirty = true;
                         self.save_ui_settings();
                     }
@@ -569,10 +701,20 @@ impl McseedrApp {
         }
     }
 
+    fn active_player_cape(&self) -> Option<&PlayerCape> {
+        if !self.player_cape_visible {
+            return None;
+        }
+        self.player_loaded_cape
+            .as_ref()
+            .or(self.player_profile_cape.as_ref())
+    }
+
     fn player_pose(&self) -> PlayerPose {
         PlayerPose {
             slim: self.player_slim,
             idle: self.player_idle,
+            walk: self.player_walk,
             time: self.player_time,
             yaw_deg: self.player_yaw_angle,
         }
@@ -585,27 +727,24 @@ impl McseedrApp {
         self.player_goal_target = [0.0, 1.0, 0.0];
     }
 
-    fn export_player_png(&mut self, width: usize, height: usize) {
+    fn export_player_png_to(&mut self, path: &Path, width: usize, height: usize) {
         let Some(skin) = self.player_skin.clone() else {
             self.player_export_message =
                 "Load a skin before exporting a transparent PNG.".to_string();
             return;
         };
         let camera = self.player_orbit().camera();
+        let width = width.max(1);
+        let height = height.max(1);
         let image = render_player(
             &skin,
-            self.player_cape.as_ref(),
+            self.active_player_cape(),
             self.player_pose(),
             &camera,
-            width.max(1),
-            height.max(1),
+            width,
+            height,
         );
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_millis())
-            .unwrap_or(0);
-        let path = default_export_dir().join(format!("player-export-{stamp}.png"));
-        match write_png_rgba(&path, width as u32, height as u32, &image.rgba) {
+        match write_png_rgba(path, width as u32, height as u32, &image.rgba) {
             Ok(()) => {
                 self.player_export_message = format!(
                     "Saved transparent PNG: {} ({width}x{height})",
@@ -616,6 +755,15 @@ impl McseedrApp {
                 self.player_export_message = format!("Could not save transparent PNG: {err}");
             }
         }
+    }
+
+    fn export_player_png(&mut self, width: usize, height: usize) {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis())
+            .unwrap_or(0);
+        let path = default_export_dir().join(format!("player-export-{stamp}.png"));
+        self.export_player_png_to(&path, width, height);
     }
 
     pub(super) fn player_viewport(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -667,9 +815,10 @@ impl McseedrApp {
             || (0..3).any(|axis| {
                 (self.player_goal_target[axis] - self.player_target[axis]).abs() > 0.001
             });
-        if self.player_idle {
+        if self.player_idle || self.player_walk || self.player_turntable {
             self.player_time += dt as f32;
         }
+        self.player_auto_timer += dt as f32;
         if self.player_turntable {
             self.player_yaw_angle = (self.player_yaw_angle + dt * 42.0).rem_euclid(360.0);
         }
@@ -689,7 +838,7 @@ impl McseedrApp {
             width = ((width as f32 * scale).round() as usize).max(1);
             height = ((height as f32 * scale).round() as usize).max(1);
         }
-        let animating = self.player_idle || self.player_turntable;
+        let animating = self.player_idle || self.player_walk || self.player_turntable;
         let size_changed = self.player_preview_size != [width, height];
         let due = self.player_dirty
             || size_changed
@@ -705,7 +854,7 @@ impl McseedrApp {
                 let camera = self.player_orbit().camera();
                 let image = render_player(
                     &skin,
-                    self.player_cape.as_ref(),
+                    self.active_player_cape(),
                     self.player_pose(),
                     &camera,
                     width,
@@ -775,7 +924,25 @@ impl McseedrApp {
             egui::FontId::proportional(11.5),
             c_muted(),
         );
-        if moving || animating || self.player_lookup_busy {
+        if self.player_auto_timer >= self.player_auto_delay
+            && !self.player_lookup_busy
+            && self.player_skin.is_some()
+            && self.player_texture.is_some()
+        {
+            if let Some((path, width, height)) = self.player_auto_export.clone()
+                && !self.player_auto_export_done
+            {
+                self.export_player_png_to(&path, width, height);
+                self.player_auto_export_done = true;
+                self.player_dirty = true;
+            }
+            let export_ready = self.player_auto_export.is_none() || self.player_auto_export_done;
+            if self.player_auto_shot && export_ready {
+                self.player_auto_shot = false;
+                self.request_view_screenshot(ctx);
+            }
+        }
+        if moving || animating || self.player_lookup_busy || self.player_auto_shot {
             ctx.request_repaint();
         }
     }
@@ -974,14 +1141,44 @@ impl McseedrApp {
                     self.open_player_browser(PlayerFileMode::Cape);
                 }
             });
-            if self.player_cape.is_some() {
-                ui.horizontal(|ui| {
-                    hint(ui, "Cape loaded.");
+            let has_profile_cape = self.player_profile_cape.is_some();
+            let has_loaded_cape = self.player_loaded_cape.is_some();
+            if has_profile_cape || has_loaded_cape {
+                let source = if has_loaded_cape && has_profile_cape {
+                    "Loaded cape PNG (overrides the profile cape)."
+                } else if has_loaded_cape {
+                    "Loaded cape PNG."
+                } else {
+                    "Profile cape loaded."
+                };
+                ui.horizontal_wrapped(|ui| {
+                    hint(ui, source);
                     if compact_button(ui, "Clear cape").clicked() {
-                        self.player_cape = None;
+                        if has_loaded_cape {
+                            self.player_loaded_cape = None;
+                            self.player_message = if has_profile_cape {
+                                "Cleared the loaded cape PNG; the profile cape shows again."
+                                    .to_string()
+                            } else {
+                                "Cape cleared.".to_string()
+                            };
+                        } else {
+                            self.player_profile_cape = None;
+                            self.player_message =
+                                "Profile cape cleared. Look up the name again to reload it."
+                                    .to_string();
+                        }
+                        self.player_message_error = false;
                         self.player_dirty = true;
                     }
                 });
+                let cape_shown = check_box(ui, &mut self.player_cape_visible, "Show cape")
+                    .on_hover_text("Show the cape in the viewer and in exported PNGs.")
+                    .changed();
+                if cape_shown {
+                    changed = true;
+                    self.player_dirty = true;
+                }
             }
             ui.add_space(4.0);
             segmented(ui, |ui| {
@@ -1042,9 +1239,20 @@ impl McseedrApp {
         section_label(ui, "Pose");
         card(ui, |ui| {
             let idle = check_box(ui, &mut self.player_idle, "Idle animation")
-                .on_hover_text("Gentle arm sway, head turn and cape movement.")
+                .on_hover_text(
+                    "Slow head look that uses the jar head pitch and yaw formula. Arms and legs stay in the jar zero swing idle pose.",
+                )
                 .changed();
             if idle {
+                changed = true;
+                self.player_dirty = true;
+            }
+            let walk = check_box(ui, &mut self.player_walk, "Walk")
+                .on_hover_text(
+                    "Walk in place with the jar arm and leg swing, and let the cape lift and sway from the jar cape rotation.",
+                )
+                .changed();
+            if walk {
                 changed = true;
                 self.player_dirty = true;
             }
@@ -1108,7 +1316,7 @@ impl McseedrApp {
             }
             hint(
                 ui,
-                "Exports use the current skin, pose, turntable angle, orbit, zoom and pan with no background.",
+                "Exports use the current skin, cape, pose, turntable angle, orbit, zoom and pan with no background.",
             );
         });
         if changed || self.player_dirty {

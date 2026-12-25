@@ -1,6 +1,37 @@
 use crate::entity_model::TexturedPart;
 use mcseedr_core::{ENTITY_FLAG_WALKING, SimpleEntity};
 
+#[derive(Clone, Copy)]
+pub(crate) struct KeyframeDef {
+    pub time: f32,
+    pub pre: [f32; 3],
+    pub post: [f32; 3],
+    pub catmull: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AnimationChannelDef {
+    pub bone: &'static str,
+    pub target: u8,
+    pub frames: &'static [KeyframeDef],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct AnimationDef {
+    pub name: &'static str,
+    pub length: f32,
+    pub looping: bool,
+    pub channels: &'static [AnimationChannelDef],
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BoneFrame {
+    pub bone: &'static str,
+    pub offset: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: [f32; 3],
+}
+
 pub(crate) const ROLE_NONE: f32 = 0.0;
 pub(crate) const ROLE_HEAD: f32 = 1.0;
 pub(crate) const ROLE_BODY: f32 = 2.0;
@@ -665,6 +696,350 @@ pub(crate) fn animation_rotation(anim: &PartAnimation, time: f32) -> [f32; 3] {
     }
 }
 
+fn keyframe_definition(kind: &str, baby: bool, walking: bool) -> Option<&'static str> {
+    Some(match kind {
+        "bat" => "BatAnimation.BAT_FLYING",
+        "armadillo" if baby => {
+            if walking {
+                "BabyArmadilloAnimation.ARMADILLO_BABY_WALK"
+            } else {
+                "BabyArmadilloAnimation.ARMADILLO_BABY_PEEK"
+            }
+        }
+        "armadillo" => {
+            if walking {
+                "ArmadilloAnimation.ARMADILLO_WALK"
+            } else {
+                "ArmadilloAnimation.ARMADILLO_PEEK"
+            }
+        }
+        "axolotl" if baby => {
+            if walking {
+                "BabyAxolotlAnimation.AXOLOTL_WALK_FLOOR"
+            } else {
+                "BabyAxolotlAnimation.BABY_AXOLOTL_IDLE_FLOOR"
+            }
+        }
+        "rabbit" if baby => {
+            if walking {
+                "BabyRabbitAnimation.HOP"
+            } else {
+                "BabyRabbitAnimation.IDLE_HEAD_TILT"
+            }
+        }
+        "rabbit" => {
+            if walking {
+                "RabbitAnimation.HOP"
+            } else {
+                "RabbitAnimation.IDLE_HEAD_TILT"
+            }
+        }
+        "camel" | "camel_husk" if baby => {
+            if walking {
+                "CamelBabyAnimation.CAMEL_BABY_WALK"
+            } else {
+                "CamelBabyAnimation.CAMEL_BABY_IDLE"
+            }
+        }
+        "camel" | "camel_husk" => {
+            if walking {
+                "CamelAnimation.CAMEL_WALK"
+            } else {
+                "CamelAnimation.CAMEL_IDLE"
+            }
+        }
+        "copper_golem" => {
+            if walking {
+                "CopperGolemAnimation.COPPER_GOLEM_WALK"
+            } else {
+                "CopperGolemAnimation.COPPER_GOLEM_IDLE"
+            }
+        }
+        "breeze" => "BreezeAnimation.IDLE",
+        "creaking" if walking => "CreakingAnimation.CREAKING_WALK",
+        "frog" if walking => "FrogAnimation.FROG_WALK",
+        "nautilus" | "zombie_nautilus" => "NautilusAnimation.SWIMMING",
+        "sniffer" if !baby => {
+            if walking {
+                "SnifferAnimation.SNIFFER_WALK"
+            } else {
+                "SnifferAnimation.SNIFFER_SNIFF_SEARCH"
+            }
+        }
+        "fox" if baby && walking => "FoxBabyAnimation.FOX_BABY_WALK",
+        _ => return None,
+    })
+}
+
+pub(crate) fn keyframed(kind: &str, baby: bool) -> bool {
+    keyframe_definition(kind, baby, false).is_some()
+        || keyframe_definition(kind, baby, true).is_some()
+}
+
+fn sample_channel(frames: &[KeyframeDef], elapsed: f32) -> [f32; 3] {
+    let last = frames.len() - 1;
+    let mut i = 0usize;
+    for (index, frame) in frames.iter().enumerate() {
+        if frame.time <= elapsed {
+            i = index;
+        } else {
+            break;
+        }
+    }
+    let j = (i + 1).min(last);
+    let alpha = if i == j || frames[j].time <= frames[i].time {
+        0.0
+    } else {
+        ((elapsed - frames[i].time) / (frames[j].time - frames[i].time)).clamp(0.0, 1.0)
+    };
+    if frames[j].catmull {
+        let p0 = frames[i.saturating_sub(1)].post;
+        let p1 = frames[i].post;
+        let p2 = frames[j].post;
+        let p3 = frames[(j + 1).min(last)].post;
+        let mut out = [0.0; 3];
+        for axis in 0..3 {
+            let a = p0[axis];
+            let b = p1[axis];
+            let c = p2[axis];
+            let d = p3[axis];
+            out[axis] = 0.5
+                * (2.0 * b
+                    + (-a + c) * alpha
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * alpha * alpha
+                    + (-a + 3.0 * b - 3.0 * c + d) * alpha * alpha * alpha);
+        }
+        out
+    } else {
+        let mut out = [0.0; 3];
+        for axis in 0..3 {
+            out[axis] = frames[i].post[axis] + (frames[j].pre[axis] - frames[i].post[axis]) * alpha;
+        }
+        out
+    }
+}
+
+pub(crate) fn keyframe_frames(
+    kind: &str,
+    entity: &SimpleEntity,
+    time: f32,
+) -> Option<Vec<BoneFrame>> {
+    let walking = entity.flags & ENTITY_FLAG_WALKING != 0;
+    let name = keyframe_definition(kind, entity.baby(), walking)?;
+    if !keyframed(kind, entity.baby()) {
+        return None;
+    }
+    if let Some(found) = crate::extracted_animations::ANIMATIONS
+        .iter()
+        .find(|def| def.name == name)
+    {
+        let elapsed = time + entity.age * 0.05;
+        let elapsed = if found.looping {
+            elapsed.rem_euclid(found.length.max(0.001))
+        } else {
+            (elapsed.rem_euclid(found.length.max(0.001))).min(found.length)
+        };
+        let mut frames: Vec<BoneFrame> = Vec::new();
+        for channel in found.channels {
+            let value = sample_channel(channel.frames, elapsed);
+            if let Some(existing) = frames.iter_mut().find(|frame| frame.bone == channel.bone) {
+                match channel.target {
+                    0 => existing.offset = value,
+                    1 => existing.rot = value,
+                    _ => existing.scale = value,
+                }
+            } else {
+                let mut frame = BoneFrame {
+                    bone: channel.bone,
+                    offset: [0.0; 3],
+                    rot: [0.0; 3],
+                    scale: [1.0; 3],
+                };
+                match channel.target {
+                    0 => frame.offset = value,
+                    1 => frame.rot = value,
+                    _ => frame.scale = value,
+                }
+                frames.push(frame);
+            }
+        }
+        return Some(frames);
+    }
+    None
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct KeyframeStep {
+    pub pivot: [f32; 3],
+    pub offset: [f32; 3],
+    pub rot: [f32; 3],
+    pub scale: [f32; 3],
+}
+
+fn bone_matches(part_name: &str, bone: &str) -> bool {
+    part_name == bone
+        || part_name
+            .strip_prefix(bone)
+            .is_some_and(|rest| rest.starts_with('_'))
+}
+
+fn bone_pivot(bone: &str, parts: &[TexturedPart], fallback: [f32; 3]) -> [f32; 3] {
+    if let Some(part) = parts.iter().find(|part| bone_matches(part.name, bone)) {
+        return part.pivot;
+    }
+    if let Some(part) = parts.iter().find(|part| {
+        let mut parent = part.parent;
+        for _ in 0..8 {
+            if parent.is_empty() {
+                break;
+            }
+            if bone_matches(parent, bone) {
+                return true;
+            }
+            match parts.iter().find(|candidate| candidate.name == parent) {
+                Some(candidate) => parent = candidate.parent,
+                None => break,
+            }
+        }
+        false
+    }) {
+        return part.pivot;
+    }
+    fallback
+}
+
+pub(crate) fn keyframe_steps(
+    part: &TexturedPart,
+    parts: &[TexturedPart],
+    frames: &[BoneFrame],
+) -> Vec<KeyframeStep> {
+    let mut chain: Vec<&str> = Vec::new();
+    let mut parent = part.parent;
+    let mut guard = 0;
+    while !parent.is_empty() && guard < 12 {
+        chain.push(parent);
+        match parts.iter().find(|candidate| candidate.name == parent) {
+            Some(candidate) => parent = candidate.parent,
+            None => break,
+        }
+        guard += 1;
+    }
+    chain.push(part.name);
+    chain.reverse();
+    let mut steps: Vec<KeyframeStep> = Vec::new();
+    let mut used: Vec<&'static str> = Vec::new();
+    for node in chain {
+        for frame in frames {
+            if used.contains(&frame.bone) {
+                continue;
+            }
+            if !bone_matches(node, frame.bone) {
+                continue;
+            }
+            used.push(frame.bone);
+            steps.push(KeyframeStep {
+                pivot: bone_pivot(frame.bone, parts, part.pivot),
+                offset: frame.offset,
+                rot: frame.rot,
+                scale: frame.scale,
+            });
+        }
+    }
+    for frame in frames {
+        if used.contains(&frame.bone) {
+            continue;
+        }
+        if bone_matches(part.name, frame.bone) {
+            used.push(frame.bone);
+            steps.push(KeyframeStep {
+                pivot: bone_pivot(frame.bone, parts, part.pivot),
+                offset: frame.offset,
+                rot: frame.rot,
+                scale: frame.scale,
+            });
+        }
+    }
+    steps
+}
+
+pub(crate) fn apply_keyframe_step(point: [f32; 3], step: &KeyframeStep) -> [f32; 3] {
+    let pivot = [
+        step.pivot[0] + step.offset[0],
+        step.pivot[1] + step.offset[1],
+        step.pivot[2] + step.offset[2],
+    ];
+    let mut p = rotate_point(point, pivot, step.rot);
+    p = [
+        (p[0] - pivot[0]) * step.scale[0] + pivot[0],
+        (p[1] - pivot[1]) * step.scale[1] + pivot[1],
+        (p[2] - pivot[2]) * step.scale[2] + pivot[2],
+    ];
+    p
+}
+
+pub(crate) fn dragon_frames(time: f32) -> Vec<BoneFrame> {
+    let flap = time * 0.45;
+    let f2 = flap * std::f32::consts::TAU;
+    let mut frames = Vec::new();
+    let wing_x = f2.cos() * 0.2 - 0.125;
+    let wing_z = (f2.sin() + 0.125) * 0.8;
+    frames.push(BoneFrame {
+        bone: "left_wing",
+        offset: [0.0; 3],
+        rot: [wing_x, -0.25, wing_z],
+        scale: [1.0; 3],
+    });
+    frames.push(BoneFrame {
+        bone: "right_wing",
+        offset: [0.0; 3],
+        rot: [wing_x, 0.25, -wing_z],
+        scale: [1.0; 3],
+    });
+    let tip_z = ((f2 + 2.0).sin() + 0.5) * 0.75;
+    frames.push(BoneFrame {
+        bone: "left_wing_tip",
+        offset: [0.0; 3],
+        rot: [0.0, 0.0, -tip_z],
+        scale: [1.0; 3],
+    });
+    frames.push(BoneFrame {
+        bone: "right_wing_tip",
+        offset: [0.0; 3],
+        rot: [0.0, 0.0, tip_z],
+        scale: [1.0; 3],
+    });
+    frames.push(BoneFrame {
+        bone: "jaw",
+        offset: [0.0; 3],
+        rot: [-(f2.sin() + 1.0) * 0.2, 0.0, 0.0],
+        scale: [1.0; 3],
+    });
+    let neck_names = ["neck0", "neck1", "neck2", "neck3", "neck4"];
+    for (index, name) in neck_names.iter().enumerate() {
+        frames.push(BoneFrame {
+            bone: name,
+            offset: [0.0; 3],
+            rot: [-(flap + index as f32 * 0.45).cos() * 0.15, 0.0, 0.0],
+            scale: [1.0; 3],
+        });
+    }
+    let tail_names = [
+        "tail0", "tail1", "tail2", "tail3", "tail4", "tail5", "tail6", "tail7", "tail8", "tail9",
+        "tail10", "tail11",
+    ];
+    let mut acc = 0.0f32;
+    for (index, name) in tail_names.iter().enumerate() {
+        acc += (flap + index as f32 * 0.45).sin() * 0.05;
+        frames.push(BoneFrame {
+            bone: name,
+            offset: [0.0; 3],
+            rot: [-acc, std::f32::consts::PI, 0.0],
+            scale: [1.0; 3],
+        });
+    }
+    frames
+}
+
 pub(crate) fn rotate_point(point: [f32; 3], pivot: [f32; 3], rot: [f32; 3]) -> [f32; 3] {
     let mut p = [
         point[0] - pivot[0],
@@ -948,5 +1323,38 @@ mod tests {
         let arrow_parts = crate::entity_model::model(arrow_slot, false, Some("26.3")).unwrap();
         let rigid = part_animation("arrow", &arrow, &arrow_parts, &arrow_parts[0]);
         assert_eq!(rigid.role, ROLE_NONE);
+    }
+
+    #[test]
+    fn keyframe_tables_match_jar_counts() {
+        let animations = crate::extracted_animations::ANIMATIONS;
+        assert_eq!(animations.len(), 74);
+        let channels: usize = animations.iter().map(|def| def.channels.len()).sum();
+        assert_eq!(channels, 848);
+        let frames: usize = animations
+            .iter()
+            .flat_map(|def| def.channels.iter())
+            .map(|channel| channel.frames.len())
+            .sum();
+        assert_eq!(frames, 5070);
+        let bat = animations
+            .iter()
+            .find(|def| def.name == "BatAnimation.BAT_FLYING")
+            .unwrap();
+        assert!(bat.looping);
+        assert_eq!(bat.length, 0.5);
+        let camel = SimpleEntity::new("camel", 0.0, 0.0, 0.0, 0.0);
+        let start = keyframe_frames("camel", &camel, 0.0).unwrap();
+        let later = keyframe_frames("camel", &camel, 1.0).unwrap();
+        assert!(!start.is_empty());
+        assert_eq!(start.len(), later.len());
+        assert!(start.iter().zip(later.iter()).any(|(a, b)| a.rot != b.rot));
+        assert!(keyframed("camel", false));
+        assert!(keyframed("camel", true));
+        assert!(!keyframed("cow", false));
+        let a = dragon_frames(0.0);
+        let b = dragon_frames(0.4);
+        assert_eq!(a.len(), 22);
+        assert!(a.iter().zip(b.iter()).any(|(x, y)| x.rot != y.rot));
     }
 }

@@ -1,20 +1,21 @@
 use chunker_data::McVersion;
 use mcseedr_core::{
-    AtlasMapping, BlockModel, ChunkPos, Dimension, Seed, SimpleEntity, VoxelBlock, VoxelFluid,
-    VoxelSource,
+    AtlasMapping, BlockModel, ChunkPos, Dimension, LodTile, Seed, SimpleEntity, VoxelBlock,
+    VoxelFluid, VoxelSource,
 };
 use mcseedr_java::{
     BiomeEntry, BlockEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
-    DEFAULT_CHUNK_CACHE_BYTES, FluidKind, Java263Data, Java263Generator, MESH_CACHE_REVISION,
-    chunk_cache_key, jar_fingerprint,
+    DEFAULT_CHUNK_CACHE_BYTES, FarPalette, FluidKind, Java263Data, Java263Generator,
+    MESH_CACHE_REVISION, chunk_cache_key, chunk_to_lod_tile, jar_fingerprint,
 };
 use mcseedr_renderer::{
     GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
-    RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA,
-    RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT,
+    FAR_LEVELS, FAR_TILE_WORDS, RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FAR,
+    RAYMARCH_FLAG_FULL_CUBE,
+    RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT,
     RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial,
     RaymarchWorld, RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes,
-    emitter_quads, emitter_uvs, entity_ray_quads_entity_at, mesh_gpu_chunk, mesh_gpu_lod_with,
+    emitter_quads, emitter_uvs, entity_ray_quads_entity_at, mesh_gpu_chunk, mesh_gpu_lod_tile,
     model_ray_quads, model_version_key, pack_ray_boxes, plant_ray_quads,
 };
 use std::collections::hash_map::DefaultHasher;
@@ -29,6 +30,13 @@ use std::time::Instant;
 
 const MAX_DATA_CACHE: usize = 1800;
 const MAX_MESH_CACHE: usize = 1800;
+const MAX_LOD_TILES: usize = 1600;
+const MAX_FAR_TILES: usize = 6000;
+pub const LOD_RANGE_MIN: i32 = 512;
+pub const LOD_RANGE_MAX: i32 = 32768;
+pub const LOD_RANGE_DEFAULT: i32 = 16384;
+const LOD_TILE_CELLS: usize = 16;
+const LOD_TILE_CHUNKS: i64 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DataKey {
@@ -51,6 +59,31 @@ impl MeshKey {
         self.hash(&mut hasher);
         hasher.finish()
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FarLodKey {
+    pub seed: u64,
+    pub dimension: Dimension,
+    pub tile_x: i64,
+    pub tile_z: i64,
+    pub cell_size: i32,
+}
+
+impl FarLodKey {
+    pub fn gpu_id(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        "far-lod".hash(&mut hasher);
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+fn lod_data_gpu_id(key: &DataKey) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    "inner-lod".hash(&mut hasher);
+    key.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn mapping_fingerprint(mapping: Option<AtlasMapping>) -> u64 {
@@ -147,7 +180,13 @@ enum Job {
         epoch: u64,
         config: GenConfig,
         config_id: u64,
-        key: DataKey,
+        keys: [DataKey; 4],
+    },
+    GenerateFarLod {
+        epoch: u64,
+        config: GenConfig,
+        config_id: u64,
+        key: FarLodKey,
     },
     MeshNear {
         epoch: u64,
@@ -160,8 +199,15 @@ enum Job {
     },
     MeshLod {
         epoch: u64,
-        mesh_key: MeshKey,
-        neighbors: [Option<Arc<ChunkData>>; 9],
+        key: DataKey,
+        neighbors: [Option<Arc<LodTile>>; 9],
+        mapping: Option<AtlasMapping>,
+        max_y: Option<i32>,
+    },
+    MeshFarLod {
+        epoch: u64,
+        key: FarLodKey,
+        neighbors: [Option<Arc<LodTile>>; 9],
         mapping: Option<AtlasMapping>,
         max_y: Option<i32>,
     },
@@ -181,14 +227,19 @@ enum JobResult {
     },
     GeneratedLod {
         epoch: u64,
-        key: DataKey,
-        data: ChunkData,
+        tiles: Vec<(DataKey, LodTile)>,
         gen_ms: f32,
-        hit: bool,
+        hits: u32,
         load_ms: f32,
         generate_ms: f32,
         store_ms: f32,
         jar_ms: f32,
+    },
+    GeneratedFarLod {
+        epoch: u64,
+        key: FarLodKey,
+        tile: LodTile,
+        gen_ms: f32,
     },
     Meshed {
         epoch: u64,
@@ -196,6 +247,23 @@ enum JobResult {
         mesh: GpuChunkMesh,
         mesh_ms: f32,
         cached: bool,
+    },
+    MeshedLod {
+        epoch: u64,
+        key: DataKey,
+        mesh: GpuChunkMesh,
+        mesh_ms: f32,
+    },
+    MeshedFar {
+        epoch: u64,
+        key: FarLodKey,
+        mesh: GpuChunkMesh,
+        mesh_ms: f32,
+    },
+    FailedFar {
+        epoch: u64,
+        key: FarLodKey,
+        message: String,
     },
     Failed {
         epoch: u64,
@@ -210,7 +278,11 @@ impl JobResult {
         match self {
             JobResult::GeneratedTile { epoch, .. }
             | JobResult::GeneratedLod { epoch, .. }
+            | JobResult::GeneratedFarLod { epoch, .. }
             | JobResult::Meshed { epoch, .. }
+            | JobResult::MeshedLod { epoch, .. }
+            | JobResult::MeshedFar { epoch, .. }
+            | JobResult::FailedFar { epoch, .. }
             | JobResult::Failed { epoch, .. } => *epoch,
         }
     }
@@ -272,7 +344,7 @@ impl Queue {
         let mut removed = Vec::new();
         if let Ok(mut guard) = self.jobs.lock() {
             guard.high.retain(|job| match job {
-                Job::MeshNear { mesh_key, .. } | Job::MeshLod { mesh_key, .. } => {
+                Job::MeshNear { mesh_key, .. } => {
                     if allowed.contains(mesh_key) {
                         true
                     } else {
@@ -294,9 +366,9 @@ impl Queue {
 impl Job {
     fn priority(&self) -> u8 {
         match self {
-            Job::MeshNear { .. } | Job::MeshLod { .. } => 0,
+            Job::MeshNear { .. } | Job::MeshLod { .. } | Job::MeshFarLod { .. } => 0,
             Job::GenerateTile { .. } => 1,
-            Job::GenerateLod { .. } => 2,
+            Job::GenerateLod { .. } | Job::GenerateFarLod { .. } => 2,
         }
     }
 
@@ -304,8 +376,10 @@ impl Job {
         match self {
             Job::GenerateTile { epoch, .. }
             | Job::GenerateLod { epoch, .. }
+            | Job::GenerateFarLod { epoch, .. }
             | Job::MeshNear { epoch, .. }
-            | Job::MeshLod { epoch, .. } => *epoch,
+            | Job::MeshLod { epoch, .. }
+            | Job::MeshFarLod { epoch, .. } => *epoch,
         }
     }
 }
@@ -313,6 +387,7 @@ impl Job {
 struct LocalGenerator {
     config_id: u64,
     generator: Java263Generator,
+    far_palette: FarPalette,
 }
 
 #[derive(Clone, Debug)]
@@ -340,12 +415,9 @@ fn ensure_generator<'a>(
     slot: &'a mut Option<LocalGenerator>,
     config: &GenConfig,
     config_id: u64,
-) -> Result<&'a Java263Generator, String> {
+) -> Result<&'a LocalGenerator, String> {
     if slot.as_ref().map(|local| local.config_id) == Some(config_id) {
-        return Ok(&slot
-            .as_ref()
-            .expect("checked local generator presence")
-            .generator);
+        return Ok(slot.as_ref().expect("checked local generator presence"));
     }
     let version = McVersion::parse(&config.version_id)
         .ok_or_else(|| format!("unsupported chunker version {}", config.version_id))?;
@@ -360,14 +432,13 @@ fn ensure_generator<'a>(
     let generator = data
         .generator(config.seed, config.dimension)
         .map_err(|err| format!("{err:#}"))?;
+    let far_palette = generator.far_palette();
     *slot = Some(LocalGenerator {
         config_id,
         generator,
+        far_palette,
     });
-    Ok(&slot
-        .as_ref()
-        .expect("local generator was just stored")
-        .generator)
+    Ok(slot.as_ref().expect("local generator was just stored"))
 }
 
 fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
@@ -447,7 +518,7 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                     let tile_x = keys[0].pos.x.div_euclid(2);
                     let tile_z = keys[0].pos.z.div_euclid(2);
                     let generate_started = Instant::now();
-                    match generator.generate_tile(tile_x, tile_z) {
+                    match generator.generator.generate_tile(tile_x, tile_z) {
                         Ok(chunks) => {
                             generate_ms = generate_started.elapsed().as_secs_f32() * 1000.0;
                             let store_started = Instant::now();
@@ -507,44 +578,60 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                 epoch,
                 config,
                 config_id,
-                key,
+                keys,
             } => {
                 let jar_started = Instant::now();
                 let generator = match ensure_generator(&mut local, &config, config_id) {
                     Ok(generator) => generator,
                     Err(message) => {
-                        let _ = results.send(JobResult::Failed {
-                            epoch,
-                            data_key: Some(key),
-                            mesh_key: None,
-                            message,
-                        });
+                        for key in keys {
+                            let _ = results.send(JobResult::Failed {
+                                epoch,
+                                data_key: Some(key),
+                                mesh_key: None,
+                                message: message.clone(),
+                            });
+                        }
                         continue;
                     }
                 };
                 let jar_ms = jar_started.elapsed().as_secs_f32() * 1000.0;
                 let started = Instant::now();
-                let lod_version =
-                    format!("{}|terrain|map={:016x}", config.version_id, config.map_fp);
-                let cache_key = chunk_cache_key(
-                    &lod_version,
-                    config.seed,
-                    config.dimension,
-                    key.pos,
-                    CHUNK_CACHE_REVISION,
-                    config.jar_fp,
-                );
+                let lod_version = format!("{}|map={:016x}", config.version_id, config.map_fp);
+                let cache_key = |key: &DataKey| {
+                    chunk_cache_key(
+                        &lod_version,
+                        config.seed,
+                        config.dimension,
+                        key.pos,
+                        CHUNK_CACHE_REVISION,
+                        config.jar_fp,
+                    )
+                };
                 let load_started = Instant::now();
-                let loaded = config.chunk_cache.load(&cache_key);
+                let mut cached = Vec::with_capacity(4);
+                for key in &keys {
+                    cached.push(config.chunk_cache.load(&cache_key(key)));
+                }
                 let load_ms = load_started.elapsed().as_secs_f32() * 1000.0;
-                if let Some(data) = loaded {
+                let all_hits = cached.iter().all(|entry| entry.is_some());
+                if all_hits {
+                    let tiles: Vec<(DataKey, LodTile)> = keys
+                        .iter()
+                        .zip(cached)
+                        .map(|(key, data)| {
+                            (
+                                key.clone(),
+                                chunk_to_lod_tile(data.as_ref().expect("cached chunk present")),
+                            )
+                        })
+                        .collect();
                     if queue.epoch.load(Ordering::Relaxed) == epoch {
                         let _ = results.send(JobResult::GeneratedLod {
                             epoch,
-                            key,
-                            data,
+                            tiles,
                             gen_ms: started.elapsed().as_secs_f32() * 1000.0,
-                            hit: true,
+                            hits: 4,
                             load_ms,
                             generate_ms: 0.0,
                             store_ms: 0.0,
@@ -554,21 +641,27 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                     continue;
                 }
                 let generate_started = Instant::now();
-                let generated = generator.generate_terrain_only(key.pos.x, key.pos.z);
+                let tile_x = keys[0].pos.x.div_euclid(2);
+                let tile_z = keys[0].pos.z.div_euclid(2);
+                let generated = generator.generator.generate_tile(tile_x, tile_z);
                 let generate_ms = generate_started.elapsed().as_secs_f32() * 1000.0;
                 match generated {
-                    Ok(data) => {
+                    Ok(chunks) => {
                         let store_started = Instant::now();
-                        config.chunk_cache.store(&cache_key, &data);
+                        let mut tiles = Vec::with_capacity(4);
+                        for (key, chunk) in keys.iter().cloned().zip(chunks) {
+                            config.chunk_cache.store(&cache_key(&key), &chunk);
+                            let tile = chunk_to_lod_tile(&chunk);
+                            tiles.push((key, tile));
+                        }
                         let store_ms = store_started.elapsed().as_secs_f32() * 1000.0;
                         let gen_ms = started.elapsed().as_secs_f32() * 1000.0;
                         if queue.epoch.load(Ordering::Relaxed) == epoch {
                             let _ = results.send(JobResult::GeneratedLod {
                                 epoch,
-                                key,
-                                data,
+                                tiles,
                                 gen_ms,
-                                hit: false,
+                                hits: 0,
                                 load_ms,
                                 generate_ms,
                                 store_ms,
@@ -577,10 +670,60 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                         }
                     }
                     Err(err) => {
-                        let _ = results.send(JobResult::Failed {
+                        let message = format!("{err:#}");
+                        for key in keys {
+                            let _ = results.send(JobResult::Failed {
+                                epoch,
+                                data_key: Some(key),
+                                mesh_key: None,
+                                message: message.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            Job::GenerateFarLod {
+                epoch,
+                config,
+                config_id,
+                key,
+            } => {
+                let jar_started = Instant::now();
+                let generator = match ensure_generator(&mut local, &config, config_id) {
+                    Ok(generator) => generator,
+                    Err(message) => {
+                        let _ = results.send(JobResult::FailedFar {
                             epoch,
-                            data_key: Some(key),
-                            mesh_key: None,
+                            key,
+                            message,
+                        });
+                        continue;
+                    }
+                };
+                let jar_ms = jar_started.elapsed().as_secs_f32() * 1000.0;
+                let started = Instant::now();
+                match generator.generator.generate_far_lod_tile_with_palette(
+                    key.tile_x,
+                    key.tile_z,
+                    LOD_TILE_CELLS,
+                    key.cell_size,
+                    &generator.far_palette,
+                ) {
+                    Ok(tile) => {
+                        let gen_ms = started.elapsed().as_secs_f32() * 1000.0 + jar_ms;
+                        if queue.epoch.load(Ordering::Relaxed) == epoch {
+                            let _ = results.send(JobResult::GeneratedFarLod {
+                                epoch,
+                                key,
+                                tile,
+                                gen_ms,
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let _ = results.send(JobResult::FailedFar {
+                            epoch,
+                            key,
                             message: format!("{err:#}"),
                         });
                     }
@@ -638,7 +781,7 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
             }
             Job::MeshLod {
                 epoch,
-                mesh_key,
+                key,
                 neighbors,
                 mapping,
                 max_y,
@@ -647,19 +790,55 @@ fn worker_loop(queue: Arc<Queue>, results: mpsc::Sender<JobResult>) {
                     continue;
                 }
                 let started = Instant::now();
-                let refs: [Option<&dyn VoxelSource>; 9] = std::array::from_fn(|index| {
-                    neighbors[index]
-                        .as_deref()
-                        .map(|chunk| chunk as &dyn VoxelSource)
-                });
-                let mesh = mesh_gpu_lod_with(&refs, mapping, max_y);
-                if queue.epoch.load(Ordering::Relaxed) == epoch {
-                    let _ = results.send(JobResult::Meshed {
+                let Some(center) = neighbors[4].as_deref() else {
+                    let _ = results.send(JobResult::Failed {
                         epoch,
-                        mesh_key,
+                        data_key: Some(key),
+                        mesh_key: None,
+                        message: "LOD tile was missing".to_string(),
+                    });
+                    continue;
+                };
+                let refs: [Option<&LodTile>; 9] =
+                    std::array::from_fn(|index| neighbors[index].as_deref());
+                let mesh = mesh_gpu_lod_tile(center, &refs, mapping, max_y);
+                if queue.epoch.load(Ordering::Relaxed) == epoch {
+                    let _ = results.send(JobResult::MeshedLod {
+                        epoch,
+                        key,
                         mesh,
                         mesh_ms: started.elapsed().as_secs_f32() * 1000.0,
-                        cached: false,
+                    });
+                }
+            }
+            Job::MeshFarLod {
+                epoch,
+                key,
+                neighbors,
+                mapping,
+                max_y,
+            } => {
+                if queue.epoch.load(Ordering::Relaxed) != epoch {
+                    continue;
+                }
+                let started = Instant::now();
+                let Some(center) = neighbors[4].as_deref() else {
+                    let _ = results.send(JobResult::FailedFar {
+                        epoch,
+                        key,
+                        message: "far LOD tile was missing".to_string(),
+                    });
+                    continue;
+                };
+                let refs: [Option<&LodTile>; 9] =
+                    std::array::from_fn(|index| neighbors[index].as_deref());
+                let mesh = mesh_gpu_lod_tile(center, &refs, mapping, max_y);
+                if queue.epoch.load(Ordering::Relaxed) == epoch {
+                    let _ = results.send(JobResult::MeshedFar {
+                        epoch,
+                        key,
+                        mesh,
+                        mesh_ms: started.elapsed().as_secs_f32() * 1000.0,
                     });
                 }
             }
@@ -719,6 +898,8 @@ struct Wanted {
     near_render: Vec<DataKey>,
     data_all: Vec<DataKey>,
     lod_cells: Vec<DataKey>,
+    far_cells: Vec<FarLodKey>,
+    inner_tile_bounds: (i64, i64, i64, i64),
 }
 
 pub struct ChunkStreamer {
@@ -740,11 +921,30 @@ pub struct ChunkStreamer {
     wanted_data: HashSet<DataKey>,
     wanted_mesh: HashSet<MeshKey>,
     wanted_near_render: Vec<MeshKey>,
-    wanted_lod_mesh: Vec<(MeshKey, DataKey)>,
+    wanted_lod_tiles: Vec<DataKey>,
+    lod_tiles: HashMap<DataKey, Arc<LodTile>>,
+    lod_tile_order: VecDeque<DataKey>,
+    lod_meshes: HashMap<DataKey, Arc<GpuChunkMesh>>,
+    lod_mesh_order: VecDeque<DataKey>,
+    inflight_lod_tiles: HashSet<DataKey>,
+    inflight_lod_mesh: HashSet<DataKey>,
+    fallback_lod_mesh: HashSet<DataKey>,
+    wanted_far: Vec<FarLodKey>,
+    wanted_far_set: HashSet<FarLodKey>,
+    far_tiles: HashMap<FarLodKey, Arc<LodTile>>,
+    far_tile_order: VecDeque<FarLodKey>,
+    far_meshes: HashMap<FarLodKey, Arc<GpuChunkMesh>>,
+    far_mesh_order: VecDeque<FarLodKey>,
+    inflight_far_tiles: HashSet<FarLodKey>,
+    inflight_far_mesh: HashSet<FarLodKey>,
+    fallback_far_mesh: HashSet<FarLodKey>,
+    failed_far: HashSet<FarLodKey>,
+    inner_tile_bounds: (i64, i64, i64, i64),
     fallback_mesh: HashSet<MeshKey>,
     last_center: Option<ChunkPos>,
     last_radius: i32,
     last_lod: bool,
+    last_lod_range: i32,
     last_cut: Option<i32>,
     last_lighting: LightingMode,
     generated: u64,
@@ -777,6 +977,8 @@ pub struct ChunkStreamer {
     replace_entities: bool,
     render_fixture: Vec<RenderFixtureBlock>,
     fixture_entities: Vec<SimpleEntity>,
+    fixture_anim_time: Option<f32>,
+    fixture_anim_tick: u64,
 }
 
 #[derive(Clone)]
@@ -833,11 +1035,30 @@ impl ChunkStreamer {
             wanted_data: HashSet::new(),
             wanted_mesh: HashSet::new(),
             wanted_near_render: Vec::new(),
-            wanted_lod_mesh: Vec::new(),
+            wanted_lod_tiles: Vec::new(),
+            lod_tiles: HashMap::new(),
+            lod_tile_order: VecDeque::new(),
+            lod_meshes: HashMap::new(),
+            lod_mesh_order: VecDeque::new(),
+            inflight_lod_tiles: HashSet::new(),
+            inflight_lod_mesh: HashSet::new(),
+            fallback_lod_mesh: HashSet::new(),
+            wanted_far: Vec::new(),
+            wanted_far_set: HashSet::new(),
+            far_tiles: HashMap::new(),
+            far_tile_order: VecDeque::new(),
+            far_meshes: HashMap::new(),
+            far_mesh_order: VecDeque::new(),
+            inflight_far_tiles: HashSet::new(),
+            inflight_far_mesh: HashSet::new(),
+            fallback_far_mesh: HashSet::new(),
+            failed_far: HashSet::new(),
+            inner_tile_bounds: (0, 0, 0, 0),
             fallback_mesh: HashSet::new(),
             last_center: None,
             last_radius: 0,
             last_lod: true,
+            last_lod_range: 0,
             last_cut: None,
             last_lighting: LightingMode::Simple,
             generated: 0,
@@ -870,7 +1091,31 @@ impl ChunkStreamer {
             replace_entities: false,
             render_fixture: Vec::new(),
             fixture_entities: Vec::new(),
+            fixture_anim_time: None,
+            fixture_anim_tick: u64::MAX,
         }
+    }
+
+    fn reset_lod(&mut self) {
+        self.wanted_lod_tiles.clear();
+        self.lod_tiles.clear();
+        self.lod_tile_order.clear();
+        self.lod_meshes.clear();
+        self.lod_mesh_order.clear();
+        self.inflight_lod_tiles.clear();
+        self.inflight_lod_mesh.clear();
+        self.fallback_lod_mesh.clear();
+        self.wanted_far.clear();
+        self.wanted_far_set.clear();
+        self.far_tiles.clear();
+        self.far_tile_order.clear();
+        self.far_meshes.clear();
+        self.far_mesh_order.clear();
+        self.inflight_far_tiles.clear();
+        self.inflight_far_mesh.clear();
+        self.fallback_far_mesh.clear();
+        self.failed_far.clear();
+        self.fallback_mesh.clear();
     }
 
     pub fn begin(
@@ -909,8 +1154,7 @@ impl ChunkStreamer {
         self.wanted_data.clear();
         self.wanted_mesh.clear();
         self.wanted_near_render.clear();
-        self.wanted_lod_mesh.clear();
-        self.fallback_mesh.clear();
+        self.reset_lod();
         self.failed_keys.clear();
         self.last_center = None;
         self.generated = 0;
@@ -947,8 +1191,7 @@ impl ChunkStreamer {
         self.inflight_tiles.clear();
         self.wanted_mesh.clear();
         self.wanted_near_render.clear();
-        self.wanted_lod_mesh.clear();
-        self.fallback_mesh.clear();
+        self.reset_lod();
         self.last_center = None;
     }
 
@@ -966,8 +1209,7 @@ impl ChunkStreamer {
         self.wanted_data.clear();
         self.wanted_mesh.clear();
         self.wanted_near_render.clear();
-        self.wanted_lod_mesh.clear();
-        self.fallback_mesh.clear();
+        self.reset_lod();
         self.last_center = None;
         self.failed_keys.clear();
         self.last_error = None;
@@ -1032,11 +1274,23 @@ impl ChunkStreamer {
         })
     }
 
+    fn make_far_key(&self, tile_x: i64, tile_z: i64, cell_size: i32) -> Option<FarLodKey> {
+        let config = self.config.as_ref()?;
+        Some(FarLodKey {
+            seed: config.seed.bits(),
+            dimension: config.dimension,
+            tile_x,
+            tile_z,
+            cell_size,
+        })
+    }
+
     fn compute_wanted(
         &self,
         center: ChunkPos,
         radius: i32,
         lod: bool,
+        lod_range: i32,
         _max_y: Option<i32>,
     ) -> Wanted {
         let radius = radius.clamp(1, 8);
@@ -1071,45 +1325,128 @@ impl ChunkStreamer {
                 data_all.push(key);
             }
         }
+        let tx_min = min_x.div_euclid(LOD_TILE_CHUNKS);
+        let tx_max = max_x.div_euclid(LOD_TILE_CHUNKS);
+        let tz_min = min_z.div_euclid(LOD_TILE_CHUNKS);
+        let tz_max = max_z.div_euclid(LOD_TILE_CHUNKS);
+        let inner_tile_bounds = (tx_min, tx_max, tz_min, tz_max);
+        let inner_min_x = tx_min * LOD_TILE_CHUNKS;
+        let inner_max_x = (tx_max + 1) * LOD_TILE_CHUNKS - 1;
+        let inner_min_z = tz_min * LOD_TILE_CHUNKS;
+        let inner_max_z = (tz_max + 1) * LOD_TILE_CHUNKS - 1;
         let mut lod_cells = Vec::new();
+        let mut far_cells = Vec::new();
         if lod {
-            let reach = (center.x - min_x)
-                .abs()
-                .max((max_x - center.x).abs())
-                .max((center.z - min_z).abs())
-                .max((max_z - center.z).abs());
-            let extent = reach + radius as i64 + 1;
-            let ring_reach = (radius as f64 * 2.0 + 4.0) * 1.2;
-            let ring_reach_sq = ring_reach * ring_reach;
-            let mut samples: Vec<(i64, i64)> = Vec::new();
-            for dz in -extent..=extent {
-                for dx in -extent..=extent {
-                    if (dx * dx + dz * dz) as f64 > ring_reach_sq {
-                        continue;
-                    }
-                    let cx = center.x + dx;
-                    let cz = center.z + dz;
+            let mut inner_samples: Vec<(i64, i64)> = Vec::new();
+            for cz in inner_min_z..=inner_max_z {
+                for cx in inner_min_x..=inner_max_x {
                     if cx >= min_x && cx <= max_x && cz >= min_z && cz <= max_z {
                         continue;
                     }
-                    samples.push((cx, cz));
+                    inner_samples.push((cx, cz));
                 }
             }
-            samples.sort_by_key(|(cx, cz)| {
+            inner_samples.sort_by_key(|(cx, cz)| {
                 let dx = cx - center.x;
                 let dz = cz - center.z;
                 (dx * dx + dz * dz, *cx, *cz)
             });
-            for (cx, cz) in samples {
+            for (cx, cz) in inner_samples {
                 if let Some(key) = self.make_data_key(ChunkPos::new(cx, cz)) {
                     lod_cells.push(key);
                 }
             }
+            let range = lod_range.clamp(LOD_RANGE_MIN, LOD_RANGE_MAX);
+            let center_x = center.x as f64 * 16.0 + 8.0;
+            let center_z = center.z as f64 * 16.0 + 8.0;
+            let reach = range as f64;
+            let reach_sq = reach * reach;
+            let inner_min_bx = tx_min * LOD_TILE_CHUNKS * 16;
+            let inner_max_bx = (tx_max + 1) * LOD_TILE_CHUNKS * 16;
+            let inner_min_bz = tz_min * LOD_TILE_CHUNKS * 16;
+            let inner_max_bz = (tz_max + 1) * LOD_TILE_CHUNKS * 16;
+            let root_level = 9usize;
+            let root_blocks = 16i64 << root_level;
+            let root_min_x = ((center_x - reach).floor() as i64).div_euclid(root_blocks);
+            let root_max_x = ((center_x + reach).ceil() as i64).div_euclid(root_blocks);
+            let root_min_z = ((center_z - reach).floor() as i64).div_euclid(root_blocks);
+            let root_max_z = ((center_z + reach).ceil() as i64).div_euclid(root_blocks);
+            let mut stack: Vec<(usize, i64, i64)> = Vec::new();
+            for tz in root_min_z..=root_max_z {
+                for tx in root_min_x..=root_max_x {
+                    stack.push((root_level, tx, tz));
+                }
+            }
+            let keep_radius = |level: usize| -> f64 {
+                match level {
+                    1 => 256.0,
+                    0 => 0.0,
+                    _ => 384.0 * (1u64 << (level - 2)) as f64,
+                }
+            };
+            while let Some((level, tx, tz)) = stack.pop() {
+                let tile_blocks = 16i64 << level;
+                let min_bx = tx * tile_blocks;
+                let max_bx = min_bx + tile_blocks;
+                let min_bz = tz * tile_blocks;
+                let max_bz = min_bz + tile_blocks;
+                if min_bx >= inner_min_bx
+                    && max_bx <= inner_max_bx
+                    && min_bz >= inner_min_bz
+                    && max_bz <= inner_max_bz
+                {
+                    continue;
+                }
+                let overlaps_inner = min_bx < inner_max_bx
+                    && max_bx > inner_min_bx
+                    && min_bz < inner_max_bz
+                    && max_bz > inner_min_bz;
+                if overlaps_inner {
+                    if level > 0 {
+                        let next = level - 1;
+                        stack.push((next, tx * 2, tz * 2));
+                        stack.push((next, tx * 2 + 1, tz * 2));
+                        stack.push((next, tx * 2, tz * 2 + 1));
+                        stack.push((next, tx * 2 + 1, tz * 2 + 1));
+                    }
+                    continue;
+                }
+                let near_x = center_x.clamp(min_bx as f64, max_bx as f64);
+                let near_z = center_z.clamp(min_bz as f64, max_bz as f64);
+                let dx = near_x - center_x;
+                let dz = near_z - center_z;
+                let min_d2 = dx * dx + dz * dz;
+                if min_d2 > reach_sq {
+                    continue;
+                }
+                let radius = keep_radius(level);
+                if level > 0 && min_d2 < radius * radius {
+                    let next = level - 1;
+                    stack.push((next, tx * 2, tz * 2));
+                    stack.push((next, tx * 2 + 1, tz * 2));
+                    stack.push((next, tx * 2, tz * 2 + 1));
+                    stack.push((next, tx * 2 + 1, tz * 2 + 1));
+                    continue;
+                }
+                let cell_size = 1i32 << level;
+                if let Some(key) = self.make_far_key(tx, tz, cell_size) {
+                    far_cells.push(key);
+                }
+            }
+            far_cells.sort_by_key(|key| {
+                let tile_blocks = 16.0 * key.cell_size as f64;
+                let mid_x = (key.tile_x as f64 + 0.5) * tile_blocks - center_x;
+                let mid_z = (key.tile_z as f64 + 0.5) * tile_blocks - center_z;
+                let dist = mid_x * mid_x + mid_z * mid_z;
+                (dist.round() as i64, key.cell_size, key.tile_x, key.tile_z)
+            });
         }
         Wanted {
             near_render,
             data_all,
             lod_cells,
+            far_cells,
+            inner_tile_bounds,
         }
     }
 
@@ -1118,26 +1455,13 @@ impl ChunkStreamer {
         center: ChunkPos,
         radius: i32,
         lod: bool,
+        lod_range: i32,
         max_y: Option<i32>,
         lighting: LightingMode,
     ) {
-        let Some(config) = self.config.as_ref() else {
-            return;
-        };
-        let config = GenConfig {
-            seed: config.seed,
-            dimension: config.dimension,
-            version_id: config.version_id.clone(),
-            cache_dir: config.cache_dir.clone(),
-            jar_path: config.jar_path.clone(),
-            textures: config.textures.clone(),
-            chunk_cache: config.chunk_cache.clone(),
-            jar_fp: config.jar_fp,
-            map_fp: config.map_fp,
-        };
-        let config_id = self.config_id;
         let radius = radius.clamp(1, 8);
-        let wanted = self.compute_wanted(center, radius, lod, max_y);
+        let lod_range = lod_range.clamp(LOD_RANGE_MIN, LOD_RANGE_MAX);
+        let wanted = self.compute_wanted(center, radius, lod, lod_range, max_y);
         let (min_x, max_x, min_z, max_z) = near_bounds(center, radius);
         let reach = (center.x - min_x)
             .abs()
@@ -1157,20 +1481,8 @@ impl ChunkStreamer {
             new_wanted_mesh.insert(mesh_key.clone());
             new_near_render.push(mesh_key);
         }
-        let mut new_lod_mesh = Vec::with_capacity(wanted.lod_cells.len());
-        for key in &wanted.lod_cells {
-            let mesh_key = MeshKey {
-                data: key.clone(),
-                max_y,
-                lod: true,
-                lighting: LightingMode::Simple,
-            };
-            new_wanted_mesh.insert(mesh_key.clone());
-            new_lod_mesh.push((mesh_key, key.clone()));
-        }
         let mut candidate_old: Vec<MeshKey> = Vec::new();
         candidate_old.extend(self.wanted_near_render.iter().cloned());
-        candidate_old.extend(self.wanted_lod_mesh.iter().map(|(key, _)| key.clone()));
         candidate_old.extend(self.fallback_mesh.iter().cloned());
         let mut new_fallback = HashSet::new();
         for key in candidate_old {
@@ -1180,16 +1492,7 @@ impl ChunkStreamer {
             if key.max_y != max_y {
                 continue;
             }
-            if key.lod && !lod {
-                continue;
-            }
-            if key.lighting
-                != if key.lod {
-                    LightingMode::Simple
-                } else {
-                    lighting
-                }
-            {
+            if key.lighting != lighting {
                 continue;
             }
             let pos = key.data.pos;
@@ -1198,13 +1501,59 @@ impl ChunkStreamer {
             }
         }
         self.fallback_mesh = new_fallback;
-        self.wanted_data = wanted.data_all.iter().cloned().collect();
-        for (_, data_key) in &new_lod_mesh {
-            self.wanted_data.insert(data_key.clone());
+        let (tx_min, tx_max, tz_min, tz_max) = wanted.inner_tile_bounds;
+        let inner_extent =
+            (tx_max - tx_min + 1).max(tz_max - tz_min + 1) * LOD_TILE_CHUNKS + LOD_TILE_CHUNKS * 2;
+        let mut candidate_lod: Vec<DataKey> = Vec::new();
+        candidate_lod.extend(self.wanted_lod_tiles.iter().cloned());
+        candidate_lod.extend(self.fallback_lod_mesh.iter().cloned());
+        let mut new_lod_fallback = HashSet::new();
+        if lod {
+            for key in candidate_lod {
+                if wanted.lod_cells.contains(&key)
+                    || !self.lod_meshes.contains_key(&key)
+                    || self.failed_keys.contains(&key)
+                {
+                    continue;
+                }
+                let pos = key.pos;
+                if (pos.x - center.x).abs() * 2 <= inner_extent + 16
+                    && (pos.z - center.z).abs() * 2 <= inner_extent + 16
+                {
+                    new_lod_fallback.insert(key);
+                }
+            }
         }
+        self.fallback_lod_mesh = new_lod_fallback;
+        let center_x = center.x as f64 * 16.0 + 8.0;
+        let center_z = center.z as f64 * 16.0 + 8.0;
+        let tile_blocks = (LOD_TILE_CHUNKS * 16) as f64;
+        let far_reach = lod_range as f64 + tile_blocks;
+        let mut candidate_far: Vec<FarLodKey> = Vec::new();
+        candidate_far.extend(self.wanted_far.iter().cloned());
+        candidate_far.extend(self.fallback_far_mesh.iter().cloned());
+        let mut new_far_fallback = HashSet::new();
+        if lod {
+            let wanted_far_set: HashSet<FarLodKey> = wanted.far_cells.iter().cloned().collect();
+            for key in candidate_far {
+                if wanted_far_set.contains(&key) || !self.far_meshes.contains_key(&key) {
+                    continue;
+                }
+                let mid_x = (key.tile_x as f64 + 0.5) * tile_blocks - center_x;
+                let mid_z = (key.tile_z as f64 + 0.5) * tile_blocks - center_z;
+                if mid_x * mid_x + mid_z * mid_z <= far_reach * far_reach {
+                    new_far_fallback.insert(key);
+                }
+            }
+        }
+        self.fallback_far_mesh = new_far_fallback;
+        self.wanted_data = wanted.data_all.iter().cloned().collect();
         self.wanted_mesh = new_wanted_mesh;
         self.wanted_near_render = new_near_render;
-        self.wanted_lod_mesh = new_lod_mesh;
+        self.wanted_lod_tiles = wanted.lod_cells;
+        self.wanted_far_set = wanted.far_cells.iter().cloned().collect();
+        self.wanted_far = wanted.far_cells;
+        self.inner_tile_bounds = wanted.inner_tile_bounds;
         let allowed: HashSet<MeshKey> = self
             .wanted_mesh
             .union(&self.fallback_mesh)
@@ -1216,60 +1565,9 @@ impl ChunkStreamer {
         self.last_center = Some(center);
         self.last_radius = radius;
         self.last_lod = lod;
+        self.last_lod_range = lod_range;
         self.last_cut = max_y;
         self.last_lighting = lighting;
-        let epoch = self.epoch;
-        let mut tiles: Vec<(i64, i64)> = Vec::new();
-        let mut seen_tiles: HashSet<(i64, i64)> = HashSet::new();
-        for key in &wanted.data_all {
-            if (self.data.contains_key(key) && !self.terrain_only.contains(key))
-                || self.failed_keys.contains(key)
-                || self.inflight_data.contains(key)
-            {
-                continue;
-            }
-            let tile = (key.pos.x.div_euclid(2), key.pos.z.div_euclid(2));
-            if !seen_tiles.insert(tile) || self.inflight_tiles.contains(&tile) {
-                continue;
-            }
-            tiles.push(tile);
-        }
-        for (tile_x, tile_z) in tiles {
-            let keys = tile_keys(tile_x, tile_z, config.seed.bits(), config.dimension);
-            if keys.iter().any(|key| self.failed_keys.contains(key)) {
-                continue;
-            }
-            let mut any_missing = false;
-            for key in &keys {
-                if !self.data.contains_key(key) || self.terrain_only.contains(key) {
-                    self.inflight_data.insert(key.clone());
-                    any_missing = true;
-                }
-            }
-            if !any_missing {
-                continue;
-            }
-            self.inflight_tiles.insert((tile_x, tile_z));
-            self.queue.push(Job::GenerateTile {
-                epoch,
-                config: config.clone(),
-                config_id,
-                keys,
-            });
-        }
-        for (mesh_key, data_key) in &self.wanted_lod_mesh {
-            if self.meshes.contains_key(mesh_key) || self.failed_keys.contains(data_key) {
-                continue;
-            }
-            if !self.data.contains_key(data_key) && self.inflight_data.insert(data_key.clone()) {
-                self.queue.push(Job::GenerateLod {
-                    epoch,
-                    config: config.clone(),
-                    config_id,
-                    key: data_key.clone(),
-                });
-            }
-        }
     }
 
     fn drain_results(&mut self) {
@@ -1277,7 +1575,11 @@ impl ChunkStreamer {
             let epoch = match &result {
                 JobResult::GeneratedTile { epoch, .. }
                 | JobResult::GeneratedLod { epoch, .. }
+                | JobResult::GeneratedFarLod { epoch, .. }
                 | JobResult::Meshed { epoch, .. }
+                | JobResult::MeshedLod { epoch, .. }
+                | JobResult::MeshedFar { epoch, .. }
+                | JobResult::FailedFar { epoch, .. }
                 | JobResult::Failed { epoch, .. } => *epoch,
             };
             if epoch != self.epoch {
@@ -1320,22 +1622,24 @@ impl ChunkStreamer {
                 }
                 JobResult::GeneratedLod {
                     epoch: _,
-                    key,
-                    data,
+                    tiles,
                     gen_ms,
-                    hit,
+                    hits,
                     load_ms,
                     generate_ms,
                     store_ms,
                     jar_ms,
                 } => {
-                    self.inflight_data.remove(&key);
-                    self.record_gen(gen_ms);
-                    if hit {
-                        self.trace_hits += 1;
-                    } else {
-                        self.trace_regenerated += 1;
+                    for (key, tile) in tiles {
+                        self.inflight_lod_tiles.remove(&key);
+                        self.generated += 1;
+                        if self.wanted_lod_tiles.contains(&key) {
+                            self.insert_lod_tile(key, Arc::new(tile));
+                        }
                     }
+                    self.record_gen(gen_ms);
+                    self.trace_hits += u64::from(hits);
+                    self.trace_regenerated += u64::from(4u32.saturating_sub(hits));
                     self.trace_load_ms += load_ms as f64;
                     self.trace_generate_ms += generate_ms as f64;
                     self.trace_store_ms += store_ms as f64;
@@ -1344,12 +1648,23 @@ impl ChunkStreamer {
                         self.trace_first_data_ms =
                             Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
                     }
+                }
+                JobResult::GeneratedFarLod {
+                    epoch: _,
+                    key,
+                    tile,
+                    gen_ms,
+                } => {
+                    self.inflight_far_tiles.remove(&key);
+                    self.record_gen(gen_ms);
+                    self.trace_regenerated += 1;
+                    if self.trace_first_data_ms.is_none() {
+                        self.trace_first_data_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
                     self.generated += 1;
-                    let keep_full =
-                        self.data.contains_key(&key) && !self.terrain_only.contains(&key);
-                    if !keep_full {
-                        self.terrain_only.insert(key.clone());
-                        self.insert_data(key, Arc::new(data));
+                    if self.wanted_far_set.contains(&key) {
+                        self.insert_far_tile(key, Arc::new(tile));
                     }
                 }
                 JobResult::Meshed {
@@ -1383,6 +1698,55 @@ impl ChunkStreamer {
                         self.insert_mesh(mesh_key, Arc::new(mesh));
                     }
                 }
+                JobResult::MeshedLod {
+                    epoch: _,
+                    key,
+                    mesh,
+                    mesh_ms,
+                } => {
+                    self.inflight_lod_mesh.remove(&key);
+                    self.record_mesh(mesh_ms);
+                    self.trace_mesh_lod_ms += mesh_ms as f64;
+                    self.trace_mesh_regenerated += 1;
+                    if self.trace_first_mesh_ms.is_none() {
+                        self.trace_first_mesh_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
+                    self.meshed += 1;
+                    if self.wanted_lod_tiles.contains(&key) || self.fallback_lod_mesh.contains(&key)
+                    {
+                        self.insert_lod_mesh(key, Arc::new(mesh));
+                    }
+                }
+                JobResult::MeshedFar {
+                    epoch: _,
+                    key,
+                    mesh,
+                    mesh_ms,
+                } => {
+                    self.inflight_far_mesh.remove(&key);
+                    self.record_mesh(mesh_ms);
+                    self.trace_mesh_lod_ms += mesh_ms as f64;
+                    self.trace_mesh_regenerated += 1;
+                    if self.trace_first_mesh_ms.is_none() {
+                        self.trace_first_mesh_ms =
+                            Some(self.trace_started.elapsed().as_secs_f32() * 1000.0);
+                    }
+                    self.meshed += 1;
+                    if self.wanted_far_set.contains(&key) || self.fallback_far_mesh.contains(&key) {
+                        self.insert_far_mesh(key, Arc::new(mesh));
+                    }
+                }
+                JobResult::FailedFar {
+                    epoch: _,
+                    key,
+                    message,
+                } => {
+                    self.inflight_far_tiles.remove(&key);
+                    self.inflight_far_mesh.remove(&key);
+                    self.failed_far.insert(key);
+                    self.last_error = Some(message);
+                }
                 JobResult::Failed {
                     epoch: _,
                     data_key,
@@ -1391,6 +1755,8 @@ impl ChunkStreamer {
                 } => {
                     if let Some(key) = data_key {
                         self.inflight_data.remove(&key);
+                        self.inflight_lod_tiles.remove(&key);
+                        self.inflight_lod_mesh.remove(&key);
                         self.inflight_tiles
                             .remove(&(key.pos.x.div_euclid(2), key.pos.z.div_euclid(2)));
                         self.failed_keys.insert(key);
@@ -1462,6 +1828,105 @@ impl ChunkStreamer {
                     continue;
                 }
                 self.meshes.remove(&oldest);
+                removed = true;
+                break;
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+
+    fn insert_lod_tile(&mut self, key: DataKey, tile: Arc<LodTile>) {
+        if self.lod_tiles.insert(key.clone(), tile).is_none() {
+            self.lod_tile_order.push_back(key);
+        }
+        while self.lod_tiles.len() > MAX_LOD_TILES {
+            let mut removed = false;
+            for _ in 0..self.lod_tile_order.len() {
+                let Some(oldest) = self.lod_tile_order.pop_front() else {
+                    break;
+                };
+                if self.wanted_lod_tiles.contains(&oldest) {
+                    self.lod_tile_order.push_back(oldest);
+                    continue;
+                }
+                self.lod_tiles.remove(&oldest);
+                removed = true;
+                break;
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+
+    fn insert_lod_mesh(&mut self, key: DataKey, mesh: Arc<GpuChunkMesh>) {
+        if self.lod_meshes.insert(key.clone(), mesh).is_none() {
+            self.lod_mesh_order.push_back(key);
+        }
+        while self.lod_meshes.len() > MAX_LOD_TILES {
+            let mut removed = false;
+            for _ in 0..self.lod_mesh_order.len() {
+                let Some(oldest) = self.lod_mesh_order.pop_front() else {
+                    break;
+                };
+                if self.wanted_lod_tiles.contains(&oldest)
+                    || self.fallback_lod_mesh.contains(&oldest)
+                {
+                    self.lod_mesh_order.push_back(oldest);
+                    continue;
+                }
+                self.lod_meshes.remove(&oldest);
+                removed = true;
+                break;
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+
+    fn insert_far_tile(&mut self, key: FarLodKey, tile: Arc<LodTile>) {
+        if self.far_tiles.insert(key.clone(), tile).is_none() {
+            self.far_tile_order.push_back(key);
+        }
+        while self.far_tiles.len() > MAX_FAR_TILES {
+            let mut removed = false;
+            for _ in 0..self.far_tile_order.len() {
+                let Some(oldest) = self.far_tile_order.pop_front() else {
+                    break;
+                };
+                if self.wanted_far_set.contains(&oldest) {
+                    self.far_tile_order.push_back(oldest);
+                    continue;
+                }
+                self.far_tiles.remove(&oldest);
+                removed = true;
+                break;
+            }
+            if !removed {
+                break;
+            }
+        }
+    }
+
+    fn insert_far_mesh(&mut self, key: FarLodKey, mesh: Arc<GpuChunkMesh>) {
+        if self.far_meshes.insert(key.clone(), mesh).is_none() {
+            self.far_mesh_order.push_back(key);
+        }
+        while self.far_meshes.len() > MAX_FAR_TILES {
+            let mut removed = false;
+            for _ in 0..self.far_mesh_order.len() {
+                let Some(oldest) = self.far_mesh_order.pop_front() else {
+                    break;
+                };
+                if self.wanted_far_set.contains(&oldest) || self.fallback_far_mesh.contains(&oldest)
+                {
+                    self.far_mesh_order.push_back(oldest);
+                    continue;
+                }
+                self.far_meshes.remove(&oldest);
                 removed = true;
                 break;
             }
@@ -1604,6 +2069,7 @@ impl ChunkStreamer {
                         lighting,
                         entity_variant: 0,
                         model_version,
+                        anim_time: self.fixture_anim_time,
                     },
                     cache: cache.clone(),
                     cache_key,
@@ -1612,14 +2078,57 @@ impl ChunkStreamer {
                 });
             }
         }
-        for (mesh_key, data_key) in self.wanted_lod_mesh.clone() {
-            if self.meshes.contains_key(&mesh_key) || self.inflight_mesh.contains(&mesh_key) {
+        let wanted_lod: HashSet<DataKey> = self.wanted_lod_tiles.iter().cloned().collect();
+        let mut lod_tiles_wanted: Vec<(i64, i64)> = Vec::new();
+        let mut seen_lod_tiles: HashSet<(i64, i64)> = HashSet::new();
+        for data_key in self.wanted_lod_tiles.clone() {
+            if self.lod_tiles.contains_key(&data_key) || self.failed_keys.contains(&data_key) {
                 continue;
             }
-            let Some(center) = self.data.get(&data_key).cloned() else {
+            if let Some(chunk) = self.data.get(&data_key).cloned()
+                && !self.terrain_only.contains(&data_key)
+            {
+                self.insert_lod_tile(data_key, Arc::new(chunk_to_lod_tile(&chunk)));
+                continue;
+            }
+            let tile = (data_key.pos.x.div_euclid(2), data_key.pos.z.div_euclid(2));
+            if !seen_lod_tiles.insert(tile) {
+                continue;
+            }
+            let keys = tile_keys(tile.0, tile.1, seed, dimension);
+            if keys.iter().any(|key| {
+                !wanted_lod.contains(key)
+                    || self.failed_keys.contains(key)
+                    || self.inflight_lod_tiles.contains(key)
+                    || self.lod_tiles.contains_key(key)
+            }) {
+                continue;
+            }
+            lod_tiles_wanted.push(tile);
+        }
+        for (tile_x, tile_z) in lod_tiles_wanted {
+            let keys = tile_keys(tile_x, tile_z, seed, dimension);
+            for key in &keys {
+                self.inflight_lod_tiles.insert(key.clone());
+            }
+            self.queue.push(Job::GenerateLod {
+                epoch,
+                config: config_clone.clone(),
+                config_id,
+                keys,
+            });
+        }
+        for data_key in self.wanted_lod_tiles.clone() {
+            if self.lod_meshes.contains_key(&data_key)
+                || self.inflight_lod_mesh.contains(&data_key)
+                || self.failed_keys.contains(&data_key)
+            {
+                continue;
+            }
+            let Some(center) = self.lod_tiles.get(&data_key).cloned() else {
                 continue;
             };
-            let mut neighbors: [Option<Arc<ChunkData>>; 9] = std::array::from_fn(|_| None);
+            let mut neighbors: [Option<Arc<LodTile>>; 9] = std::array::from_fn(|_| None);
             neighbors[4] = Some(center);
             let mut complete = true;
             for dz in -1i64..=1i64 {
@@ -1633,10 +2142,13 @@ impl ChunkStreamer {
                         dimension,
                         pos: ChunkPos::new(data_key.pos.x + dx, data_key.pos.z + dz),
                     };
-                    match self.data.get(&neighbor_key) {
-                        Some(neighbor) => neighbors[index] = Some(neighbor.clone()),
+                    if !wanted_lod.contains(&neighbor_key) {
+                        continue;
+                    }
+                    match self.lod_tiles.get(&neighbor_key) {
+                        Some(tile) => neighbors[index] = Some(tile.clone()),
                         None => {
-                            if self.wanted_data.contains(&neighbor_key) {
+                            if !self.failed_keys.contains(&neighbor_key) {
                                 complete = false;
                             }
                         }
@@ -1646,14 +2158,78 @@ impl ChunkStreamer {
             if !complete {
                 continue;
             }
-            let lod_cut = mesh_key.max_y;
-            if self.inflight_mesh.insert(mesh_key.clone()) {
+            if self.inflight_lod_mesh.insert(data_key.clone()) {
                 self.queue.push(Job::MeshLod {
                     epoch,
-                    mesh_key,
+                    key: data_key,
                     neighbors,
                     mapping,
-                    max_y: lod_cut,
+                    max_y,
+                });
+            }
+        }
+        for key in self.wanted_far.clone() {
+            if self.far_tiles.contains_key(&key)
+                || self.failed_far.contains(&key)
+                || self.inflight_far_tiles.contains(&key)
+            {
+                continue;
+            }
+            self.inflight_far_tiles.insert(key.clone());
+            self.queue.push(Job::GenerateFarLod {
+                epoch,
+                config: config_clone.clone(),
+                config_id,
+                key,
+            });
+        }
+        for key in self.wanted_far.clone() {
+            if self.far_meshes.contains_key(&key)
+                || self.inflight_far_mesh.contains(&key)
+                || self.failed_far.contains(&key)
+            {
+                continue;
+            }
+            let Some(center) = self.far_tiles.get(&key).cloned() else {
+                continue;
+            };
+            let mut neighbors: [Option<Arc<LodTile>>; 9] = std::array::from_fn(|_| None);
+            neighbors[4] = Some(center);
+            let mut complete = true;
+            for dz in -1i64..=1i64 {
+                for dx in -1i64..=1i64 {
+                    if dx == 0 && dz == 0 {
+                        continue;
+                    }
+                    let index = ((dz + 1) * 3 + (dx + 1)) as usize;
+                    let neighbor_key = FarLodKey {
+                        seed: key.seed,
+                        dimension: key.dimension,
+                        tile_x: key.tile_x + dx,
+                        tile_z: key.tile_z + dz,
+                        cell_size: key.cell_size,
+                    };
+                    if !self.wanted_far_set.contains(&neighbor_key)
+                        || self.failed_far.contains(&neighbor_key)
+                    {
+                        continue;
+                    }
+                    match self.far_tiles.get(&neighbor_key) {
+                        Some(tile) => neighbors[index] = Some(tile.clone()),
+                        None => complete = false,
+                    }
+                }
+            }
+            if !complete {
+                continue;
+            }
+            if self.inflight_far_mesh.insert(key.clone()) {
+                self.queue.push(Job::MeshFarLod {
+                    epoch,
+                    key,
+                    neighbors,
+                    mapping,
+                    max_y,
                 });
             }
         }
@@ -1664,22 +2240,30 @@ impl ChunkStreamer {
         center: ChunkPos,
         radius: i32,
         lod: bool,
+        lod_range: i32,
         max_y: Option<i32>,
         lighting: LightingMode,
     ) -> StreamStatus {
         self.drain_results();
         let radius = radius.clamp(1, 8);
+        let lod_range = lod_range.clamp(LOD_RANGE_MIN, LOD_RANGE_MAX);
         let changed = self.last_center != Some(center)
             || self.last_radius != radius
             || self.last_lod != lod
+            || self.last_lod_range != lod_range
             || self.last_cut != max_y
             || self.last_lighting != lighting;
         if changed {
-            self.recenter(center, radius, lod, max_y, lighting);
+            self.recenter(center, radius, lod, lod_range, max_y, lighting);
         }
         self.schedule_meshing(max_y);
         let queued_jobs = self.queue.len();
-        let inflight = self.inflight_data.len() + self.inflight_mesh.len();
+        let inflight = self.inflight_data.len()
+            + self.inflight_mesh.len()
+            + self.inflight_lod_tiles.len()
+            + self.inflight_lod_mesh.len()
+            + self.inflight_far_tiles.len()
+            + self.inflight_far_mesh.len();
         let near_total = self
             .wanted_near_render
             .iter()
@@ -1691,29 +2275,40 @@ impl ChunkStreamer {
             .filter(|key| self.meshes.contains_key(*key) || self.failed_keys.contains(&key.data))
             .count();
         let lod_total = self
-            .wanted_lod_mesh
+            .wanted_lod_tiles
             .iter()
-            .filter(|(_, data_key)| !self.failed_keys.contains(data_key))
-            .count();
+            .filter(|key| !self.failed_keys.contains(key))
+            .count()
+            + self
+                .wanted_far
+                .iter()
+                .filter(|key| !self.failed_far.contains(key))
+                .count();
         let lod_loaded = self
-            .wanted_lod_mesh
+            .wanted_lod_tiles
             .iter()
-            .filter(|(key, data_key)| {
-                self.meshes.contains_key(key) || self.failed_keys.contains(data_key)
-            })
-            .count();
+            .filter(|key| self.lod_meshes.contains_key(key) || self.failed_keys.contains(key))
+            .count()
+            + self
+                .wanted_far
+                .iter()
+                .filter(|key| self.far_meshes.contains_key(key) || self.failed_far.contains(key))
+                .count();
         let near_pending = self
             .wanted_near_render
             .iter()
             .filter(|key| !self.meshes.contains_key(*key) && !self.failed_keys.contains(&key.data))
             .count();
         let lod_pending = self
-            .wanted_lod_mesh
+            .wanted_lod_tiles
             .iter()
-            .filter(|(mesh_key, data_key)| {
-                !self.meshes.contains_key(mesh_key) && !self.failed_keys.contains(data_key)
-            })
-            .count();
+            .filter(|key| !self.lod_meshes.contains_key(key) && !self.failed_keys.contains(key))
+            .count()
+            + self
+                .wanted_far
+                .iter()
+                .filter(|key| !self.far_meshes.contains_key(key) && !self.failed_far.contains(key))
+                .count();
         let busy = near_pending > 0 || lod_pending > 0 || queued_jobs > 0 || inflight > 0;
         if self.trace_enabled
             && !busy
@@ -1834,9 +2429,47 @@ impl ChunkStreamer {
             .collect()
     }
 
+    pub fn advance_fixture_animation(&mut self, time: f32) {
+        if self.fixture_entities.is_empty() {
+            return;
+        }
+        let animated = self
+            .fixture_entities
+            .iter()
+            .any(|entity| mcseedr_renderer::gallery_keyframed(&entity.kind, entity.baby()));
+        if !animated {
+            return;
+        }
+        let tick = (time.max(0.0) * 10.0).floor() as u64;
+        if tick == self.fixture_anim_tick {
+            return;
+        }
+        self.fixture_anim_tick = tick;
+        self.fixture_anim_time = Some(time);
+        let fixture = &self.fixture_entities;
+        let mut keys: Vec<DataKey> = Vec::new();
+        for (key, chunk) in &self.data {
+            if fixture
+                .iter()
+                .any(|entity| fixture_entity_in_chunk(chunk, entity))
+            {
+                keys.push(key.clone());
+            }
+        }
+        self.meshes
+            .retain(|mesh_key, _| !keys.contains(&mesh_key.data));
+        self.mesh_order
+            .retain(|mesh_key| self.meshes.contains_key(mesh_key));
+        self.inflight_mesh
+            .retain(|mesh_key| !keys.contains(&mesh_key.data));
+        self.raymarch_cache = None;
+    }
+
     pub fn set_fixture_entities(&mut self, entities: Vec<SimpleEntity>) {
         self.replace_entities = false;
         self.fixture_entities = entities;
+        self.fixture_anim_time = None;
+        self.fixture_anim_tick = u64::MAX;
         let fixture = self.fixture_entities.clone();
         for data in self.data.values_mut() {
             let chunk = Arc::make_mut(data);
@@ -1850,6 +2483,8 @@ impl ChunkStreamer {
     pub fn set_bench_entities(&mut self, entities: Vec<SimpleEntity>) {
         self.replace_entities = true;
         self.fixture_entities = entities;
+        self.fixture_anim_time = None;
+        self.fixture_anim_tick = u64::MAX;
         let fixture = self.fixture_entities.clone();
         for data in self.data.values_mut() {
             let chunk = Arc::make_mut(data);
@@ -1920,12 +2555,67 @@ impl ChunkStreamer {
             }
         }
         chunks.sort_by_key(|chunk| (chunk.position.x, chunk.position.z));
+        let mut far_keys: Vec<(i64, i64, i32)> = Vec::new();
+        let mut far_seen = HashSet::new();
+        for key in self
+            .wanted_far
+            .iter()
+            .chain(self.fallback_far_mesh.iter())
+        {
+            if self.far_tiles.contains_key(key) {
+                let tuple = (key.tile_x, key.tile_z, key.cell_size);
+                if far_seen.insert(tuple) {
+                    far_keys.push(tuple);
+                }
+            }
+        }
+        far_keys.sort();
+        let mut far_lookup = HashMap::new();
+        for key in self.wanted_far.iter().chain(self.fallback_far_mesh.iter()) {
+            far_lookup
+                .entry((key.tile_x, key.tile_z, key.cell_size))
+                .or_insert(key);
+        }
+        let mut far_tiles: Vec<Arc<LodTile>> = Vec::with_capacity(far_keys.len());
+        let mut lod_keys: Vec<(i64, i64)> = Vec::new();
+        let mut lod_seen = HashSet::new();
+        let mut lod_lookup = HashMap::new();
+        for key in self.wanted_lod_tiles.iter().chain(self.fallback_lod_mesh.iter()) {
+            if self.lod_tiles.contains_key(key) {
+                let tuple = (key.pos.x, key.pos.z);
+                if lod_seen.insert(tuple) {
+                    lod_keys.push(tuple);
+                }
+                lod_lookup.entry(tuple).or_insert(key);
+            }
+        }
+        lod_keys.sort();
+        for tuple in &lod_keys {
+            if let Some(key) = lod_lookup.get(tuple)
+                && let Some(tile) = self.lod_tiles.get(*key)
+            {
+                far_tiles.push(tile.clone());
+            }
+        }
+        for tuple in &far_keys {
+            if let Some(key) = far_lookup.get(tuple)
+                && let Some(tile) = self.far_tiles.get(*key)
+            {
+                far_tiles.push(tile.clone());
+            }
+        }
         let mut hasher = DefaultHasher::new();
         seed.hash(&mut hasher);
         dimension.hash(&mut hasher);
         cut.hash(&mut hasher);
         for chunk in &chunks {
             chunk.position.hash(&mut hasher);
+        }
+        for key in &far_keys {
+            key.hash(&mut hasher);
+        }
+        for key in &lod_keys {
+            key.hash(&mut hasher);
         }
         for fixture in &self.ray_fixture {
             fixture.x.hash(&mut hasher);
@@ -2036,7 +2726,7 @@ impl ChunkStreamer {
             return world.clone();
         }
         let (built, origin, ranges, entities) =
-            build_raymarch_world(&chunks, cut, &self.ray_fixture, tick);
+            build_raymarch_world(&chunks, cut, &self.ray_fixture, tick, &far_tiles);
         let world = Arc::new(built);
         self.raymarch_entity_state = Some((origin, ranges, entities, tick));
         self.raymarch_cache = Some((signature, world.clone()));
@@ -2065,6 +2755,7 @@ impl ChunkStreamer {
                             bounds_min: mesh.bounds_min,
                             bounds_max: mesh.bounds_max,
                             mesh: mesh.clone(),
+                            fade_in: mesh_key.lod,
                         },
                     ),
                 );
@@ -2078,16 +2769,62 @@ impl ChunkStreamer {
                 add(mesh_key, 3);
             }
         }
-        for (mesh_key, _) in &self.wanted_lod_mesh {
-            add(mesh_key, 2);
-        }
-        for mesh_key in &self.fallback_mesh {
-            if mesh_key.lod {
-                add(mesh_key, 1);
-            }
-        }
         drop(add);
         let mut out: Vec<RenderChunk> = chosen.into_values().map(|(_, chunk)| chunk).collect();
+        for key in &self.wanted_lod_tiles {
+            if let Some(mesh) = self.lod_meshes.get(key) {
+                out.push(RenderChunk {
+                    id: lod_data_gpu_id(key),
+                    origin: mesh.origin,
+                    bounds_min: mesh.bounds_min,
+                    bounds_max: mesh.bounds_max,
+                    mesh: mesh.clone(),
+                    fade_in: true,
+                });
+            }
+        }
+        for key in &self.fallback_lod_mesh {
+            if self.wanted_lod_tiles.contains(key) {
+                continue;
+            }
+            if let Some(mesh) = self.lod_meshes.get(key) {
+                out.push(RenderChunk {
+                    id: lod_data_gpu_id(key),
+                    origin: mesh.origin,
+                    bounds_min: mesh.bounds_min,
+                    bounds_max: mesh.bounds_max,
+                    mesh: mesh.clone(),
+                    fade_in: true,
+                });
+            }
+        }
+        for key in &self.wanted_far {
+            if let Some(mesh) = self.far_meshes.get(key) {
+                out.push(RenderChunk {
+                    id: key.gpu_id(),
+                    origin: mesh.origin,
+                    bounds_min: mesh.bounds_min,
+                    bounds_max: mesh.bounds_max,
+                    mesh: mesh.clone(),
+                    fade_in: true,
+                });
+            }
+        }
+        for key in &self.fallback_far_mesh {
+            if self.wanted_far_set.contains(key) {
+                continue;
+            }
+            if let Some(mesh) = self.far_meshes.get(key) {
+                out.push(RenderChunk {
+                    id: key.gpu_id(),
+                    origin: mesh.origin,
+                    bounds_min: mesh.bounds_min,
+                    bounds_max: mesh.bounds_max,
+                    mesh: mesh.clone(),
+                    fade_in: true,
+                });
+            }
+        }
         out.sort_by(|a, b| {
             a.origin[0]
                 .total_cmp(&b.origin[0])
@@ -2260,6 +2997,205 @@ fn pack_rgb(color: [u8; 3]) -> u32 {
     (u32::from(color[0]) << 16) | (u32::from(color[1]) << 8) | u32::from(color[2])
 }
 
+fn far_uv_scale(cell_size: f32) -> f32 {
+    let n = if cell_size <= 2.0 {
+        cell_size.max(1.0)
+    } else if cell_size <= 8.0 {
+        2.0
+    } else {
+        1.0
+    };
+    n / cell_size.max(0.5)
+}
+
+fn build_ray_far(
+    builder: &mut RaymarchWorldBuilder,
+    tiles: &[Arc<LodTile>],
+    origin: [i32; 3],
+) {
+    let mut levels = [[0i32; 4]; FAR_LEVELS];
+    let mut bases = [[0u32; 4]; FAR_LEVELS];
+    let mut tiles_info: Vec<(usize, i32, i64, i64, f32, i64, i64)> = Vec::new();
+    let mut min_x = [i64::MAX; FAR_LEVELS];
+    let mut max_x = [i64::MIN; FAR_LEVELS];
+    let mut min_z = [i64::MAX; FAR_LEVELS];
+    let mut max_z = [i64::MIN; FAR_LEVELS];
+    for (index, tile) in tiles.iter().enumerate() {
+        let cell_size = tile.cell_size.max(1.0);
+        let level = (cell_size.round() as u32).trailing_zeros() as usize;
+        if level >= FAR_LEVELS || tile.columns.is_empty() {
+            continue;
+        }
+        let side = 16i64 * cell_size.round() as i64;
+        let tx = tile.origin_x.div_euclid(side);
+        let tz = tile.origin_z.div_euclid(side);
+        min_x[level] = min_x[level].min(tx);
+        max_x[level] = max_x[level].max(tx);
+        min_z[level] = min_z[level].min(tz);
+        max_z[level] = max_z[level].max(tz);
+        tiles_info.push((level, index as i32, tx, tz, cell_size, tile.origin_x, tile.origin_z));
+    }
+    let mut ids: Vec<u32> = Vec::new();
+    for level in 0..FAR_LEVELS {
+        if min_x[level] > max_x[level] {
+            continue;
+        }
+        let width = (max_x[level] - min_x[level] + 1) as usize;
+        let height = (max_z[level] - min_z[level] + 1) as usize;
+        let base = ids.len();
+        levels[level] = [min_x[level] as i32, min_z[level] as i32, width as i32, height as i32];
+        bases[level] = [base as u32, 0, 0, 0];
+        ids.resize(base + width * height, u32::MAX);
+    }
+    let id_count = ids.len();
+    for (new_id, &(level, _tile_index, tx, tz, _cell_size, _origin_x, _origin_z)) in
+        tiles_info.iter().enumerate()
+    {
+        let width = levels[level][2] as usize;
+        let lx = (tx - levels[level][0] as i64) as usize;
+        let lz = (tz - levels[level][1] as i64) as usize;
+        if lx < width && lz < levels[level][3] as usize {
+            ids[bases[level][0] as usize + lz * width + lx] = new_id as u32;
+        }
+    }
+    let mut cells: Vec<u32> = Vec::with_capacity(tiles.len() * 256 * 10);
+    let mut descriptors: Vec<u32> = Vec::with_capacity(tiles.len() * FAR_TILE_WORDS);
+    let min_y = origin[1] as f32;
+    let mut max_reach = 0.0f32;
+    let mut global_max = 0.0f32;
+    for (level, tile_index, tx, tz, cell_size, origin_x, origin_z) in tiles_info {
+        let tile = &tiles[tile_index as usize];
+        let cells_offset = id_count + cells.len();
+        let mut max_height = f32::NEG_INFINITY;
+        let uv_scale = far_uv_scale(cell_size);
+        let cover_uv_scale = 1.0 / cell_size;
+        for iz in 0..16usize {
+            for ix in 0..16usize {
+                let column = if tile.cells == 16 {
+                    tile.columns.get(iz * 16 + ix)
+                } else {
+                    None
+                };
+                let Some(column) = column else {
+                    cells.extend_from_slice(&[0x8000_0000; 10]);
+                    continue;
+                };
+                if !column.height.is_finite() || column.block.air {
+                    cells.extend_from_slice(&[0x8000_0000; 10]);
+                    continue;
+                }
+                let cover = column.has_cover();
+                let water = !cover && column.block.fluid == VoxelFluid::Water;
+                let block = if cover { &column.cover } else { &column.block };
+                let heights: [f32; 4] = if cover {
+                    [column.cover_top; 4]
+                } else if water {
+                    [column.height; 4]
+                } else {
+                    let ch = column.corner_heights;
+                    let fallback = column.height;
+                    [
+                        if ch[3].is_finite() { ch[3] } else { fallback },
+                        if ch[2].is_finite() { ch[2] } else { fallback },
+                        if ch[1].is_finite() { ch[1] } else { fallback },
+                        if ch[0].is_finite() { ch[0] } else { fallback },
+                    ]
+                };
+                let colors: [[u8; 3]; 4] = if cover {
+                    [block.top_tint; 4]
+                } else if water {
+                    [column.corner_colors[0]; 4]
+                } else {
+                    [
+                        column.corner_colors[3],
+                        column.corner_colors[2],
+                        column.corner_colors[1],
+                        column.corner_colors[0],
+                    ]
+                };
+                let mut flags = RAYMARCH_FLAG_FAR | ((u32::from(block.emission) & 0xff) << 8);
+                if water || (block.fluid == VoxelFluid::Water && !cover) {
+                    flags |= RAYMARCH_FLAG_WATER;
+                }
+                if block.fluid == VoxelFluid::Lava && !cover {
+                    flags |= RAYMARCH_FLAG_LAVA;
+                }
+                let material = RaymarchMaterial {
+                    base_color: pack_rgb(block.color),
+                    tint: pack_rgb(block.tint),
+                    top_tint: pack_rgb(block.top_tint),
+                    tiles0: u32::from(block.face_tiles[0]) | (u32::from(block.face_tiles[1]) << 16),
+                    tiles1: u32::from(block.face_tiles[2]) | (u32::from(block.face_tiles[3]) << 16),
+                    tiles2: u32::from(block.face_tiles[4]) | (u32::from(block.face_tiles[5]) << 16),
+                    plant_tile: 0,
+                    fluid_tile: u32::from(block.fluid_tile),
+                    flags,
+                    pad0: 0,
+                    pad1: 0,
+                    pad2: 0,
+                    geom_offset: 0,
+                    geom_count: 0,
+                };
+                let material_id = builder.intern_material(material);
+                for h in heights {
+                    let rel = h - min_y;
+                    max_height = max_height.max(rel);
+                    cells.push(rel.to_bits());
+                }
+                for color in colors {
+                    cells.push(pack_rgb(color));
+                }
+                cells.push(material_id);
+                let uv = if cover { cover_uv_scale } else { uv_scale };
+                cells.push(uv.to_bits());
+            }
+        }
+        if !max_height.is_finite() {
+            max_height = 0.0;
+        }
+        global_max = global_max.max(max_height);
+        let side = 16.0 * cell_size;
+        descriptors.push(((origin_x as f32) - origin[0] as f32).to_bits());
+        descriptors.push(((origin_z as f32) - origin[2] as f32).to_bits());
+        descriptors.push(cell_size.to_bits());
+        descriptors.push(0);
+        descriptors.push(cells_offset as u32);
+        descriptors.push(max_height.to_bits());
+        descriptors.push(side.to_bits());
+        descriptors.push(0);
+        let corners = [
+            origin_x as f32 - origin[0] as f32,
+            origin_z as f32 - origin[2] as f32,
+            origin_x as f32 - origin[0] as f32 + side,
+            origin_z as f32 - origin[2] as f32 + side,
+        ];
+        for cx in [corners[0], corners[2]] {
+            for cz in [corners[1], corners[3]] {
+                max_reach = max_reach.max((cx * cx + cz * cz).sqrt());
+            }
+        }
+        let _ = (level, tx, tz);
+    }
+    if descriptors.is_empty() {
+        return;
+    }
+    let cell_base = id_count;
+    let tile_base = id_count + cells.len();
+    let far_offset = builder.brick_word_count();
+    let mut words = Vec::with_capacity(id_count + cells.len() + descriptors.len());
+    words.extend_from_slice(&ids);
+    words.extend_from_slice(&cells);
+    words.extend_from_slice(&descriptors);
+    let count = descriptors.len() / FAR_TILE_WORDS;
+    builder.set_far(
+        words,
+        levels,
+        bases,
+        [far_offset, tile_base as u32, cell_base as u32, count as u32],
+        [max_reach + 64.0, global_max + 2.0, 0.0, 0.0],
+    );
+}
+
 fn fixture_entity_in_chunk(chunk: &ChunkData, entity: &SimpleEntity) -> bool {
     let origin_x = chunk.position.block_x() as f32;
     let origin_z = chunk.position.block_z() as f32;
@@ -2332,6 +3268,7 @@ fn build_raymarch_world(
     cut: Option<i32>,
     fixture: &[RayFixtureBlock],
     time: f32,
+    far: &[Arc<LodTile>],
 ) -> RaymarchBuild {
     let Some(first) = chunks.first() else {
         return (RaymarchWorld::empty(), [0.0; 3], Vec::new(), Vec::new());
@@ -2868,6 +3805,7 @@ fn build_raymarch_world(
             material_id | (sky_byte << 16) | light_bits,
         );
     }
+    build_ray_far(&mut builder, far, [origin_x, min_y, origin_z]);
     let mut ray_ranges: Vec<(usize, usize)> = Vec::new();
     let mut ray_entities: Vec<SimpleEntity> = Vec::new();
     let mut used_entity_cells = HashSet::new();

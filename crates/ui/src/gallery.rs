@@ -1,12 +1,12 @@
 use super::*;
 use mcseedr_core::{
     ENTITY_FLAG_BABY, ENTITY_FLAG_CHEST, ENTITY_FLAG_HIDE_DECOR, ENTITY_FLAG_SADDLE,
-    ENTITY_FLAG_TAME, ENTITY_FLAG_WALKING, ENTITY_KINDS, SimpleEntity,
+    ENTITY_FLAG_TAME, ENTITY_KINDS, SimpleEntity,
 };
 use mcseedr_java::{entity_texture_path, equipment_texture_path};
 use mcseedr_renderer::{
-    GalleryMobMesh, GalleryPreview, gallery_baby_model, gallery_mob_details, gallery_mob_mesh,
-    render_gallery_mesh,
+    GalleryMobMesh, GalleryPreview, gallery_baby_model, gallery_keyframed, gallery_mob_details,
+    gallery_mob_mesh, render_gallery_mesh,
 };
 use rayon::prelude::*;
 
@@ -616,6 +616,7 @@ struct PreviewMeshKey {
     gear_held: bool,
     gear_armor: bool,
     gear_decor: bool,
+    anim_tick: u64,
 }
 
 struct GalleryRowCell {
@@ -774,7 +775,6 @@ impl GalleryState {
         if self.baby && gallery_baby_model(kind).is_some() {
             entity.flags |= ENTITY_FLAG_BABY;
         }
-        entity.flags |= ENTITY_FLAG_WALKING;
         entity
     }
 
@@ -917,7 +917,6 @@ impl GalleryState {
         if option.baby && gallery_baby_model(kind).is_some() {
             entity.flags |= ENTITY_FLAG_BABY;
         }
-        entity.flags |= ENTITY_FLAG_WALKING;
         entity
     }
 
@@ -1041,6 +1040,31 @@ impl GalleryState {
                 self.paused = std::env::var("MCSEEDR_GALLERY_SPIN")
                     .map(|value| value == "0")
                     .unwrap_or(true);
+            }
+            177 => {
+                let kind =
+                    std::env::var("MCSEEDR_GALLERY_KIND").unwrap_or_else(|_| "sheep".to_string());
+                if let Some(index) = ENTITY_KINDS.iter().position(|name| *name == kind) {
+                    self.selected = index;
+                }
+                self.baby = std::env::var("MCSEEDR_GALLERY_BABY")
+                    .map(|value| value != "0")
+                    .unwrap_or(false);
+                self.show_row = std::env::var("MCSEEDR_GALLERY_ROW")
+                    .map(|value| value != "0")
+                    .unwrap_or(false);
+                self.gear_on = std::env::var("MCSEEDR_GALLERY_GEAR")
+                    .map(|value| value != "0")
+                    .unwrap_or(true);
+                self.tame = std::env::var("MCSEEDR_GALLERY_TAME")
+                    .map(|value| value != "0")
+                    .unwrap_or(true);
+                self.collar = std::env::var("MCSEEDR_GALLERY_COLLAR")
+                    .ok()
+                    .and_then(|value| value.parse::<u8>().ok())
+                    .unwrap_or(14)
+                    .min(15);
+                self.paused = true;
             }
             _ => {}
         }
@@ -2145,9 +2169,15 @@ impl McseedrApp {
             gear_held: self.gallery.gear_held,
             gear_armor: self.gallery.gear_armor,
             gear_decor: self.gallery.gear_decor,
+            anim_tick: if gallery_keyframed(kind, self.gallery.baby) {
+                anim_tick
+            } else {
+                0
+            },
         };
         if self.gallery.preview_mesh_key.as_ref() != Some(&mesh_key) {
-            self.gallery.preview_mesh = gallery_mob_mesh(atlas.as_ref(), &entity);
+            self.gallery.preview_mesh =
+                gallery_mob_mesh(atlas.as_ref(), &entity, self.gallery.anim_time);
             self.gallery.preview_mesh_key = Some(mesh_key);
         }
         let key = PreviewKey {
@@ -2329,7 +2359,7 @@ impl McseedrApp {
             let cw = (cell_w * ppp).round().max(40.0) as usize;
             let ch = (cell_h * ppp).round().max(40.0) as usize;
             let row_key = format!(
-                "{}:{:?}:{}x{}:{}:{}:{}:{}",
+                "{}:{:?}:{}x{}:{}:{}:{}:{}:{}",
                 kind,
                 row_options,
                 cw,
@@ -2337,7 +2367,12 @@ impl McseedrApp {
                 self.gallery.gear_on,
                 self.gallery.gear_held,
                 self.gallery.gear_armor,
-                self.gallery.gear_decor
+                self.gallery.gear_decor,
+                if gallery_keyframed(kind, self.gallery.baby) {
+                    anim_tick
+                } else {
+                    0
+                }
             );
             let yaw_tenths = (self.gallery.yaw * 10.0).round() as i32;
             let target_key = (anim_tick, yaw_tenths);
@@ -2349,7 +2384,7 @@ impl McseedrApp {
                     .iter()
                     .map(|option| {
                         let cell_entity = self.gallery.entity_for_option(kind, option);
-                        gallery_mob_mesh(atlas.as_ref(), &cell_entity)
+                        gallery_mob_mesh(atlas.as_ref(), &cell_entity, self.gallery.anim_time)
                     })
                     .collect::<Vec<_>>();
                 let jobs = meshes

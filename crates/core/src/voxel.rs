@@ -6,6 +6,54 @@ pub enum VoxelFluid {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodColumn {
+    pub height: f32,
+    pub block: VoxelBlock,
+    pub cover_base: f32,
+    pub cover_top: f32,
+    pub cover: VoxelBlock,
+    pub corner_heights: [f32; 4],
+    pub corner_colors: [[u8; 3]; 4],
+}
+
+impl LodColumn {
+    pub const fn empty() -> Self {
+        Self {
+            height: f32::NEG_INFINITY,
+            block: VoxelBlock::air(),
+            cover_base: 0.0,
+            cover_top: f32::NEG_INFINITY,
+            cover: VoxelBlock::air(),
+            corner_heights: [f32::NEG_INFINITY; 4],
+            corner_colors: [[0; 3]; 4],
+        }
+    }
+
+    pub fn has_cover(&self) -> bool {
+        self.cover_top > self.cover_base && !self.cover.air
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct LodTile {
+    pub origin_x: i64,
+    pub origin_z: i64,
+    pub cell_size: f32,
+    pub cells: usize,
+    pub min_y: i32,
+    pub columns: Vec<LodColumn>,
+}
+
+impl LodTile {
+    pub fn column(&self, ix: i32, iz: i32) -> Option<&LodColumn> {
+        if !(0..self.cells as i32).contains(&ix) || !(0..self.cells as i32).contains(&iz) {
+            return None;
+        }
+        self.columns.get(iz as usize * self.cells + ix as usize)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelQuad {
     pub corners: [[f32; 3]; 4],
     pub tile: u16,

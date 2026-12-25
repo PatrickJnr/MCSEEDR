@@ -53,7 +53,9 @@ impl TexturedPart {
             (24.0 - (b.py + b.y - g)) * s,
             (b.pz + b.z + d + g) * s,
         ];
-        let mut uv = box_uv(b.u, b.v, w, h, d, tex_w, tex_h);
+        let u = b.u.rem_euclid(tex_w);
+        let v = b.v.rem_euclid(tex_h);
+        let mut uv = box_uv(u, v, w, h, d, tex_w, tex_h);
         let min_u = 1.0 / tex_w;
         let min_v = 1.0 / tex_h;
         for rect in &mut uv {
@@ -524,38 +526,44 @@ pub(crate) const DYE_TINT: [[u8; 3]; 16] = [
     [29, 29, 33],
 ];
 
+pub(crate) const SHEEP_WOOL_BABY: u32 = 154;
+pub(crate) const CAT_COLLAR_BABY: u32 = 135;
+pub(crate) const SHIELD_BASE: u32 = 156;
+
 pub(crate) fn baby_override(kind: &str) -> Option<(&'static str, u32)> {
     Some(match kind {
-        "cow" => ("baby_cow", 137),
-        "pig" => ("baby_pig", 146),
-        "sheep" => ("baby_sheep", 151),
-        "chicken" => ("baby_chicken", 136),
-        "wolf" => ("baby_wolf", 154),
-        "cat" => ("baby_cat", 135),
-        "villager" => ("baby_villager", 153),
-        "piglin" => ("baby_piglin", 147),
-        "zombified_piglin" => ("baby_zombified_piglin", 148),
-        "hoglin" => ("baby_hoglin", 141),
-        "strider" => ("baby_strider", 152),
-        "llama" | "trader_llama" => ("baby_llama", 144),
-        "horse" | "skeleton_horse" | "zombie_horse" => ("baby_horse", 143),
-        "donkey" | "mule" => ("baby_donkey", 142),
-        "panda" => ("baby_panda", 145),
+        "cow" => ("baby_cow", 138),
+        "pig" => ("baby_pig", 148),
+        "sheep" => ("baby_sheep", 153),
+        "chicken" => ("baby_chicken", 137),
+        "wolf" => ("baby_wolf", 163),
+        "cat" => ("baby_cat", 134),
+        "villager" => ("baby_villager", 162),
+        "piglin" => ("baby_piglin", 149),
+        "zombified_piglin" => ("baby_zombified_piglin", 150),
+        "hoglin" => ("baby_hoglin", 142),
+        "strider" => ("baby_strider", 160),
+        "llama" | "trader_llama" => ("baby_llama", 145),
+        "horse" | "skeleton_horse" | "zombie_horse" => ("baby_horse", 144),
+        "donkey" | "mule" => ("baby_donkey", 143),
+        "panda" => ("baby_panda", 147),
         "polar_bear" => ("baby_polar_bear", 130),
-        "rabbit" => ("baby_rabbit", 150),
-        "fox" => ("baby_fox", 139),
-        "goat" => ("baby_goat", 140),
+        "rabbit" => ("baby_rabbit", 152),
+        "fox" => ("baby_fox", 140),
+        "goat" => ("baby_goat", 141),
         "camel" | "camel_husk" => ("baby_camel", 133),
         "armadillo" => ("baby_armadillo", 128),
         "axolotl" => ("baby_axolotl", 129),
         "bee" => ("baby_bee", 131),
-        "dolphin" => ("baby_dolphin", 138),
-        "ocelot" => ("baby_ocelot", 0),
-        "squid" | "glow_squid" => ("baby_squid", 0),
-        "turtle" => ("baby_turtle", 0),
-        "zombie" | "husk" => ("baby_zombie", 0),
-        "drowned" => ("baby_drowned", 0),
-        "sniffer" => ("snifflet", 0),
+        "dolphin" => ("baby_dolphin", 139),
+        "ocelot" => ("baby_ocelot", 136),
+        "squid" => ("baby_squid", 159),
+        "glow_squid" => ("baby_squid", 158),
+        "turtle" => ("baby_turtle", 161),
+        "zombie" => ("baby_zombie", 166),
+        "husk" => ("baby_zombie", 165),
+        "drowned" => ("baby_drowned", 164),
+        "sniffer" => ("snifflet", 157),
         _ => return None,
     })
 }
@@ -677,6 +685,22 @@ pub(crate) fn held_item_codes(entity: &mcseedr_core::SimpleEntity) -> [(usize, u
         }
     };
     [(4, resolve(0, 4)), (5, resolve(1, 5))]
+}
+
+pub(crate) fn shield_parts() -> Vec<TexturedPart> {
+    let b = |min: [f32; 3], max: [f32; 3], uv: [f32; 5]| part(min, max, uv, 64.0, 64.0);
+    vec![
+        b(
+            [-6.0, -11.0, -2.0],
+            [6.0, 11.0, -1.0],
+            [0.0, 0.0, 12.0, 22.0, 1.0],
+        ),
+        b(
+            [-1.0, -3.0, -1.0],
+            [1.0, 3.0, 5.0],
+            [26.0, 0.0, 2.0, 6.0, 6.0],
+        ),
+    ]
 }
 
 pub(crate) fn without_llama_chest(parts: &[TexturedPart]) -> Vec<TexturedPart> {

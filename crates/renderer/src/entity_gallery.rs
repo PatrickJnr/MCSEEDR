@@ -227,6 +227,7 @@ fn entity_mesh(
             lighting: LightingMode::Simple,
             entity_variant: variant,
             model_version: version,
+            anim_time: None,
         },
     )
 }
@@ -245,10 +246,14 @@ fn entity_camera(bounds_min: [f32; 3], bounds_max: [f32; 3], kind: &str) -> Came
     let dy = (bounds_max[1] - bounds_min[1]) as f64;
     let dz = (bounds_max[2] - bounds_min[2]) as f64;
     let radius = ((dx * dx + dy * dy + dz * dz).sqrt() * 0.5).max(0.1);
-    let distance = radius * 2.95;
+    let distance = if kind == "ender_dragon" {
+        radius * 2.0
+    } else {
+        radius * 2.95
+    };
     let yaw = 145.0_f64.to_radians();
     let pitch = if kind == "ender_dragon" {
-        42.0_f64
+        28.0_f64
     } else {
         20.0_f64
     }
@@ -405,14 +410,24 @@ pub fn gallery_mob_details(kind: &str, entity: &SimpleEntity) -> GalleryMobDetai
     if kind == "sheep" && !entity.sheared() {
         layers.push(GalleryLayerInfo {
             key: "sheep_wool",
-            slot: 118,
+            slot: if entity.baby() {
+                entity_model::SHEEP_WOOL_BABY
+            } else {
+                118
+            },
             equipment: false,
         });
     }
     if (slot == 10 || slot == 11) && entity.tame() && entity.collar < 16 {
         layers.push(GalleryLayerInfo {
             key: "collar",
-            slot: if slot == 10 { 127 } else { 126 },
+            slot: if slot == 10 {
+                127
+            } else if entity.baby() {
+                entity_model::CAT_COLLAR_BABY
+            } else {
+                126
+            },
             equipment: false,
         });
     }
@@ -436,7 +451,15 @@ pub struct GalleryMobMesh {
     kind: String,
 }
 
-pub fn gallery_mob_mesh(atlas: &AtlasImage, entity: &SimpleEntity) -> Option<GalleryMobMesh> {
+pub fn gallery_keyframed(kind: &str, baby: bool) -> bool {
+    crate::entity_animation::keyframed(kind, baby)
+}
+
+pub fn gallery_mob_mesh(
+    atlas: &AtlasImage,
+    entity: &SimpleEntity,
+    time: f32,
+) -> Option<GalleryMobMesh> {
     let mapping = atlas.mapping();
     let mut centered = entity.clone();
     centered.x = 8.5;
@@ -475,6 +498,7 @@ pub fn gallery_mob_mesh(atlas: &AtlasImage, entity: &SimpleEntity) -> Option<Gal
             lighting: LightingMode::Simple,
             entity_variant: 0,
             model_version: None,
+            anim_time: Some(time),
         },
     );
     let (bounds_min, bounds_max) = model_bounds(&parts);
@@ -507,10 +531,14 @@ pub fn render_gallery_mesh(
     let dy = (mob.bounds_max[1] - mob.bounds_min[1]) as f64;
     let dz = (mob.bounds_max[2] - mob.bounds_min[2]) as f64;
     let radius = ((dx * dx + dy * dy + dz * dz).sqrt() * 0.5).max(0.1);
-    let distance = radius * 3.05;
+    let distance = if mob.kind == "ender_dragon" {
+        radius * 2.0
+    } else {
+        radius * 3.05
+    };
     let yaw = yaw_deg.to_radians();
     let pitch = if mob.kind == "ender_dragon" {
-        42.0_f64
+        28.0_f64
     } else {
         20.0_f64
     }
@@ -534,8 +562,8 @@ pub fn render_gallery_mesh(
         underwater: false,
         underwater_fog: [5, 5, 51],
         ambient_particle: [0.0; 4],
-        exposure: 1.12,
-        lift: 0.04,
+        exposure: 1.18,
+        lift: 0.13,
     };
     let image = render_gpu_meshes_rgba_with_atlas_pixels(
         std::slice::from_ref(&mob.mesh),
@@ -561,7 +589,7 @@ pub fn render_gallery_mob(
     width: usize,
     height: usize,
 ) -> Option<GalleryPreview> {
-    let mob = gallery_mob_mesh(atlas, entity)?;
+    let mob = gallery_mob_mesh(atlas, entity, time)?;
     render_gallery_mesh(atlas, &mob, yaw_deg, time, width, height, None)
 }
 
@@ -588,7 +616,7 @@ fn render_cell(
         underwater_fog: [5, 5, 51],
         ambient_particle: [0.0; 4],
         exposure: 1.18,
-        lift: 0.06,
+        lift: 0.13,
     };
     let image = render_gpu_meshes(
         std::slice::from_ref(mesh),

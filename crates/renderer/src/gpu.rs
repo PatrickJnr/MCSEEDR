@@ -13,6 +13,7 @@ use wgpu::util::DeviceExt;
 const CHUNK_SLOT_BYTES: u64 = 256;
 const CHUNK_RISE_SECONDS: f32 = 0.6;
 const CHUNK_LEAVE_SECONDS: f32 = 0.22;
+const LOD_FADE_SECONDS: f32 = 0.35;
 const INITIAL_CHUNK_SLOTS: usize = 512;
 const MSAA_SAMPLES: u32 = 4;
 const SHADOW_SIZE: u32 = 2048;
@@ -272,6 +273,10 @@ struct RaymarchUniform {
     prev_anchor_delta: [f32; 4],
     params: [f32; 4],
     params2: [f32; 4],
+    far_levels: [[i32; 4]; crate::raymarch::FAR_LEVELS],
+    far_bases: [[u32; 4]; crate::raymarch::FAR_LEVELS],
+    far_tile_base: [u32; 4],
+    far_params: [f32; 4],
 }
 
 #[repr(C)]
@@ -589,7 +594,7 @@ fn voxel_vertex(
     out.light = sky_level / (4.0 - 3.0 * sky_level);
     out.glow = block_level / (4.0 - 3.0 * block_level);
     out.settle = settle;
-    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
+    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave * clamp(chunk.anim.z, 0.0, 1.0);
     out.near = near;
     out.attrs = vec4<f32>(0.0);
     out.flow = vec4<f32>(0.0);
@@ -743,7 +748,7 @@ fn vs_voxel(
     out.light = sky_level / (4.0 - 3.0 * sky_level);
     out.glow = block_level / (4.0 - 3.0 * block_level);
     out.settle = settle;
-    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
+    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave * clamp(chunk.anim.z, 0.0, 1.0);
     out.near = near;
     out.attrs = vec4<f32>(0.0);
     out.flow = vec4<f32>(0.0);
@@ -1141,7 +1146,9 @@ fn vs_water(
 ) -> VoxelOut {
     var world = chunk.offset.xyz + position;
     let attrs = vec4<f32>(anim_pivot.xyz, anim_parent.x);
-    world = water_displace(world, attrs, globals.water_a, globals.water_b, globals.env.y);
+    if (chunk.anim.w > 0.5) {
+        world = water_displace(world, attrs, globals.water_a, globals.water_b, globals.env.y);
+    }
     let settle = clamp(chunk.anim.x, 0.0, 1.0);
     let leave = clamp(chunk.anim.y, 0.0, 1.0);
     let center = vec3<f32>(chunk.offset.x + 8.0, globals.camera_rel.y, chunk.offset.z + 8.0);
@@ -1162,7 +1169,7 @@ fn vs_water(
     out.light = sky_level / (4.0 - 3.0 * sky_level);
     out.glow = block_level / (4.0 - 3.0 * block_level);
     out.settle = settle;
-    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave;
+    out.fade = mix(1.0, clamp(settle / 0.7, 0.0, 1.0), 1.0 - near) * leave * clamp(chunk.anim.z, 0.0, 1.0);
     out.near = near;
     out.attrs = attrs;
     out.flow = vec4<f32>(anim_parent.x, 0.0, 0.0, 0.0);
@@ -2107,6 +2114,10 @@ struct RaymarchU {
     prev_anchor_delta: vec4<f32>,
     params: vec4<f32>,
     params2: vec4<f32>,
+    far_levels: array<vec4<i32>, 10>,
+    far_bases: array<vec4<u32>, 10>,
+    far_tile_base: vec4<u32>,
+    far_params: vec4<f32>,
 };
 
 struct RayMaterial {
@@ -3636,6 +3647,339 @@ fn hit_quad_sample(hit: Hit, world_rel: vec3<f32>) -> vec4<f32> {
     return ray_quad_sample(q, local);
 }
 
+struct FarTile {
+    ox: f32,
+    oz: f32,
+    cell: f32,
+    side: f32,
+    cells: u32,
+    maxh: f32,
+    valid: bool,
+};
+
+struct FarSample {
+    height: f32,
+    mat: u32,
+    tint: vec3<f32>,
+    uv: f32,
+    ok: bool,
+};
+
+fn far_word(index: u32) -> u32 {
+    return brick_voxels[ray.far_tile_base.x + index];
+}
+
+fn far_f32(index: u32) -> f32 {
+    return bitcast<f32>(far_word(index));
+}
+
+struct FarLookupResult {
+    id: u32,
+    level: i32,
+};
+
+fn far_level_lookup(p: vec2<f32>, li: i32) -> u32 {
+    let info = ray.far_levels[li];
+    if (info.z <= 0) {
+        return 0xffffffffu;
+    }
+    let side = 16.0 * f32(1u << u32(li));
+    let tx = i32(floor(p.x / side));
+    let tz = i32(floor(p.y / side));
+    let lx = tx - info.x;
+    let lz = tz - info.y;
+    if (lx < 0 || lz < 0 || lx >= info.z || lz >= info.w) {
+        return 0xffffffffu;
+    }
+    return far_word(ray.far_bases[li].x + u32(lz) * u32(info.z) + u32(lx));
+}
+
+fn far_lookup(p: vec2<f32>, hint: i32) -> FarLookupResult {
+    var result: FarLookupResult;
+    result.id = 0xffffffffu;
+    result.level = hint;
+    let start = clamp(hint, 0, 9);
+    var li = start;
+    loop {
+        let id = far_level_lookup(p, li);
+        if (id != 0xffffffffu) {
+            result.id = id;
+            result.level = li;
+            return result;
+        }
+        if (li == 9) {
+            break;
+        }
+        li = li + 1;
+    }
+    li = start - 1;
+    loop {
+        if (li < 0) {
+            break;
+        }
+        let id = far_level_lookup(p, li);
+        if (id != 0xffffffffu) {
+            result.id = id;
+            result.level = li;
+            return result;
+        }
+        li = li - 1;
+    }
+    return result;
+}
+
+fn far_start_t(origin: vec3<f32>, dir: vec3<f32>) -> f32 {
+    let lo = vec2<f32>(0.0, 0.0);
+    let hi = vec2<f32>(f32(ray.grid_size.x), f32(ray.grid_size.z));
+    let o = origin.xz;
+    let d = dir.xz;
+    var t_enter = 0.0;
+    var t_exit = 1.0e30;
+    if (abs(d.x) < 1.0e-6) {
+        if (o.x < lo.x || o.x > hi.x) {
+            return 0.0;
+        }
+    } else {
+        let t1 = (lo.x - o.x) / d.x;
+        let t2 = (hi.x - o.x) / d.x;
+        t_enter = max(t_enter, min(t1, t2));
+        t_exit = min(t_exit, max(t1, t2));
+    }
+    if (abs(d.y) < 1.0e-6) {
+        if (o.y < lo.y || o.y > hi.y) {
+            return 0.0;
+        }
+    } else {
+        let t1 = (lo.y - o.y) / d.y;
+        let t2 = (hi.y - o.y) / d.y;
+        t_enter = max(t_enter, min(t1, t2));
+        t_exit = min(t_exit, max(t1, t2));
+    }
+    if (t_exit < t_enter || t_exit <= 0.0) {
+        return 0.0;
+    }
+    return t_exit;
+}
+
+fn far_tile_info(id: u32) -> FarTile {
+    let base = ray.far_tile_base.y + id * 8u;
+    var t: FarTile;
+    t.ox = far_f32(base);
+    t.oz = far_f32(base + 1u);
+    t.cell = far_f32(base + 2u);
+    let second = base + 4u;
+    t.cells = far_word(second);
+    t.maxh = far_f32(second + 1u);
+    t.side = far_f32(second + 2u);
+    t.valid = t.cell > 0.0 && t.side > 0.0;
+    return t;
+}
+
+fn far_cell_sample(t: FarTile, p: vec2<f32>) -> FarSample {
+    var s: FarSample;
+    s.height = -1.0e30;
+    s.mat = 0u;
+    s.tint = vec3<f32>(1.0);
+    s.uv = 1.0;
+    s.ok = false;
+    let lx = p.x - t.ox;
+    let lz = p.y - t.oz;
+    let u = lx / t.cell;
+    let v = lz / t.cell;
+    let ix = clamp(i32(floor(u)), 0, 15);
+    let iz = clamp(i32(floor(v)), 0, 15);
+    let fx = clamp(u - f32(ix), 0.0, 1.0);
+    let fz = clamp(v - f32(iz), 0.0, 1.0);
+    let idx = t.cells + (u32(iz) * 16u + u32(ix)) * 10u;
+    let h0 = far_f32(idx);
+    let h1 = far_f32(idx + 1u);
+    let h2 = far_f32(idx + 2u);
+    let h3 = far_f32(idx + 3u);
+    if (h0 < -1.0e20 && h1 < -1.0e20 && h2 < -1.0e20 && h3 < -1.0e20) {
+        return s;
+    }
+    let hz0 = mix(h3, h2, fx);
+    let hz1 = mix(h0, h1, fx);
+    s.height = mix(hz0, hz1, fz);
+    let c0 = unpack_rgb(far_word(idx + 4u));
+    let c1 = unpack_rgb(far_word(idx + 5u));
+    let c2 = unpack_rgb(far_word(idx + 6u));
+    let c3 = unpack_rgb(far_word(idx + 7u));
+    let cz0 = mix(c3, c2, fx);
+    let cz1 = mix(c0, c1, fx);
+    s.tint = mix(cz0, cz1, fz);
+    s.mat = far_word(idx + 8u);
+    s.uv = far_f32(idx + 9u);
+    s.ok = s.mat != 0u;
+    return s;
+}
+
+fn far_exit_t(origin: vec3<f32>, dir: vec3<f32>, t: FarTile) -> f32 {
+    let lo = vec2<f32>(t.ox, t.oz);
+    let hi = lo + vec2<f32>(t.side, t.side);
+    var tx = 1.0e30;
+    if (dir.x > 1.0e-6) {
+        tx = (hi.x - origin.x) / dir.x;
+    } else if (dir.x < -1.0e-6) {
+        tx = (lo.x - origin.x) / dir.x;
+    }
+    var tz = 1.0e30;
+    if (dir.z > 1.0e-6) {
+        tz = (hi.y - origin.z) / dir.z;
+    } else if (dir.z < -1.0e-6) {
+        tz = (lo.y - origin.z) / dir.z;
+    }
+    return min(tx, tz);
+}
+
+fn trace_far(origin: vec3<f32>, dir: vec3<f32>, max_t: f32) -> Hit {
+    var result: Hit;
+    result.hit = false;
+    result.t = 0.0;
+    result.mat = 0u;
+    result.normal = vec3<f32>(0.0, 1.0, 0.0);
+    result.data = 0u;
+    result.box_index = 0u;
+    result.quad_index = 0u;
+    result.cell = vec3<f32>(0.0);
+    let range = min(max_t, ray.far_params.x);
+    if (range <= 0.0) {
+        return result;
+    }
+    var t = far_start_t(origin, dir);
+    t = min(t + 0.02, range);
+    var prev = t;
+    var id = 0xffffffffu;
+    var hint = 9;
+    var info: FarTile;
+    info.ox = 0.0;
+    info.oz = 0.0;
+    info.cell = 1.0;
+    info.side = 1.0;
+    info.cells = 0u;
+    info.maxh = 0.0;
+    info.valid = false;
+    for (var iter = 0u; iter < 280u; iter = iter + 1u) {
+        if (t >= range) {
+            return result;
+        }
+        let p = origin.xz + dir.xz * t;
+        let y = origin.y + dir.y * t;
+        if (dir.y >= 0.0 && y > ray.far_params.y) {
+            return result;
+        }
+        if (id == 0xffffffffu
+            || p.x < info.ox
+            || p.x >= info.ox + info.side
+            || p.y < info.oz
+            || p.y >= info.oz + info.side)
+        {
+            let found = far_lookup(p, hint);
+            if (found.id == 0xffffffffu) {
+                id = 0xffffffffu;
+                hint = 0;
+                prev = t;
+                t = min(t + 16.0, range);
+                continue;
+            }
+            id = found.id;
+            hint = found.level;
+            info = far_tile_info(id);
+            if (!info.valid) {
+                id = 0xffffffffu;
+                prev = t;
+                t = min(t + 8.0, range);
+                continue;
+            }
+        }
+        let sample = far_cell_sample(info, p);
+        if (!sample.ok) {
+            prev = t;
+            t = min(t + max(info.cell * 0.75, 0.5), range);
+            continue;
+        }
+        let is_water = (materials[sample.mat].flags & 1u) != 0u;
+        if (y <= sample.height) {
+            var lo = prev;
+            var hi = t;
+            for (var b = 0u; b < 5u; b = b + 1u) {
+                let mid = (lo + hi) * 0.5;
+                let mp = origin.xz + dir.xz * mid;
+                let my = origin.y + dir.y * mid;
+                let ms = far_cell_sample(info, mp);
+                if (ms.ok && my <= ms.height) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            let ht = hi;
+            let hp = origin.xz + dir.xz * ht;
+            let hs = far_cell_sample(info, hp);
+            if (!hs.ok) {
+                prev = t;
+                t = min(t + max(info.cell * 0.5, 0.25), range);
+                continue;
+            }
+            let lx = hp.x - info.ox;
+            let lz = hp.y - info.oz;
+            let ix = clamp(i32(floor(lx / info.cell)), 0, 15);
+            let iz = clamp(i32(floor(lz / info.cell)), 0, 15);
+            let idx = info.cells + (u32(iz) * 16u + u32(ix)) * 10u;
+            let h0 = far_f32(idx);
+            let h1 = far_f32(idx + 1u);
+            let h2 = far_f32(idx + 2u);
+            let h3 = far_f32(idx + 3u);
+            let dhdx = ((h2 + h1) - (h3 + h0)) * 0.5 / info.cell;
+            let dhdz = ((h0 + h1) - (h3 + h2)) * 0.5 / info.cell;
+            var n = normalize(vec3<f32>(-dhdx, 1.0, -dhdz));
+            if (is_water) {
+                n = vec3<f32>(0.0, 1.0, 0.0);
+            }
+            result.hit = true;
+            result.t = ht;
+            result.mat = hs.mat;
+            result.normal = n;
+            result.data = 0x0fff0000u;
+            result.box_index = bitcast<u32>(hs.uv);
+            result.cell = hs.tint;
+            result.quad_index = 0u;
+            return result;
+        }
+        let gap = y - sample.height;
+        let texit = far_exit_t(origin, dir, info);
+        var dt = 0.0;
+        if (dir.y < -1.0e-4 && y > info.maxh + 0.05) {
+            let th = (info.maxh + 0.05 - origin.y) / dir.y;
+            dt = max(th - t, info.cell * 0.25);
+        } else if (dir.y > 1.0e-4 && y > info.maxh + 0.05) {
+            dt = max(texit - t + 0.002, info.cell);
+        } else {
+            let gapd = max(gap, 0.0);
+            dt = max(info.cell * 1.0, gapd * 0.45 / max(abs(dir.y), 0.02));
+            dt = min(dt, info.cell * 8.0);
+        }
+        dt = min(dt, max(texit - t + 0.003, info.cell * 0.5));
+        dt = min(dt, range - t);
+        if (dt <= 0.0001) {
+            dt = max(info.cell * 0.5, 0.1);
+        }
+        prev = t;
+        t = t + dt;
+    }
+    return result;
+}
+
+fn far_surface_color(mat: RayMaterial, face: u32, p: vec3<f32>, uv_scale: f32, tint: vec3<f32>) -> vec3<f32> {
+    let tile = face_tile(mat, face, (mat.flags & 1u) != 0u);
+    if (tile == 0u) {
+        return unpack_rgb(mat.base_color) * tint;
+    }
+    let uv = fract(p.xz * uv_scale);
+    let tex = textureSampleLevel(atlas_texture, atlas_sampler, atlas_tile_uv(f32(tile), uv), 0.0);
+    return tex.rgb * tint;
+}
+
 fn shade_hit(mat: RayMaterial, hit: Hit, world_rel: vec3<f32>, view_dir: vec3<f32>, is_water: bool) -> vec3<f32> {
     let water = (mat.flags & 1u) != 0u;
     let lava = (mat.flags & 2u) != 0u;
@@ -3651,13 +3995,22 @@ fn shade_hit(mat: RayMaterial, hit: Hit, world_rel: vec3<f32>, view_dir: vec3<f3
     let light_gamma = mix(0.4, 1.0, smoothstep(0.98, 1.0, globals.light_data.x));
     let sky_base = clamp((vec3<f32>(0.039, 0.039, 0.039) + vec3<f32>(sky_curve)) * sky_tint, vec3<f32>(0.0), vec3<f32>(1.0));
     let block_light = clamp(vec3<f32>(1.0, 0.92, 0.78) * glow, vec3<f32>(0.0), vec3<f32>(1.0));
-    let face = face_from_normal(hit.normal);
+    let far = (mat.flags & 1048576u) != 0u;
+    let face = select(face_from_normal(hit.normal), 2u, far);
     let local = ray_box_local(mat, fract(world_rel), hit.box_index);
     if (mat.flags & 32u) != 0u {
         return ray_layer_color(mat, world_rel, local);
     }
     var base: vec3<f32>;
-    if (mat.flags & 65536u) != 0u {
+    if (far) {
+        base = far_surface_color(
+            mat,
+            face,
+            world_rel - ray.grid_origin.xyz,
+            bitcast<f32>(hit.box_index),
+            hit.cell,
+        ) * face_shade(face);
+    } else if (mat.flags & 65536u) != 0u {
         let q = ray_quads[hit.quad_index];
         let sample = hit_quad_sample(hit, world_rel);
         if ((q.qflags & 2u) != 0u) {
@@ -3737,6 +4090,9 @@ fn bounce_light(
     gid: vec2<u32>,
     frame: f32,
 ) -> vec3<f32> {
+    if (mat.flags & 1048576u) != 0u {
+        return vec3<f32>(0.0);
+    }
     let n = normalize(hit.normal);
     var albedo = material_color(mat, face_from_normal(n), ray_box_local(mat, fract(rel), hit.box_index), false);
     if (mat.flags & 65536u) != 0u {
@@ -3828,13 +4184,26 @@ fn cs_raytrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let grid_origin = ray.grid_origin.xyz;
     let origin_grid = origin - grid_origin;
-    let hit_solid = trace_ray(origin_grid, dir, 2048.0, false, true);
-    let hit_water = trace_ray(origin_grid, dir, 2048.0, true, true);
+    let near_solid = trace_ray(origin_grid, dir, 2048.0, false, true);
+    let near_water = trace_ray(origin_grid, dir, 2048.0, true, true);
+    let far_hit = trace_far(origin_grid, dir, 1.0e30);
+    var hit_solid = near_solid;
+    var hit_water = near_water;
+    if (far_hit.hit) {
+        if ((materials[far_hit.mat].flags & 1u) != 0u) {
+            if (!hit_water.hit || far_hit.t < hit_water.t) {
+                hit_water = far_hit;
+            }
+        } else if (!hit_solid.hit || far_hit.t < hit_solid.t) {
+            hit_solid = far_hit;
+        }
+    }
     var color = sky_color(dir, ndc);
     var depth = 1.0;
-    var nearest_t = 2048.0;
+    var far_limit = max(2048.0, ray.far_params.x);
+    var nearest_t = far_limit;
     var has_hit = false;
-    var hit_rel = origin + dir * 2048.0;
+    var hit_rel = origin + dir * far_limit;
     var gi_sample = vec3<f32>(0.0);
     var emissive = 0.0;
     if (hit_solid.hit) {
@@ -3861,7 +4230,18 @@ fn cs_raytrace(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (hit_water.hit && hit_water.t < nearest_t) {
         let rel = origin + dir * hit_water.t;
         let mat = materials[hit_water.mat];
-        let tex = material_color(mat, face_from_normal(vec3<f32>(0.0, 1.0, 0.0)), fract(rel), true);
+        var tex: vec3<f32>;
+        if ((mat.flags & 1048576u) != 0u) {
+            tex = far_surface_color(
+                mat,
+                2u,
+                rel - ray.grid_origin.xyz,
+                bitcast<f32>(hit_water.box_index),
+                hit_water.cell,
+            );
+        } else {
+            tex = material_color(mat, face_from_normal(vec3<f32>(0.0, 1.0, 0.0)), fract(rel), true);
+        }
         let lit_base = tex * 0.82;
         let tint = globals.water_tint.rgb;
         let fog = globals.water_fog.rgb;
@@ -4235,6 +4615,7 @@ pub struct RenderChunk {
     pub bounds_min: [f32; 3],
     pub bounds_max: [f32; 3],
     pub mesh: Arc<GpuChunkMesh>,
+    pub fade_in: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -4290,6 +4671,7 @@ struct GpuChunk {
     water_order: Vec<u32>,
     triangles: u64,
     uploaded_at: Instant,
+    fade_in: bool,
 }
 
 struct LeavingChunk {
@@ -6656,34 +7038,28 @@ impl VoxelRenderer {
         animation: bool,
     ) -> usize {
         let wanted: HashSet<u64> = chunks.iter().map(|chunk| chunk.id).collect();
-        if animation {
-            let removed: Vec<u64> = self
-                .gpu_chunks
-                .keys()
-                .filter(|id| !wanted.contains(id))
-                .copied()
-                .collect();
-            for id in removed {
-                if let Some(gpu) = self.gpu_chunks.remove(&id)
-                    && (gpu.opaque_indices > 0 || gpu.translucent_indices > 0)
-                {
-                    self.leaving_chunks.insert(
-                        id,
-                        LeavingChunk {
-                            gpu,
-                            removed_at: Instant::now(),
-                        },
-                    );
-                }
+        let removed: Vec<u64> = self
+            .gpu_chunks
+            .keys()
+            .filter(|id| !wanted.contains(id))
+            .copied()
+            .collect();
+        for id in removed {
+            if let Some(gpu) = self.gpu_chunks.remove(&id)
+                && (gpu.opaque_indices > 0 || gpu.translucent_indices > 0)
+            {
+                self.leaving_chunks.insert(
+                    id,
+                    LeavingChunk {
+                        gpu,
+                        removed_at: Instant::now(),
+                    },
+                );
             }
-            self.leaving_chunks.retain(|id, leaving| {
-                !wanted.contains(id)
-                    && leaving.removed_at.elapsed().as_secs_f32() < CHUNK_LEAVE_SECONDS
-            });
-        } else {
-            self.gpu_chunks.retain(|id, _| wanted.contains(id));
-            self.leaving_chunks.clear();
         }
+        self.leaving_chunks.retain(|id, leaving| {
+            !wanted.contains(id) && leaving.removed_at.elapsed().as_secs_f32() < CHUNK_LEAVE_SECONDS
+        });
         self.empty_chunks.retain(|id, _| wanted.contains(id));
         self.upload_queue.retain(|chunk| wanted.contains(&chunk.id));
         let queued: HashMap<u64, usize> = self
@@ -6925,6 +7301,11 @@ impl VoxelRenderer {
                     .get(&partial.chunk.id)
                     .map(|gpu| gpu.uploaded_at)
                     .unwrap_or_else(Instant::now);
+                let fade_in = self
+                    .gpu_chunks
+                    .get(&partial.chunk.id)
+                    .map(|gpu| gpu.fade_in)
+                    .unwrap_or(partial.chunk.fade_in);
                 self.leaving_chunks.remove(&partial.chunk.id);
                 self.empty_chunks.remove(&partial.chunk.id);
                 self.gpu_chunks.insert(
@@ -6949,6 +7330,7 @@ impl VoxelRenderer {
                         water_order: partial.water_order,
                         triangles: partial.triangles,
                         uploaded_at,
+                        fade_in,
                     },
                 );
                 uploaded += 1;
@@ -7415,6 +7797,18 @@ impl VoxelRenderer {
                 animating_chunks += 1;
                 min_settle = min_settle.min(settle);
             }
+            let cross = if gpu_chunk.fade_in {
+                (now.saturating_duration_since(gpu_chunk.uploaded_at)
+                    .as_secs_f32()
+                    / LOD_FADE_SECONDS)
+                    .clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if cross < 0.999 {
+                animating_chunks += 1;
+                min_settle = min_settle.min(cross);
+            }
             offsets.push(ChunkUniform {
                 offset: [
                     (gpu_chunk.origin[0] - anchor[0]) as f32,
@@ -7422,7 +7816,12 @@ impl VoxelRenderer {
                     (gpu_chunk.origin[2] - anchor[2]) as f32,
                     0.0,
                 ],
-                anim: [settle, 1.0, 0.0, 0.0],
+                anim: [
+                    settle,
+                    1.0,
+                    cross,
+                    if gpu_chunk.fade_in { 0.0 } else { 1.0 },
+                ],
             });
             let has_opaque = gpu_chunk.opaque_indices > 0;
             let has_translucent = gpu_chunk.translucent_indices > 0;
@@ -7433,7 +7832,7 @@ impl VoxelRenderer {
             }
         }
         let mut leaving_drawn = 0usize;
-        if animation {
+        {
             for (id, leaving) in &self.leaving_chunks {
                 let gpu_chunk = &leaving.gpu;
                 let min = [
@@ -7466,7 +7865,7 @@ impl VoxelRenderer {
                         (gpu_chunk.origin[2] - anchor[2]) as f32,
                         0.0,
                     ],
-                    anim: [1.0, alpha, 0.0, 0.0],
+                    anim: [1.0, alpha, 1.0, if gpu_chunk.fade_in { 0.0 } else { 1.0 }],
                 });
                 let has_opaque = gpu_chunk.opaque_indices > 0;
                 let has_translucent = gpu_chunk.translucent_indices > 0;
@@ -7970,10 +8369,18 @@ impl VoxelRenderer {
                     bytemuck::cast_slice(&world.brick_index),
                 );
                 let dummy = [0u8; 16];
-                let voxels_bytes: &[u8] = if world.brick_voxels.is_empty() {
-                    &dummy
+                let mut combined = Vec::new();
+                let voxels_bytes: &[u8] = if world.far_words.is_empty() {
+                    if world.brick_voxels.is_empty() {
+                        &dummy
+                    } else {
+                        bytemuck::cast_slice(&world.brick_voxels)
+                    }
                 } else {
-                    bytemuck::cast_slice(&world.brick_voxels)
+                    combined.reserve(world.brick_voxels.len() + world.far_words.len());
+                    combined.extend_from_slice(&world.brick_voxels);
+                    combined.extend_from_slice(&world.far_words);
+                    bytemuck::cast_slice(&combined)
                 };
                 let voxels = make("voxel-raymarch-voxels", voxels_bytes);
                 let materials = make(
@@ -8104,6 +8511,10 @@ impl VoxelRenderer {
                     0.12,
                 ],
                 params2: [0.0; 4],
+                far_levels: world.far_levels,
+                far_bases: world.far_bases,
+                far_tile_base: world.far_tile_base,
+                far_params: world.far_params,
             };
             queue.write_buffer(
                 &self.raymarch_uniform_buffer,
@@ -9116,6 +9527,7 @@ mod tests {
                 water_order: Vec::new(),
                 triangles: 2,
                 uploaded_at: Instant::now(),
+                fade_in: false,
             },
         );
         let chunk = RenderChunk {
@@ -9124,6 +9536,7 @@ mod tests {
             bounds_min: [-1.0, -1.0, 1.0],
             bounds_max: [1.0, 1.0, 5.0],
             mesh: Arc::clone(&mesh),
+            fade_in: false,
         };
         use crate::view_projection_matrix;
         let view_proj = view_projection_matrix(

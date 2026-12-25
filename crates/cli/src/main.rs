@@ -1981,6 +1981,7 @@ fn cmd_render(
         lighting: LightingMode::Full15,
         entity_variant: 0,
         model_version: None,
+        anim_time: None,
     };
     let mut meshes = Vec::with_capacity((side * side) as usize);
     for cz in chunk_z - chunk_radius..=chunk_z + chunk_radius {

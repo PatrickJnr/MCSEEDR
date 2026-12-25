@@ -14,6 +14,10 @@ pub const RAYMARCH_FLAG_BOX_TWO: u32 = 128;
 pub const RAYMARCH_FLAG_MODEL: u32 = 65536;
 pub const RAYMARCH_FLAG_PLANT: u32 = 131072;
 pub const RAYMARCH_FLAG_ENTITY: u32 = 262144;
+pub const RAYMARCH_FLAG_FAR: u32 = 1048576;
+pub const FAR_LEVELS: usize = 10;
+pub const FAR_TILE_WORDS: usize = 8;
+pub const FAR_CELL_WORDS: usize = 10;
 
 pub const RAY_QUAD_CUTOUT: u32 = 1;
 pub const RAY_QUAD_SMOKE: u32 = 2;
@@ -70,6 +74,11 @@ pub struct RaymarchWorld {
     pub brick_voxels: Vec<u32>,
     pub materials: Vec<RaymarchMaterial>,
     pub quads: Vec<RayQuad>,
+    pub far_words: Vec<u32>,
+    pub far_levels: [[i32; 4]; FAR_LEVELS],
+    pub far_bases: [[u32; 4]; FAR_LEVELS],
+    pub far_tile_base: [u32; 4],
+    pub far_params: [f32; 4],
 }
 
 impl RaymarchWorld {
@@ -84,6 +93,11 @@ impl RaymarchWorld {
             brick_voxels: Vec::new(),
             materials: vec![RaymarchMaterial::default()],
             quads: Vec::new(),
+            far_words: Vec::new(),
+            far_levels: [[0; 4]; FAR_LEVELS],
+            far_bases: [[0; 4]; FAR_LEVELS],
+            far_tile_base: [0; 4],
+            far_params: [0.0; 4],
         }
     }
 
@@ -92,7 +106,7 @@ impl RaymarchWorld {
     }
 
     pub fn voxel_bytes(&self) -> usize {
-        self.brick_voxels.len() * std::mem::size_of::<u32>()
+        (self.brick_voxels.len() + self.far_words.len()) * std::mem::size_of::<u32>()
     }
 }
 
@@ -105,6 +119,11 @@ pub struct RaymarchWorldBuilder {
     materials: Vec<RaymarchMaterial>,
     material_ids: HashMap<RaymarchMaterial, u32>,
     quads: Vec<RayQuad>,
+    far_words: Vec<u32>,
+    far_levels: [[i32; 4]; FAR_LEVELS],
+    far_bases: [[u32; 4]; FAR_LEVELS],
+    far_tile_base: [u32; 4],
+    far_params: [f32; 4],
 }
 
 impl RaymarchWorldBuilder {
@@ -132,7 +151,31 @@ impl RaymarchWorldBuilder {
             materials: vec![RaymarchMaterial::default()],
             material_ids: HashMap::new(),
             quads: Vec::new(),
+            far_words: Vec::new(),
+            far_levels: [[0; 4]; FAR_LEVELS],
+            far_bases: [[0; 4]; FAR_LEVELS],
+            far_tile_base: [0; 4],
+            far_params: [0.0; 4],
         }
+    }
+
+    pub fn brick_word_count(&self) -> u32 {
+        self.brick_voxels.len() as u32
+    }
+
+    pub fn set_far(
+        &mut self,
+        far_words: Vec<u32>,
+        far_levels: [[i32; 4]; FAR_LEVELS],
+        far_bases: [[u32; 4]; FAR_LEVELS],
+        far_tile_base: [u32; 4],
+        far_params: [f32; 4],
+    ) {
+        self.far_words = far_words;
+        self.far_levels = far_levels;
+        self.far_bases = far_bases;
+        self.far_tile_base = far_tile_base;
+        self.far_params = far_params;
     }
 
     pub fn quad_count(&self) -> usize {
@@ -214,6 +257,11 @@ impl RaymarchWorldBuilder {
             brick_voxels: self.brick_voxels,
             materials: self.materials,
             quads: self.quads,
+            far_words: self.far_words,
+            far_levels: self.far_levels,
+            far_bases: self.far_bases,
+            far_tile_base: self.far_tile_base,
+            far_params: self.far_params,
         }
     }
 }
@@ -690,19 +738,28 @@ fn entity_ray_quads_with(
     };
     let (animation_profile, animation_seed, animation_walking) =
         crate::entity_animation::animation_context(kind, entity);
+    let keyframes = if kind == "ender_dragon" {
+        Some(crate::entity_animation::dragon_frames(time))
+    } else {
+        crate::entity_animation::keyframe_frames(kind, entity, time)
+    };
     let mut out = Vec::new();
     let mut push_parts =
         |parts: &[crate::entity_model::TexturedPart], tile: u32, tint: [u8; 3], equipment: bool| {
             for part in parts {
-                let animation = crate::entity_animation::part_animation_prepared(
-                    kind,
-                    entity,
-                    parts,
-                    part,
-                    animation_profile,
-                    animation_seed,
-                    animation_walking,
-                );
+                let animation = if keyframes.is_some() {
+                    crate::entity_animation::PartAnimation::default()
+                } else {
+                    crate::entity_animation::part_animation_prepared(
+                        kind,
+                        entity,
+                        parts,
+                        part,
+                        animation_profile,
+                        animation_seed,
+                        animation_walking,
+                    )
+                };
                 let mut rot = if animation.role > 0.5 {
                     part.rot
                 } else {
@@ -728,6 +785,10 @@ fn entity_ray_quads_with(
                 let transform = crate::entity_animation::prepare_part_transform(
                     part.pivot, base_rot, &animation, time,
                 );
+                let steps = keyframes
+                    .as_ref()
+                    .map(|frames| crate::entity_animation::keyframe_steps(part, parts, frames))
+                    .unwrap_or_default();
                 for (face_index, face) in ENTITY_FACES.iter().enumerate() {
                     let [u0, v0, u1, v1] = part.uv[face_index];
                     let sheet = match face_index {
@@ -755,6 +816,9 @@ fn entity_ray_quads_with(
                         };
                         let mut local =
                             crate::entity_animation::apply_part_transform([lx, ly, lz], &transform);
+                        for step in &steps {
+                            local = crate::entity_animation::apply_keyframe_step(local, step);
+                        }
                         local[1] += lid_offset;
                         corners[index] = [
                             x + local[0] * cy - local[2] * sy,

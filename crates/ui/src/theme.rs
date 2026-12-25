@@ -304,6 +304,7 @@ pub struct UiSettings {
     pub theme: Theme,
     pub view_distance: i32,
     pub lod_enabled: bool,
+    pub lod_range: i32,
     pub fog_enabled: bool,
     pub animations: bool,
     pub chunk_animation: bool,
@@ -338,6 +339,8 @@ pub struct UiSettings {
     pub player_slim: bool,
     pub player_turntable: bool,
     pub player_idle: bool,
+    pub player_walk: bool,
+    pub player_cape_visible: bool,
     pub player_username: String,
     pub player_skin_path: String,
     pub player_yaw: f64,
@@ -353,6 +356,7 @@ impl Default for UiSettings {
             theme: Theme::Navy,
             view_distance: 8,
             lod_enabled: true,
+            lod_range: crate::stream::LOD_RANGE_DEFAULT,
             fog_enabled: true,
             animations: true,
             chunk_animation: true,
@@ -387,6 +391,8 @@ impl Default for UiSettings {
             player_slim: false,
             player_turntable: false,
             player_idle: true,
+            player_walk: false,
+            player_cape_visible: true,
             player_username: String::new(),
             player_skin_path: String::new(),
             player_yaw: 160.0,
@@ -420,6 +426,13 @@ impl UiSettings {
 
     pub fn sanitize(&mut self) {
         self.view_distance = self.view_distance.clamp(2, 8);
+        self.lod_range = self
+            .lod_range
+            .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
+        self.lod_range = (self.lod_range + 128) / 256 * 256;
+        self.lod_range = self
+            .lod_range
+            .clamp(crate::stream::LOD_RANGE_MIN, crate::stream::LOD_RANGE_MAX);
         self.water_reflection_steps = self.water_reflection_steps.clamp(6.0, 96.0);
         self.water_reflection_rays = self.water_reflection_rays.clamp(1.0, 4.0);
         self.water_refraction_taps = self.water_refraction_taps.clamp(1.0, 4.0);

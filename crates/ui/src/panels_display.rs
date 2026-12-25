@@ -196,8 +196,21 @@ impl McseedrApp {
             )
             .changed();
             changed |= check_box(ui, &mut self.lod_enabled, "Far LOD ring")
-                .on_hover_text("Adds a lower-detail ring of real generator samples beyond the near radius, built from surface heights and block colours. It never invents terrain and turns off while slicing underground.")
+                .on_hover_text("Adds real jar world data beyond the near radius: a detailed inner ring with trees and structures, then far rings with real jar block textures, height samples, biome colours and canopy out to the far LOD range. It never invents terrain and turns off while slicing underground.")
                 .changed();
+            changed |= with_focus_ring(
+                ui.add(
+                    egui::Slider::new(
+                        &mut self.lod_range,
+                        crate::stream::LOD_RANGE_MIN..=crate::stream::LOD_RANGE_MAX,
+                    )
+                    .step_by(256.0)
+                    .text("far LOD range"),
+                ),
+                RADIUS_SMALL,
+            )
+            .on_hover_text("How far the far LOD ring reaches in blocks, from 512 to 32768. Default 16384 blocks reaches the horizon with stepped rings that halve the sample step as distance allows, and fog fades the far edge into the jar sky. Saved between sessions.")
+            .changed();
             changed |= check_box(ui, &mut self.fog_enabled, "Atmospheric fog")
                 .on_hover_text("Fades far terrain into the sky colour like Minecraft distance fog.")
                 .changed();

@@ -401,10 +401,12 @@ fn ui_settings_round_trip_and_sanitize() {
     assert_eq!(loaded, settings);
     let mut wild = settings.clone();
     wild.view_distance = 99;
+    wild.lod_range = 99_999;
     wild.fov = 900.0;
     wild.time_of_day = f32::NAN;
     wild.sanitize();
     assert_eq!(wild.view_distance, 8);
+    assert_eq!(wild.lod_range, crate::stream::LOD_RANGE_MAX);
     assert_eq!(wild.fov, 100.0);
     assert_eq!(wild.time_of_day, 0.25);
     let _ = std::fs::remove_file(path);
@@ -415,6 +417,7 @@ fn ui_settings_defaults_max_graphics() {
     let defaults = UiSettings::default();
     assert_eq!(defaults.view_distance, 8);
     assert!(defaults.lod_enabled);
+    assert_eq!(defaults.lod_range, crate::stream::LOD_RANGE_DEFAULT);
     assert!(defaults.fog_enabled);
     assert!(defaults.animations);
     assert!(defaults.chunk_animation);

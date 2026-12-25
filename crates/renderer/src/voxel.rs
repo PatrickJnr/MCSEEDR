@@ -2,7 +2,9 @@ use crate::camera::Camera;
 use crate::entity_model;
 use crate::light::LightVolume;
 use crate::mesh::Vertex;
-use mcseedr_core::{AtlasMapping, BlockModel, VoxelBlock, VoxelFluid, VoxelSource, entity_slot};
+use mcseedr_core::{
+    AtlasMapping, BlockModel, LodTile, VoxelBlock, VoxelFluid, VoxelSource, entity_slot,
+};
 use std::collections::VecDeque;
 
 #[derive(Clone, Debug, Default)]
@@ -118,6 +120,7 @@ pub struct GpuMeshOptions {
     pub lighting: LightingMode,
     pub entity_variant: u8,
     pub model_version: Option<&'static str>,
+    pub anim_time: Option<f32>,
 }
 
 struct Face {
@@ -758,9 +761,25 @@ fn push_entity_parts(
     sin: f32,
     light: [f32; 4],
     glow: [f32; 4],
+    anim_time: Option<f32>,
 ) {
+    let frames = anim_time.and_then(|time| {
+        if kind == "ender_dragon" {
+            Some(crate::entity_animation::dragon_frames(time))
+        } else {
+            crate::entity_animation::keyframe_frames(kind, entity, time)
+        }
+    });
     for part in parts {
-        let animation = crate::entity_animation::part_animation(kind, entity, parts, part);
+        let animation = if frames.is_some() {
+            crate::entity_animation::PartAnimation::default()
+        } else {
+            crate::entity_animation::part_animation(kind, entity, parts, part)
+        };
+        let steps = frames
+            .as_ref()
+            .map(|frames| crate::entity_animation::keyframe_steps(part, parts, frames))
+            .unwrap_or_default();
         let animated = animation.role > 0.5;
         let part_anim = if part.anim > 24.5 {
             part.anim
@@ -795,6 +814,20 @@ fn push_entity_parts(
         } else {
             part.rot
         };
+        let ancestors: Vec<&entity_model::TexturedPart> = {
+            let mut chain = Vec::new();
+            let mut parent = part.parent;
+            while !parent.is_empty() {
+                match parts.iter().find(|candidate| candidate.name == parent) {
+                    Some(candidate) => {
+                        chain.push(candidate);
+                        parent = candidate.parent;
+                    }
+                    None => break,
+                }
+            }
+            chain
+        };
         for (face_index, face) in FACES.iter().enumerate() {
             let mut corners = [[0.0f32; 3]; 4];
             for index in 0..4 {
@@ -814,7 +847,24 @@ fn push_entity_parts(
                 } else {
                     part.min[2]
                 };
-                let local = rotate_part_point([lx, ly, lz], part.pivot, part_rot);
+                let mut local = [lx, ly, lz];
+                for ancestor in ancestors.iter().rev() {
+                    if ancestor.rot != [0.0; 3] {
+                        local = rotate_part_point(local, ancestor.pivot, ancestor.rot);
+                    }
+                }
+                if part_rot != [0.0; 3] {
+                    let mut pivot = part.pivot;
+                    for ancestor in ancestors.iter().rev() {
+                        if ancestor.rot != [0.0; 3] {
+                            pivot = rotate_part_point(pivot, ancestor.pivot, ancestor.rot);
+                        }
+                    }
+                    local = rotate_part_point(local, pivot, part_rot);
+                }
+                for step in &steps {
+                    local = crate::entity_animation::apply_keyframe_step(local, step);
+                }
                 corners[index] = [
                     entity.x + local[0] * cos - local[2] * sin,
                     entity.y + local[1],
@@ -912,6 +962,7 @@ fn push_equipment_layer(
         sin,
         light,
         glow,
+        None,
     );
 }
 
@@ -1005,6 +1056,79 @@ fn push_item_model_quads(
             &mut mesh.opaque
         };
         push_quad_lit(target, corners, [color; 4], uvs, false, 21.0, light, glow);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_shield(
+    mesh: &mut GpuChunkMesh,
+    entity: &mcseedr_core::SimpleEntity,
+    transform: mcseedr_core::ItemTransform,
+    side: f32,
+    cos: f32,
+    sin: f32,
+    map: &mcseedr_core::AtlasMapping,
+    light: [f32; 4],
+    glow: [f32; 4],
+) {
+    let slot = entity_model::SHIELD_BASE;
+    if !map.has_entity(slot) {
+        return;
+    }
+    let anchor = [side * 0.55, 0.95, 0.0];
+    let translation = [0.0; 3];
+    let parts = entity_model::shield_parts();
+    for part in &parts {
+        for (face_index, face) in FACES.iter().enumerate() {
+            let mut corners = [[0.0f32; 3]; 4];
+            for index in 0..4 {
+                let corner = face.corners[index];
+                let lx = if corner[0] > 0.5 {
+                    part.max[0]
+                } else {
+                    part.min[0]
+                };
+                let ly = if corner[1] > 0.5 {
+                    part.max[1]
+                } else {
+                    part.min[1]
+                };
+                let lz = if corner[2] > 0.5 {
+                    part.max[2]
+                } else {
+                    part.min[2]
+                };
+                let mut p = [
+                    lx * 16.0 * transform.scale[0],
+                    ly * 16.0 * transform.scale[1],
+                    lz * 16.0 * transform.scale[2],
+                ];
+                p = rotate_xyz(p, transform.rotation);
+                let p = [
+                    anchor[0] + (p[0] + translation[0]) * 0.0625,
+                    anchor[1] + (p[1] + translation[1]) * 0.0625,
+                    anchor[2] + (p[2] + translation[2]) * 0.0625,
+                ];
+                corners[index] = [
+                    entity.x + p[0] * cos - p[2] * sin,
+                    entity.y + p[1],
+                    entity.z + p[0] * sin + p[2] * cos,
+                ];
+            }
+            let uvs =
+                entity_model::face_uvs(map, slot, part.uv[face_index], face_index, false, false);
+            let shade = (255.0 * face.shade).round().clamp(1.0, 255.0) as u8;
+            push_quad_lit(
+                &mut mesh.opaque,
+                corners,
+                [[shade, shade, shade, 255]; 4],
+                uvs,
+                false,
+                21.0,
+                light,
+                glow,
+            );
+        }
     }
 }
 
@@ -1307,6 +1431,15 @@ fn push_entity_equipment(
             continue;
         };
         let side = if slot == 4 { 1.0 } else { -1.0 };
+        if code == mcseedr_core::item_model_code("shield") {
+            let transform = if slot == 4 {
+                model.hand_right
+            } else {
+                model.hand_left
+            };
+            push_shield(mesh, entity, transform, side, cos, sin, map, light, glow);
+            continue;
+        }
         if !model.quads.is_empty() {
             let transform = if slot == 4 {
                 model.hand_right
@@ -1342,6 +1475,7 @@ fn push_entity_equipment(
                 sin,
                 light,
                 glow,
+                None,
             );
         }
     }
@@ -1364,6 +1498,7 @@ fn push_entity_equipment(
             sin,
             light,
             glow,
+            None,
         );
     }
 }
@@ -1386,7 +1521,7 @@ fn push_entity_layers(
             continue;
         }
         push_entity_parts(
-            mesh, entity, kind, slot, true, map, &layer, tint, cos, sin, light, glow,
+            mesh, entity, kind, slot, true, map, &layer, tint, cos, sin, light, glow, None,
         );
     }
 }
@@ -1445,6 +1580,7 @@ pub(crate) fn gallery_entity_mesh(
             0.0,
             [1.0; 4],
             [0.0; 4],
+            None,
         );
     }
     mesh
@@ -2610,6 +2746,7 @@ pub fn mesh_gpu_chunk(
                         sin,
                         [light; 4],
                         [glow; 4],
+                        None,
                     );
                     push_entity_parts(
                         &mut mesh,
@@ -2624,6 +2761,7 @@ pub fn mesh_gpu_chunk(
                         sin,
                         [light; 4],
                         [glow; 4],
+                        None,
                     );
                 } else {
                     let (base_parts, hair_parts) = if entity.kind == "strider" {
@@ -2646,6 +2784,7 @@ pub fn mesh_gpu_chunk(
                         sin,
                         [light; 4],
                         [glow; 4],
+                        options.anim_time,
                     );
                     if !hair_parts.is_empty() {
                         push_entity_parts(
@@ -2661,6 +2800,7 @@ pub fn mesh_gpu_chunk(
                             sin,
                             [light; 4],
                             [glow; 4],
+                            None,
                         );
                     }
                     push_entity_layers(
@@ -2675,25 +2815,50 @@ pub fn mesh_gpu_chunk(
                         [light; 4],
                         [glow; 4],
                     );
-                    if slot == 2
-                        && !entity.sheared()
-                        && map.has_entity(118)
-                        && let Some(wool) =
+                    let sheep_wool_slot = if entity.baby() {
+                        entity_model::SHEEP_WOOL_BABY
+                    } else {
+                        118
+                    };
+                    if slot == 2 && !entity.sheared() && map.has_entity(sheep_wool_slot) {
+                        let wool = if entity.baby() {
+                            crate::extracted_models::parts("baby_sheep")
+                        } else {
                             entity_model::overlay_model("sheep_wool", options.model_version)
-                    {
-                        let tint = entity_model::DYE_TINT
-                            [(entity.color as usize).min(entity_model::DYE_TINT.len() - 1)];
-                        push_entity_parts(
-                            &mut mesh, entity, "sheep", 118, false, &map, &wool, tint, cos, sin,
-                            [light; 4], [glow; 4],
-                        );
+                        };
+                        if let Some(wool) = wool {
+                            let tint = entity_model::DYE_TINT
+                                [(entity.color as usize).min(entity_model::DYE_TINT.len() - 1)];
+                            push_entity_parts(
+                                &mut mesh,
+                                entity,
+                                "sheep",
+                                sheep_wool_slot,
+                                false,
+                                &map,
+                                &wool,
+                                tint,
+                                cos,
+                                sin,
+                                [light; 4],
+                                [glow; 4],
+                                None,
+                            );
+                        }
                     }
+                    let collar_slot = if slot == 10 {
+                        127
+                    } else if entity.baby() {
+                        entity_model::CAT_COLLAR_BABY
+                    } else {
+                        126
+                    };
                     if (slot == 10 || slot == 11)
                         && entity.tame()
                         && entity.collar < 16
-                        && map.has_entity(if slot == 10 { 127 } else { 126 })
+                        && map.has_entity(collar_slot)
                     {
-                        let slot = if slot == 10 { 127 } else { 126 };
+                        let slot = collar_slot;
                         let tint = entity_model::DYE_TINT[entity.collar as usize];
                         push_entity_parts(
                             &mut mesh,
@@ -2708,6 +2873,7 @@ pub fn mesh_gpu_chunk(
                             sin,
                             [light; 4],
                             [glow; 4],
+                            None,
                         );
                     }
                     if slot == 49
@@ -2728,6 +2894,7 @@ pub fn mesh_gpu_chunk(
                             sin,
                             [light; 4],
                             [glow; 4],
+                            None,
                         );
                     }
                     push_entity_equipment(
@@ -2796,6 +2963,762 @@ pub fn mesh_gpu_chunk(
             entity_verts_before,
             mesh.opaque.vertices.len() + mesh.translucent.vertices.len()
         );
+    }
+    if !mesh.bounds_min[1].is_finite() {
+        mesh.bounds_min[1] = 0.0;
+        mesh.bounds_max[1] = 0.0;
+    }
+    mesh
+}
+
+fn lod_tile_neighbor<'a>(
+    neighbors: &'a [Option<&'a LodTile>; 9],
+    dx: i32,
+    dz: i32,
+) -> Option<&'a LodTile> {
+    if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dz) || (dx == 0 && dz == 0) {
+        return None;
+    }
+    neighbors[((dz + 1) * 3 + (dx + 1)) as usize]
+}
+
+fn lod_column_height(
+    center: &LodTile,
+    neighbors: &[Option<&LodTile>; 9],
+    ix: i32,
+    iz: i32,
+) -> Option<f32> {
+    let n = center.cells as i32;
+    let (dx, lx) = if ix < 0 {
+        (-1, ix + n)
+    } else if ix >= n {
+        (1, ix - n)
+    } else {
+        (0, ix)
+    };
+    let (dz, lz) = if iz < 0 {
+        (-1, iz + n)
+    } else if iz >= n {
+        (1, iz - n)
+    } else {
+        (0, iz)
+    };
+    if dx == 0 && dz == 0 {
+        return center.column(ix, iz).map(|column| column.height);
+    }
+    let tile = lod_tile_neighbor(neighbors, dx, dz)?;
+    if tile.cells != center.cells || (tile.cell_size - center.cell_size).abs() > 0.001 {
+        return None;
+    }
+    tile.column(lx, lz).map(|column| column.height)
+}
+
+fn lod_cover_height(
+    center: &LodTile,
+    neighbors: &[Option<&LodTile>; 9],
+    ix: i32,
+    iz: i32,
+) -> Option<f32> {
+    let n = center.cells as i32;
+    let (dx, lx) = if ix < 0 {
+        (-1, ix + n)
+    } else if ix >= n {
+        (1, ix - n)
+    } else {
+        (0, ix)
+    };
+    let (dz, lz) = if iz < 0 {
+        (-1, iz + n)
+    } else if iz >= n {
+        (1, iz - n)
+    } else {
+        (0, iz)
+    };
+    let column = if dx == 0 && dz == 0 {
+        center.column(ix, iz)
+    } else {
+        let tile = lod_tile_neighbor(neighbors, dx, dz)?;
+        if tile.cells != center.cells || (tile.cell_size - center.cell_size).abs() > 0.001 {
+            return None;
+        }
+        tile.column(lx, lz)
+    }?;
+    if column.has_cover() {
+        Some(column.cover_top)
+    } else {
+        Some(f32::NEG_INFINITY)
+    }
+}
+
+fn lod_tile_glow(block: &VoxelBlock) -> f32 {
+    if block.fluid == VoxelFluid::Lava {
+        1.0
+    } else {
+        block.emission as f32 / 15.0
+    }
+}
+
+struct LodColumnSide<'a> {
+    block: &'a VoxelBlock,
+    x0: f32,
+    x1: f32,
+    z0: f32,
+    z1: f32,
+    low: f32,
+    high: f32,
+    face: usize,
+    shade: f32,
+    alpha: u8,
+    mapping: Option<AtlasMapping>,
+}
+
+fn push_lod_column_side(mesh: &mut GpuChunkMesh, side: &LodColumnSide) {
+    let LodColumnSide {
+        block,
+        x0,
+        x1,
+        z0,
+        z1,
+        low,
+        high,
+        face,
+        shade,
+        alpha,
+        mapping,
+    } = *side;
+    if high <= low {
+        return;
+    }
+    let water = block.fluid == VoxelFluid::Water;
+    let (textured, uvs) = if water {
+        (
+            false,
+            mapping
+                .map(|value| value.white_quad())
+                .unwrap_or(WHITE_QUAD),
+        )
+    } else {
+        tile_uvs(block, face, mapping)
+    };
+    let base = if water {
+        [52, 104, 220]
+    } else if textured {
+        block.tint
+    } else {
+        block.color
+    };
+    let color = shaded(base, shade, alpha);
+    let corners = match face {
+        0 => [[x1, low, z1], [x1, low, z0], [x1, high, z0], [x1, high, z1]],
+        1 => [[x0, low, z0], [x0, low, z1], [x0, high, z1], [x0, high, z0]],
+        4 => [[x0, low, z1], [x1, low, z1], [x1, high, z1], [x0, high, z1]],
+        _ => [[x1, low, z0], [x0, low, z0], [x0, high, z0], [x1, high, z0]],
+    };
+    let glow = lod_tile_glow(block);
+    if block.fluid == VoxelFluid::Water {
+        push_quad(
+            &mut mesh.translucent,
+            corners,
+            [color; 4],
+            uvs,
+            false,
+            2.0,
+            1.0,
+            glow,
+        );
+    } else {
+        push_quad(
+            &mut mesh.opaque,
+            corners,
+            [color; 4],
+            uvs,
+            false,
+            0.0,
+            1.0,
+            glow,
+        );
+    }
+    mesh.bounds_min[1] = mesh.bounds_min[1].min(low);
+    mesh.bounds_max[1] = mesh.bounds_max[1].max(high);
+}
+
+fn far_block_rgb(block: &VoxelBlock) -> [u8; 3] {
+    if block.fluid == VoxelFluid::Water {
+        return block.tint;
+    }
+    match block.tint_kind {
+        1 | 2 | 12 => [
+            (block.top_tint[0] as u16 * 198 / 255) as u8,
+            (block.top_tint[1] as u16 * 198 / 255) as u8,
+            (block.top_tint[2] as u16 * 198 / 255) as u8,
+        ],
+        3 | 7 => [
+            (block.top_tint[0] as u16 * 160 / 255) as u8,
+            (block.top_tint[1] as u16 * 160 / 255) as u8,
+            (block.top_tint[2] as u16 * 160 / 255) as u8,
+        ],
+        4 | 5 => [
+            (block.top_tint[0] as u16 * 184 / 255) as u8,
+            (block.top_tint[1] as u16 * 184 / 255) as u8,
+            (block.top_tint[2] as u16 * 184 / 255) as u8,
+        ],
+        _ => block.color,
+    }
+}
+
+fn push_far_water_quad(
+    mesh: &mut GpuChunkMesh,
+    corners: [[f32; 3]; 4],
+    colors: [[u8; 4]; 4],
+    uvs: [[f32; 2]; 4],
+) {
+    let base = mesh.translucent.vertices.len() as u32;
+    for index in 0..4 {
+        mesh.translucent.vertices.push(Vertex {
+            position: corners[index],
+            color: colors[index],
+            uv: uvs[index],
+            anim: 2.0,
+            light: 1.0,
+            glow: 0.0,
+            anim_pivot: [4.0, 0.0, 1.0],
+            anim_parent: [1.0, 0.0, 0.0],
+            anim_entity: [0.0; 4],
+            anim_params: [0.0; 4],
+        });
+    }
+    mesh.translucent.indices.extend_from_slice(&[
+        base,
+        base + 1,
+        base + 2,
+        base,
+        base + 2,
+        base + 3,
+    ]);
+    for corner in corners {
+        mesh.bounds_min[1] = mesh.bounds_min[1].min(corner[1] - 0.42);
+        mesh.bounds_max[1] = mesh.bounds_max[1].max(corner[1] + 0.42);
+    }
+}
+
+fn mesh_gpu_lod_far(
+    center: &LodTile,
+    neighbors: &[Option<&LodTile>; 9],
+    mapping: Option<AtlasMapping>,
+    max_y: Option<i32>,
+) -> GpuChunkMesh {
+    let extent = center.cells as f32 * center.cell_size;
+    let mut mesh = GpuChunkMesh {
+        origin: [center.origin_x as f64, 0.0, center.origin_z as f64],
+        bounds_min: [0.0, f32::INFINITY, 0.0],
+        bounds_max: [extent, f32::NEG_INFINITY, extent],
+        opaque: GpuMesh::default(),
+        translucent: GpuMesh::default(),
+        has_entities: false,
+    };
+    let top_limit = max_y.map(|limit| limit as f32 + 1.0);
+    let size = center.cell_size;
+    let white = mapping
+        .map(|value| value.white_quad())
+        .unwrap_or(WHITE_QUAD);
+    let edges: [(i32, i32, f32, usize); 4] = [
+        (1, 0, 0.86, 0),
+        (-1, 0, 0.78, 1),
+        (0, 1, 0.82, 4),
+        (0, -1, 0.74, 5),
+    ];
+    for iz in 0..center.cells {
+        for ix in 0..center.cells {
+            let Some(column) = center.column(ix as i32, iz as i32) else {
+                continue;
+            };
+            if !column.height.is_finite() || column.block.air {
+                continue;
+            }
+            let if_let_guard = top_limit.is_some_and(|limit| column.height > limit);
+            if if_let_guard {
+                continue;
+            }
+            let height = column.height;
+            let x0 = ix as f32 * size;
+            let z0 = iz as f32 * size;
+            let x1 = x0 + size;
+            let z1 = z0 + size;
+            let water = column.block.fluid == VoxelFluid::Water;
+            if water {
+                let fluid_uvs = if let Some(value) = mapping
+                    && column.block.fluid_tile != 0
+                {
+                    value.tile_uv(column.block.fluid_tile)
+                } else {
+                    white
+                };
+                let tint = if mapping.is_some() && column.block.fluid_tile != 0 {
+                    column.block.top_tint
+                } else {
+                    far_block_rgb(&column.block)
+                };
+                let color = shaded(tint, 1.0, 176);
+                let color4 = [color[0], color[1], color[2], 176];
+                let n = if size <= 2.0 {
+                    (size as usize).max(1)
+                } else if size <= 8.0 {
+                    2
+                } else {
+                    1
+                };
+                for sz in 0..n {
+                    for sx in 0..n {
+                        let u0 = sx as f32 / n as f32;
+                        let u1 = (sx + 1) as f32 / n as f32;
+                        let v0 = sz as f32 / n as f32;
+                        let v1 = (sz + 1) as f32 / n as f32;
+                        let corners = [
+                            [x0 + (x1 - x0) * u0, height, z0 + (z1 - z0) * v1],
+                            [x0 + (x1 - x0) * u1, height, z0 + (z1 - z0) * v1],
+                            [x0 + (x1 - x0) * u1, height, z0 + (z1 - z0) * v0],
+                            [x0 + (x1 - x0) * u0, height, z0 + (z1 - z0) * v0],
+                        ];
+                        push_far_water_quad(&mut mesh, corners, [color4; 4], fluid_uvs);
+                    }
+                }
+                continue;
+            }
+            let heights = [
+                if column.corner_heights[3].is_finite() {
+                    column.corner_heights[3]
+                } else {
+                    height
+                },
+                if column.corner_heights[2].is_finite() {
+                    column.corner_heights[2]
+                } else {
+                    height
+                },
+                if column.corner_heights[1].is_finite() {
+                    column.corner_heights[1]
+                } else {
+                    height
+                },
+                if column.corner_heights[0].is_finite() {
+                    column.corner_heights[0]
+                } else {
+                    height
+                },
+            ];
+            let brightness = 0.94f32;
+            let (textured, top_uvs) = tile_uvs(&column.block, 2, mapping);
+            if !textured {
+                let flat = far_block_rgb(&column.block);
+                let mut colors = [[0u8; 4]; 4];
+                for index in 0..4 {
+                    let color = column.corner_colors[index];
+                    let base = if color == [0, 0, 0] { flat } else { color };
+                    colors[index] = shaded(base, brightness, 255);
+                }
+                let corners = [
+                    [x0, heights[0], z1],
+                    [x1, heights[1], z1],
+                    [x1, heights[2], z0],
+                    [x0, heights[3], z0],
+                ];
+                push_quad(
+                    &mut mesh.opaque,
+                    corners,
+                    colors,
+                    white,
+                    false,
+                    0.0,
+                    1.0,
+                    lod_tile_glow(&column.block),
+                );
+                for corner in corners {
+                    mesh.bounds_min[1] = mesh.bounds_min[1].min(corner[1]);
+                    mesh.bounds_max[1] = mesh.bounds_max[1].max(corner[1]);
+                }
+            } else {
+                let corners = [
+                    [x0, heights[0], z1],
+                    [x1, heights[1], z1],
+                    [x1, heights[2], z0],
+                    [x0, heights[3], z0],
+                ];
+                for corner in corners {
+                    mesh.bounds_min[1] = mesh.bounds_min[1].min(corner[1]);
+                    mesh.bounds_max[1] = mesh.bounds_max[1].max(corner[1]);
+                }
+                let mut tints = [[255u8; 3]; 4];
+                for index in 0..4 {
+                    let color = column.corner_colors[index];
+                    if color != [0, 0, 0] {
+                        tints[index] = color;
+                    }
+                }
+                let n = if size <= 2.0 {
+                    (size as usize).max(1)
+                } else if size <= 8.0 {
+                    2
+                } else {
+                    1
+                };
+                let h_z0x0 = heights[3];
+                let h_z0x1 = heights[2];
+                let h_z1x0 = heights[0];
+                let h_z1x1 = heights[1];
+                let t_z0x0 = tints[0];
+                let t_z0x1 = tints[1];
+                let t_z1x0 = tints[3];
+                let t_z1x1 = tints[2];
+                let edge = |a: f32, b: f32, f: f32| a + (b - a) * f;
+                let lerp3 = |a: [u8; 3], b: [u8; 3], f: f32| -> [u8; 3] {
+                    [
+                        (a[0] as f32 + (b[0] as f32 - a[0] as f32) * f) as u8,
+                        (a[1] as f32 + (b[1] as f32 - a[1] as f32) * f) as u8,
+                        (a[2] as f32 + (b[2] as f32 - a[2] as f32) * f) as u8,
+                    ]
+                };
+                for sz in 0..n {
+                    for sx in 0..n {
+                        let u0 = sx as f32 / n as f32;
+                        let u1 = (sx + 1) as f32 / n as f32;
+                        let v0 = sz as f32 / n as f32;
+                        let v1 = (sz + 1) as f32 / n as f32;
+                        let pos = |u: f32, v: f32| -> [f32; 3] {
+                            let h_z0 = edge(h_z0x0, h_z0x1, u);
+                            let h_z1 = edge(h_z1x0, h_z1x1, u);
+                            [x0 + (x1 - x0) * u, edge(h_z0, h_z1, v), z0 + (z1 - z0) * v]
+                        };
+                        let tint_at = |u: f32, v: f32| -> [u8; 3] {
+                            let a = lerp3(t_z0x0, t_z0x1, u);
+                            let b = lerp3(t_z1x0, t_z1x1, u);
+                            lerp3(a, b, v)
+                        };
+                        let sub_corners = [pos(u0, v1), pos(u1, v1), pos(u1, v0), pos(u0, v0)];
+                        let sub_colors = [
+                            shaded(tint_at(u0, v1), brightness, 255),
+                            shaded(tint_at(u1, v1), brightness, 255),
+                            shaded(tint_at(u1, v0), brightness, 255),
+                            shaded(tint_at(u0, v0), brightness, 255),
+                        ];
+                        push_quad(
+                            &mut mesh.opaque,
+                            sub_corners,
+                            sub_colors,
+                            top_uvs,
+                            false,
+                            0.0,
+                            1.0,
+                            lod_tile_glow(&column.block),
+                        );
+                    }
+                }
+            }
+            if column.has_cover() {
+                let low = column.cover_base.max(center.min_y as f32);
+                let high = column.cover_top;
+                let (cover_textured, cover_uvs) = tile_uvs(&column.cover, 2, mapping);
+                let cover_base = if cover_textured {
+                    column.cover.top_tint
+                } else {
+                    far_block_rgb(&column.cover)
+                };
+                let cover_color = shaded(cover_base, brightness, 255);
+                let cover_corners = [
+                    [x0, high, z1],
+                    [x1, high, z1],
+                    [x1, high, z0],
+                    [x0, high, z0],
+                ];
+                push_quad(
+                    &mut mesh.opaque,
+                    cover_corners,
+                    [cover_color; 4],
+                    if cover_textured { cover_uvs } else { white },
+                    false,
+                    0.0,
+                    1.0,
+                    lod_tile_glow(&column.cover),
+                );
+                for (dx, dz, shade, face) in edges {
+                    let neighbor_top =
+                        lod_cover_height(center, neighbors, ix as i32 + dx, iz as i32 + dz);
+                    if let Some(top) = neighbor_top
+                        && top >= high - 0.01
+                    {
+                        continue;
+                    }
+                    let cover_low = match neighbor_top {
+                        Some(top) if top > low => top,
+                        _ => low,
+                    };
+                    if high <= cover_low {
+                        continue;
+                    }
+                    let side_corners = match (dx, dz) {
+                        (1, 0) => [
+                            [x1, cover_low, z1],
+                            [x1, cover_low, z0],
+                            [x1, high, z0],
+                            [x1, high, z1],
+                        ],
+                        (-1, 0) => [
+                            [x0, cover_low, z0],
+                            [x0, cover_low, z1],
+                            [x0, high, z1],
+                            [x0, high, z0],
+                        ],
+                        (0, 1) => [
+                            [x0, cover_low, z1],
+                            [x1, cover_low, z1],
+                            [x1, high, z1],
+                            [x0, high, z1],
+                        ],
+                        _ => [
+                            [x1, cover_low, z0],
+                            [x0, cover_low, z0],
+                            [x0, high, z0],
+                            [x1, high, z0],
+                        ],
+                    };
+                    let side_color = shaded(cover_base, shade, 255);
+                    let (_, side_uvs) = tile_uvs(&column.cover, face, mapping);
+                    push_quad(
+                        &mut mesh.opaque,
+                        side_corners,
+                        [side_color; 4],
+                        if cover_textured { side_uvs } else { white },
+                        false,
+                        0.0,
+                        1.0,
+                        lod_tile_glow(&column.cover),
+                    );
+                }
+                mesh.bounds_min[1] = mesh.bounds_min[1].min(low);
+                mesh.bounds_max[1] = mesh.bounds_max[1].max(high);
+            }
+        }
+    }
+    if !mesh.bounds_min[1].is_finite() {
+        mesh.bounds_min[1] = 0.0;
+        mesh.bounds_max[1] = 0.0;
+    }
+    mesh
+}
+
+pub fn mesh_gpu_lod_tile(
+    center: &LodTile,
+    neighbors: &[Option<&LodTile>; 9],
+    mapping: Option<AtlasMapping>,
+    max_y: Option<i32>,
+) -> GpuChunkMesh {
+    if center.cell_size > 1.5 {
+        return mesh_gpu_lod_far(center, neighbors, mapping, max_y);
+    }
+    let extent = center.cells as f32 * center.cell_size;
+    let mut mesh = GpuChunkMesh {
+        origin: [center.origin_x as f64, 0.0, center.origin_z as f64],
+        bounds_min: [0.0, f32::INFINITY, 0.0],
+        bounds_max: [extent, f32::NEG_INFINITY, extent],
+        opaque: GpuMesh::default(),
+        translucent: GpuMesh::default(),
+        has_entities: false,
+    };
+    let light_dir = [0.45f32, 0.8, 0.35];
+    let light_len =
+        (light_dir[0] * light_dir[0] + light_dir[1] * light_dir[1] + light_dir[2] * light_dir[2])
+            .sqrt();
+    let top_limit = max_y.map(|limit| limit as f32 + 1.0);
+    let size = center.cell_size;
+    for iz in 0..center.cells {
+        for ix in 0..center.cells {
+            let Some(column) = center.column(ix as i32, iz as i32) else {
+                continue;
+            };
+            if !column.height.is_finite() || column.block.air {
+                continue;
+            }
+            if let Some(limit) = top_limit
+                && column.height > limit
+            {
+                continue;
+            }
+            let height = column.height;
+            let x0 = ix as f32 * size;
+            let z0 = iz as f32 * size;
+            let x1 = x0 + size;
+            let z1 = z0 + size;
+            let left =
+                lod_column_height(center, neighbors, ix as i32 - 1, iz as i32).unwrap_or(height);
+            let right =
+                lod_column_height(center, neighbors, ix as i32 + 1, iz as i32).unwrap_or(height);
+            let front =
+                lod_column_height(center, neighbors, ix as i32, iz as i32 - 1).unwrap_or(height);
+            let back =
+                lod_column_height(center, neighbors, ix as i32, iz as i32 + 1).unwrap_or(height);
+            let mut normal = [
+                -(right - left) / (size * 2.0),
+                1.0,
+                -(back - front) / (size * 2.0),
+            ];
+            let normal_len =
+                (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+            normal = [
+                normal[0] / normal_len,
+                normal[1] / normal_len,
+                normal[2] / normal_len,
+            ];
+            let dot =
+                (normal[0] * light_dir[0] + normal[1] * light_dir[1] + normal[2] * light_dir[2])
+                    / light_len;
+            let brightness = (0.72 + 0.38 * dot.max(0.0)).clamp(0.66, 1.08);
+            let water = column.block.fluid == VoxelFluid::Water;
+            let alpha = if water { 176 } else { 255 };
+            let (top_textured, top_uvs) = if water {
+                match mapping {
+                    Some(value) if column.block.fluid_tile != 0 => {
+                        (true, value.tile_uv(column.block.fluid_tile))
+                    }
+                    Some(value) => (false, value.white_quad()),
+                    None => (false, WHITE_QUAD),
+                }
+            } else {
+                tile_uvs(&column.block, 2, mapping)
+            };
+            let base = if top_textured {
+                column.block.top_tint
+            } else if water {
+                [52, 104, 220]
+            } else {
+                column.block.color
+            };
+            let top_color = shaded(base, brightness, alpha);
+            let corners = [
+                [x0, height, z1],
+                [x1, height, z1],
+                [x1, height, z0],
+                [x0, height, z0],
+            ];
+            let glow = lod_tile_glow(&column.block);
+            if water {
+                push_quad(
+                    &mut mesh.translucent,
+                    corners,
+                    [top_color; 4],
+                    top_uvs,
+                    false,
+                    2.0,
+                    1.0,
+                    glow,
+                );
+            } else {
+                push_quad(
+                    &mut mesh.opaque,
+                    corners,
+                    [top_color; 4],
+                    top_uvs,
+                    false,
+                    0.0,
+                    1.0,
+                    glow,
+                );
+            }
+            mesh.bounds_min[1] = mesh.bounds_min[1].min(height);
+            mesh.bounds_max[1] = mesh.bounds_max[1].max(height);
+            let low_skirt = (height - 24.0).max(center.min_y as f32);
+            let edges: [(i32, i32, f32, usize); 4] = [
+                (1, 0, 0.86, 0),
+                (-1, 0, 0.78, 1),
+                (0, 1, 0.82, 4),
+                (0, -1, 0.74, 5),
+            ];
+            for (dx, dz, shade, face) in edges {
+                let neighbor = lod_column_height(center, neighbors, ix as i32 + dx, iz as i32 + dz);
+                let low = match neighbor {
+                    Some(value) if value < height => value,
+                    Some(_) => continue,
+                    None => {
+                        if water {
+                            continue;
+                        }
+                        low_skirt
+                    }
+                };
+                push_lod_column_side(
+                    &mut mesh,
+                    &LodColumnSide {
+                        block: &column.block,
+                        x0,
+                        x1,
+                        z0,
+                        z1,
+                        low,
+                        high: height,
+                        face,
+                        shade,
+                        alpha,
+                        mapping,
+                    },
+                );
+            }
+            if column.has_cover() {
+                let low = column.cover_base.max(center.min_y as f32);
+                let high = column.cover_top;
+                let (cover_textured, cover_uvs) = tile_uvs(&column.cover, 2, mapping);
+                let cover_base = if cover_textured {
+                    column.cover.top_tint
+                } else {
+                    column.cover.color
+                };
+                let cover_color = shaded(cover_base, brightness, 255);
+                let cover_corners = [
+                    [x0, high, z1],
+                    [x1, high, z1],
+                    [x1, high, z0],
+                    [x0, high, z0],
+                ];
+                push_quad(
+                    &mut mesh.opaque,
+                    cover_corners,
+                    [cover_color; 4],
+                    cover_uvs,
+                    false,
+                    0.0,
+                    1.0,
+                    lod_tile_glow(&column.cover),
+                );
+                for (dx, dz, shade, face) in edges {
+                    let neighbor_top =
+                        lod_cover_height(center, neighbors, ix as i32 + dx, iz as i32 + dz);
+                    if let Some(top) = neighbor_top
+                        && top >= high - 0.01
+                    {
+                        continue;
+                    }
+                    let cover_low = match neighbor_top {
+                        Some(top) if top > low => top,
+                        _ => low,
+                    };
+                    push_lod_column_side(
+                        &mut mesh,
+                        &LodColumnSide {
+                            block: &column.cover,
+                            x0,
+                            x1,
+                            z0,
+                            z1,
+                            low: cover_low,
+                            high,
+                            face,
+                            shade,
+                            alpha: 255,
+                            mapping,
+                        },
+                    );
+                }
+                mesh.bounds_min[1] = mesh.bounds_min[1].min(low);
+                mesh.bounds_max[1] = mesh.bounds_max[1].max(high);
+            }
+        }
     }
     if !mesh.bounds_min[1].is_finite() {
         mesh.bounds_min[1] = 0.0;
@@ -3427,6 +4350,7 @@ mod tests {
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
                 model_version: None,
+                anim_time: None,
             },
         );
         assert!(cut.opaque.triangle_count() > 0);
@@ -4046,6 +4970,7 @@ mod tests {
                 lighting: LightingMode::Full15,
                 entity_variant: 0,
                 model_version: None,
+                anim_time: None,
             },
         );
         let expected = mapping.tile_uv(3);
@@ -4409,6 +5334,7 @@ mod tests {
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
                 model_version: None,
+                anim_time: None,
             },
         );
         let entity_verts: Vec<_> = mesh

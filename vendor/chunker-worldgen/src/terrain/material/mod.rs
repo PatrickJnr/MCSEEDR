@@ -925,6 +925,16 @@ impl<'a> RuleContext<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub struct SurfaceQuery {
+    pub x: i32,
+    pub y: i32,
+    pub z: i32,
+    pub gradient_x: i32,
+    pub gradient_z: i32,
+    pub water_height: i32,
+}
+
 /// Inputs of `MaterialSystem.buildSurface` that come from the generation region.
 pub struct SurfaceInputs<'a> {
     pub biome_getter: &'a mut dyn FnMut(i32, i32, i32) -> BiomeId,
@@ -1060,6 +1070,29 @@ impl MaterialSystem {
         ctx.update_xz(x, z, gx, gz);
         ctx.update_y(1, 1, if under_fluid { y + 1 } else { i32::MIN }, y);
         ctx.try_apply(&rule, x, y, z)
+    }
+
+    pub fn surface_blocks(
+        &self,
+        samplers: &mut SamplerContext,
+        biome_getter: &mut dyn FnMut(i32, i32, i32) -> BiomeId,
+        gen_ctx: GenerationContext,
+        queries: &[SurfaceQuery],
+    ) -> Vec<Option<BlockState>> {
+        if queries.is_empty() {
+            return Vec::new();
+        }
+        let first = queries[0];
+        let volume = DensityVolume::blocks(1, 1, 1, first.x, first.y, first.z);
+        let mut ctx = RuleContext::new(self, samplers, volume, biome_getter, gen_ctx, None);
+        let rule = ctx.compile();
+        let mut out = Vec::with_capacity(queries.len());
+        for query in queries {
+            ctx.update_xz(query.x, query.z, query.gradient_x, query.gradient_z);
+            ctx.update_y(1, 1, query.water_height, query.y);
+            out.push(ctx.try_apply(&rule, query.x, query.y, query.z));
+        }
+        out
     }
 
     fn eroded_badlands_extension(&self, chunk: &mut ProtoChunk, x: i32, z: i32, height: i32) {

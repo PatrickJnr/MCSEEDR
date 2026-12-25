@@ -268,6 +268,7 @@ fn end_portal_gpu_shader_outputs_animated_portal_pixels() {
         bounds_min: [0.0, 0.0, 1.0],
         bounds_max: [1.0, 1.0, 1.0],
         mesh: Arc::new(mesh),
+        fade_in: false,
     };
     let camera = Camera::look_at([0.5, 0.5, 3.0], [0.5, 0.5, 1.0], 55.0);
     let size = [64, 64];
@@ -430,6 +431,7 @@ fn nether_portal_real_jar_fixture_stays_translucent() {
                 lighting: LightingMode::Simple,
                 entity_variant: 0,
                 model_version: Some("26.3"),
+                anim_time: None,
             },
         );
         assert!(mesh.translucent.triangle_count() > 0);
@@ -439,6 +441,7 @@ fn nether_portal_real_jar_fixture_stays_translucent() {
             bounds_min: mesh.bounds_min,
             bounds_max: mesh.bounds_max,
             mesh: Arc::new(mesh),
+            fade_in: false,
         }
     };
     let gpu = gpu();
@@ -522,6 +525,7 @@ fn ambient_particles_use_jar_biome_colour() {
         bounds_min: [-2.0, -2.0, 0.0],
         bounds_max: [6.0, 6.0, 0.0],
         mesh: Arc::new(mesh),
+        fade_in: false,
     };
     let wall_camera = Camera::look_at([2.0, 2.0, 4.0], [2.0, 2.0, 0.0], 60.0);
     let enabled = FrameGlobals {
@@ -609,6 +613,7 @@ fn underwater_fog_uses_fog_color_rgb() {
         bounds_min: [0.0, 0.0, 1.0],
         bounds_max: [1.0, 1.0, 1.0],
         mesh: Arc::new(mesh),
+        fade_in: false,
     };
     let camera = Camera::look_at([0.5, 0.5, 3.0], [0.5, 0.5, 1.0], 55.0);
     let size = [64, 64];

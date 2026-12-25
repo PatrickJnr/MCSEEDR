@@ -492,6 +492,9 @@ impl McseedrApp {
             (far * 0.9, far)
         };
         let frame_time = ctx.input(|input| input.time) as f32;
+        if self.animations {
+            self.streamer.advance_fixture_animation(frame_time);
+        }
         let flash_time = if self.animations {
             frame_time as f64 * 20.0
         } else {
