@@ -1,5 +1,5 @@
 <div align="center">
-  <h1><img src="assets/branding/social/readme-header.png" alt="MCSEEDR. Type a Minecraft seed. Walk through its world. A small voxel world with a mountain, trees and a bay."></h1>
+  <h1><a href="https://mcseedr.grimtech.co.uk/"><img src="assets/branding/social/readme-header.png" alt="MCSEEDR. Type a Minecraft seed. Walk through its world. A small voxel world with a mountain, trees and a bay."></a></h1>
   <p>
     <a href="#versions"><img src="https://img.shields.io/badge/3D_worlds-Java_1.18.2_to_26.4-2EA043?style=flat-square" alt="3D worlds for Java 1.18.2 to 26.4"></a>
     <a href="#versions"><img src="https://img.shields.io/badge/Maps-Java_Beta_1.7_and_later-2F81F7?style=flat-square" alt="Maps for Java Beta 1.7 and later"></a>
@@ -107,10 +107,12 @@ cargo run --release -p mcseedr-ui
 
 ## Your files and your privacy
 
-Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to check for updates. It sends nothing about you or your seeds.
+Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to check for updates. It sends nothing about you or your seeds unless you switch that on.
+
+Settings has a page named Privacy with two switches of that kind, both off: anonymous usage statistics, and a status on your Discord profile. It lists everything that would be sent, and so does the [privacy page](https://mcseedr.grimtech.co.uk/privacy/) of the website.
 
 ## More
 
-[Architecture](docs/ARCHITECTURE.md) · [Accuracy](docs/ACCURACY.md) · [Development](docs/DEVELOPMENT.md) · [Changes](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Website](https://mcseedr.grimtech.co.uk/) · [Architecture](docs/ARCHITECTURE.md) · [Accuracy](docs/ACCURACY.md) · [Development](docs/DEVELOPMENT.md) · [Changes](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 MCSEEDR is made by Patrick Jr. and published under the [MIT licence](LICENSE). It contains no Minecraft files. Minecraft is a trademark of Mojang Synergies AB. This project is not affiliated with Mojang or Microsoft.
