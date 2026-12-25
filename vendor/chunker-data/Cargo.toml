@@ -56,7 +56,7 @@ version = "1"
 features = ["arbitrary_precision"]
 
 [dependencies.sha1]
-version = "0.10"
+version = "0.11"
 
 [dependencies.thiserror]
 version = "2"
@@ -65,10 +65,10 @@ version = "2"
 version = "0.1"
 
 [dependencies.ureq]
-version = "2"
+version = "3"
 
 [dependencies.zip]
-version = "2"
+version = "9"
 features = ["deflate"]
 default-features = false
 

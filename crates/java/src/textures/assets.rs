@@ -80,7 +80,7 @@ pub(super) fn decode_png_raw(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
         png::Transformations::EXPAND | png::Transformations::ALPHA | png::Transformations::STRIP_16,
     );
     let mut reader = decoder.read_info().ok()?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let mut buffer = vec![0u8; png_buffer_size(&reader)?];
     let info = reader.next_frame(&mut buffer).ok()?;
     buffer.truncate(info.buffer_size());
     let width = info.width as usize;
@@ -145,11 +145,9 @@ pub(super) fn png_buffer_size(reader: &png::Reader<Cursor<&[u8]>>) -> Option<usi
     {
         return None;
     }
-    let size = reader.output_buffer_size();
-    if size > PNG_MAX_BUFFER {
-        return None;
-    }
-    Some(size)
+    reader
+        .output_buffer_size()
+        .filter(|size| *size <= PNG_MAX_BUFFER)
 }
 
 pub(super) fn decode_png(bytes: &[u8], target: usize) -> Option<Vec<u8>> {

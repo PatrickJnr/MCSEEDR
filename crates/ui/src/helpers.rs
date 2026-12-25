@@ -1740,7 +1740,6 @@ pub(super) fn save_color_image_png(
     seed: &str,
     version: &str,
 ) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(dir).map_err(|err| format!("creating {}: {err}", dir.display()))?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis())
@@ -1751,13 +1750,21 @@ pub(super) fn save_color_image_png(
         sanitize_file_part(version)
     );
     let path = dir.join(file_name);
+    write_color_image_png(image, &path)?;
+    Ok(path)
+}
+
+pub(super) fn write_color_image_png(image: &egui::ColorImage, path: &Path) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|err| format!("creating {}: {err}", dir.display()))?;
+    }
     let size = image.resolution();
     let mut rgba = Vec::with_capacity(size[0] * size[1] * 4);
     for pixel in image.pixels() {
         rgba.extend_from_slice(&pixel.to_array());
     }
-    let file = std::fs::File::create(&path)
-        .map_err(|err| format!("creating {}: {err}", path.display()))?;
+    let file =
+        std::fs::File::create(path).map_err(|err| format!("creating {}: {err}", path.display()))?;
     let mut encoder = png::Encoder::new(
         std::io::BufWriter::new(file),
         size[0] as u32,
@@ -1770,8 +1777,7 @@ pub(super) fn save_color_image_png(
         .map_err(|err| format!("writing PNG header: {err}"))?;
     writer
         .write_image_data(&rgba)
-        .map_err(|err| format!("writing PNG data: {err}"))?;
-    Ok(path)
+        .map_err(|err| format!("writing PNG data: {err}"))
 }
 
 pub(super) fn load_icon() -> Option<Arc<egui::IconData>> {
@@ -1779,7 +1785,7 @@ pub(super) fn load_icon() -> Option<Arc<egui::IconData>> {
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes.as_slice()))
         .read_info()
         .ok()?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let mut buffer = vec![0u8; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buffer).ok()?;
     let data = &buffer[..info.buffer_size()];
     let rgba = match info.color_type {

@@ -193,7 +193,7 @@ pub fn locate(
 fn http_get(url: &str) -> Result<Vec<u8>> {
     let resp = ureq::get(url).call().with_context(|| format!("GET {url}"))?;
     let mut bytes = Vec::new();
-    resp.into_reader().read_to_end(&mut bytes)?;
+    resp.into_body().into_reader().read_to_end(&mut bytes)?;
     Ok(bytes)
 }
 

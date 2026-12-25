@@ -9,14 +9,14 @@ use mcseedr_java::{
     MESH_CACHE_REVISION, chunk_cache_key, chunk_to_lod_tile, jar_fingerprint,
 };
 use mcseedr_renderer::{
-    GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode, RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX,
-    FAR_LEVELS, FAR_TILE_WORDS, RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY, RAYMARCH_FLAG_FAR,
-    RAYMARCH_FLAG_FULL_CUBE,
-    RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER, RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT,
-    RAYMARCH_FLAG_WATER, RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial,
-    RaymarchWorld, RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes,
-    emitter_quads, emitter_uvs, entity_ray_quads_entity_at, mesh_gpu_chunk, mesh_gpu_lod_tile,
-    model_ray_quads, model_version_key, pack_ray_boxes, plant_ray_quads,
+    FAR_LEVELS, FAR_TILE_WORDS, GpuChunkMesh, GpuMesh, GpuMeshOptions, LightingMode,
+    RAYMARCH_BRICK_VOXELS, RAYMARCH_FLAG_BOX, RAYMARCH_FLAG_BOX_TWO, RAYMARCH_FLAG_ENTITY,
+    RAYMARCH_FLAG_FAR, RAYMARCH_FLAG_FULL_CUBE, RAYMARCH_FLAG_LAVA, RAYMARCH_FLAG_LAYER,
+    RAYMARCH_FLAG_MODEL, RAYMARCH_FLAG_OPAQUE, RAYMARCH_FLAG_PLANT, RAYMARCH_FLAG_WATER,
+    RAYMARCH_FLAG_WATERLOGGED, RayBox, RayQuad, RaymarchMaterial, RaymarchWorld,
+    RaymarchWorldBuilder, RenderChunk, Vertex, banner_ray_quads, emitter_boxes, emitter_quads,
+    emitter_uvs, entity_ray_quads_entity_at, mesh_gpu_chunk, mesh_gpu_lod_tile, model_ray_quads,
+    model_version_key, pack_ray_boxes, plant_ray_quads,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -2557,11 +2557,7 @@ impl ChunkStreamer {
         chunks.sort_by_key(|chunk| (chunk.position.x, chunk.position.z));
         let mut far_keys: Vec<(i64, i64, i32)> = Vec::new();
         let mut far_seen = HashSet::new();
-        for key in self
-            .wanted_far
-            .iter()
-            .chain(self.fallback_far_mesh.iter())
-        {
+        for key in self.wanted_far.iter().chain(self.fallback_far_mesh.iter()) {
             if self.far_tiles.contains_key(key) {
                 let tuple = (key.tile_x, key.tile_z, key.cell_size);
                 if far_seen.insert(tuple) {
@@ -2580,7 +2576,11 @@ impl ChunkStreamer {
         let mut lod_keys: Vec<(i64, i64)> = Vec::new();
         let mut lod_seen = HashSet::new();
         let mut lod_lookup = HashMap::new();
-        for key in self.wanted_lod_tiles.iter().chain(self.fallback_lod_mesh.iter()) {
+        for key in self
+            .wanted_lod_tiles
+            .iter()
+            .chain(self.fallback_lod_mesh.iter())
+        {
             if self.lod_tiles.contains_key(key) {
                 let tuple = (key.pos.x, key.pos.z);
                 if lod_seen.insert(tuple) {
@@ -3008,11 +3008,7 @@ fn far_uv_scale(cell_size: f32) -> f32 {
     n / cell_size.max(0.5)
 }
 
-fn build_ray_far(
-    builder: &mut RaymarchWorldBuilder,
-    tiles: &[Arc<LodTile>],
-    origin: [i32; 3],
-) {
+fn build_ray_far(builder: &mut RaymarchWorldBuilder, tiles: &[Arc<LodTile>], origin: [i32; 3]) {
     let mut levels = [[0i32; 4]; FAR_LEVELS];
     let mut bases = [[0u32; 4]; FAR_LEVELS];
     let mut tiles_info: Vec<(usize, i32, i64, i64, f32, i64, i64)> = Vec::new();
@@ -3033,7 +3029,15 @@ fn build_ray_far(
         max_x[level] = max_x[level].max(tx);
         min_z[level] = min_z[level].min(tz);
         max_z[level] = max_z[level].max(tz);
-        tiles_info.push((level, index as i32, tx, tz, cell_size, tile.origin_x, tile.origin_z));
+        tiles_info.push((
+            level,
+            index as i32,
+            tx,
+            tz,
+            cell_size,
+            tile.origin_x,
+            tile.origin_z,
+        ));
     }
     let mut ids: Vec<u32> = Vec::new();
     for level in 0..FAR_LEVELS {
@@ -3043,7 +3047,12 @@ fn build_ray_far(
         let width = (max_x[level] - min_x[level] + 1) as usize;
         let height = (max_z[level] - min_z[level] + 1) as usize;
         let base = ids.len();
-        levels[level] = [min_x[level] as i32, min_z[level] as i32, width as i32, height as i32];
+        levels[level] = [
+            min_x[level] as i32,
+            min_z[level] as i32,
+            width as i32,
+            height as i32,
+        ];
         bases[level] = [base as u32, 0, 0, 0];
         ids.resize(base + width * height, u32::MAX);
     }

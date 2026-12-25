@@ -427,7 +427,7 @@ impl McseedrApp {
         if self.update_on_launch {
             self.start_update_check(true, ctx);
         }
-        if std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() {
+        if std::env::var_os("MCSEEDR_CACHE_BENCH").is_some() || self.tour.is_some() {
         } else if self.is_terrain_version() && jar_file_ready(&self.jar_path()) {
             if self.textures_ready() {
                 self.start_load(ctx, false);

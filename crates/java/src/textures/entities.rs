@@ -305,7 +305,7 @@ pub(super) const ENTITY_PATHS: [&[&str]; 108] = [
     &["zombie/zombie.png"],
     &["nautilus/zombie_nautilus.png"],
     &["piglin/zombified_piglin.png"],
-    &["projectile/arrow.png", "arrow.png"],
+    &["projectiles/arrow.png", "arrow.png"],
     &["minecart/minecart.png", "minecart.png"],
     &["boat/oak.png"],
 ];
@@ -335,7 +335,7 @@ pub(super) const EXTRA_ENTITY_PATHS: [&str; 39] = [
     "axolotl/axolotl_lucy_baby.png",
     "bee/bee_baby.png",
     "dolphin/dolphin_baby.png",
-    "projectile/arrow.png",
+    "projectiles/arrow.png",
     "minecart/minecart.png",
     "boat/oak.png",
     "sheep/sheep_wool_baby.png",

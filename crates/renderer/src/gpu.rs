@@ -7589,7 +7589,7 @@ impl VoxelRenderer {
         let time_ms = (globals.time.max(0.0) as f64 * 1000.0) as u64;
         let cell = self.atlas_cell_size.max(1);
         let pad = self.atlas_pad;
-        let cols = (self.atlas_width / cell).max(1);
+        let cols = self.atlas_tile_cols.max(1);
         let mut changed = false;
         for index in 0..self.animations.len() {
             let animation = &self.animations[index];

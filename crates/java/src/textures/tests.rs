@@ -210,10 +210,11 @@ fn client_jar_animation_frames_match_each_mcmeta() {
     let mut archive = ZipArchive::new(file).expect("zip archive");
     let mut names: Vec<String> = archive
         .file_names()
+        .flatten()
         .filter(|name| {
             name.starts_with("assets/minecraft/textures/block/") && name.ends_with(".png.mcmeta")
         })
-        .map(str::to_string)
+        .map(String::from)
         .collect();
     names.sort();
     let expected_animated = [

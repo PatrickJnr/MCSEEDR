@@ -479,7 +479,7 @@ impl Default for EnvironmentColors {
 
 impl EnvironmentColors {
     fn load_archive<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, out: &mut Self) -> usize {
-        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let names: Vec<String> = archive.file_names().flatten().map(String::from).collect();
         let mut loaded = 0usize;
         for name in names {
             if name.starts_with("data/minecraft/worldgen/biome/") && name.ends_with(".json") {
@@ -606,7 +606,7 @@ impl EnvironmentColors {
     }
 
     fn embedded_inner_jar<R: Read + Seek>(archive: &mut zip::ZipArchive<R>) -> Option<Vec<u8>> {
-        let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+        let names: Vec<String> = archive.file_names().flatten().map(String::from).collect();
         let inner = names
             .into_iter()
             .find(|name| name.starts_with("META-INF/versions/") && name.ends_with(".jar"))?;

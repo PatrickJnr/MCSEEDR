@@ -72,7 +72,7 @@ To load a seed:
 3. The first load downloads the official 26.3 server jar into `%LOCALAPPDATA%\MCSEEDR` if it is missing. Later loads use the cache.
 4. Use the **Overworld**, **Nether** and **End** tabs, open **Structures** or **Find**, or press **F1** for the key list.
 
-A local Windows x64 zip can be built with `powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1 -SkipBuild` after a release build. There is no public release yet.
+Run `build.bat` to build a Windows x64 zip in `dist` from a clean `target` folder. After a release build, `powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1 -SkipBuild` packs the existing binaries. There is no public release yet.
 
 ## Controls and data
 

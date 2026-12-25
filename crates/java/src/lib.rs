@@ -550,7 +550,13 @@ fn far_forest_leaves(biome: &str) -> Option<(&'static str, u32)> {
     None
 }
 
-fn far_crown(biome: &str, density: u32, center_x: i64, center_z: i64, cell_size: i32) -> Option<(f32, f32)> {
+fn far_crown(
+    biome: &str,
+    density: u32,
+    center_x: i64,
+    center_z: i64,
+    cell_size: i32,
+) -> Option<(f32, f32)> {
     let name = biome.strip_prefix("minecraft:").unwrap_or(biome);
     let conifer = name.contains("taiga") || name.contains("grove") || name.contains("giant_spruce");
     let sparse = name.contains("sparse") || name.contains("savanna");
@@ -563,7 +569,10 @@ fn far_crown(biome: &str, density: u32, center_x: i64, center_z: i64, cell_size:
         for dx in -1i64..=1 {
             let gx = gx0 + dx;
             let gz = gz0 + dz;
-            let hash = far_hash(gx.wrapping_mul(0x51A3_7F2B) ^ 0x9E37, gz.wrapping_mul(0x2F9D_1C6B) ^ 0xC2B2);
+            let hash = far_hash(
+                gx.wrapping_mul(0x51A3_7F2B) ^ 0x9E37,
+                gz.wrapping_mul(0x2F9D_1C6B) ^ 0xC2B2,
+            );
             if hash % 100 >= u64::from(density) {
                 continue;
             }
@@ -2201,7 +2210,8 @@ impl Java263Generator {
                 }
                 let x = origin_x as i32 + (gx as i32 - pad as i32) * cell_size;
                 let z = origin_z as i32 + (gz as i32 - pad as i32) * cell_size;
-                let y = ((heights[index] as i32) - 1).clamp(self.min_y, self.min_y + self.height - 1);
+                let y =
+                    ((heights[index] as i32) - 1).clamp(self.min_y, self.min_y + self.height - 1);
                 let left = if gx > 0 && heights[index - 1].is_finite() {
                     heights[index - 1]
                 } else {
@@ -2235,7 +2245,9 @@ impl Java263Generator {
         }
         let mut grid_states = Vec::new();
         if !grid_queries.is_empty() {
-            let gen_ctx = self.generator.generation_context_for(self.min_y, self.height);
+            let gen_ctx = self
+                .generator
+                .generation_context_for(self.min_y, self.height);
             let mut rule_ctx = SamplerContext::cached(Default::default());
             let mut biome_ctx = SamplerContext::cached(Default::default());
             let mut getter = |x: i32, y: i32, z: i32| {
@@ -2257,21 +2269,20 @@ impl Java263Generator {
         let registry = &self.generator.state.registries.blocks;
         let textures = self.data.textures.as_deref();
         let mut extra_entries: HashMap<String, BlockEntry> = HashMap::new();
-        let resolve_entry = |name: &str,
-                             extra: &mut HashMap<String, BlockEntry>|
-         -> Option<BlockEntry> {
-            if let Some(found) = palette.get(name) {
-                return Some(found.clone());
-            }
-            if let Some(found) = extra.get(name) {
-                return Some(found.clone());
-            }
-            let state = registry.default_state(&Identifier::vanilla(name))?;
-            let mut ignored = Vec::new();
-            let found = describe_block(registry, state, textures, &mut ignored);
-            extra.insert(name.to_string(), found.clone());
-            Some(found)
-        };
+        let resolve_entry =
+            |name: &str, extra: &mut HashMap<String, BlockEntry>| -> Option<BlockEntry> {
+                if let Some(found) = palette.get(name) {
+                    return Some(found.clone());
+                }
+                if let Some(found) = extra.get(name) {
+                    return Some(found.clone());
+                }
+                let state = registry.default_state(&Identifier::vanilla(name))?;
+                let mut ignored = Vec::new();
+                let found = describe_block(registry, state, textures, &mut ignored);
+                extra.insert(name.to_string(), found.clone());
+                Some(found)
+            };
         for gz in 0..grid {
             for gx in 0..grid {
                 let index = gz * grid + gx;
@@ -5730,6 +5741,7 @@ mod tests {
     ) -> Vec<String> {
         archive
             .file_names()
+            .flatten()
             .filter(|name| {
                 name.starts_with("data/minecraft/worldgen/biome/") && name.ends_with(".json")
             })
@@ -5756,8 +5768,9 @@ mod tests {
         }
         let inner = archive
             .file_names()
+            .flatten()
             .find(|name| name.starts_with("META-INF/versions/") && name.ends_with(".jar"))
-            .map(str::to_string);
+            .map(String::from);
         let Some(inner) = inner else {
             return Vec::new();
         };

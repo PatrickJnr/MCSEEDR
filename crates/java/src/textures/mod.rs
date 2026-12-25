@@ -703,8 +703,9 @@ impl Root {
                 let archive = cell.borrow();
                 archive
                     .file_names()
+                    .flatten()
                     .filter(|name| name.starts_with(prefix))
-                    .map(|name| name.to_string())
+                    .map(String::from)
                     .collect()
             }
             Root::Dir(dir) => {

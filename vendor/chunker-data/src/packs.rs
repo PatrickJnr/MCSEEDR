@@ -36,6 +36,7 @@ impl PackSource {
         let prefix = prefix.into();
         let index: BTreeSet<String> = archive
             .file_names()
+            .flatten()
             .filter(|n| n.starts_with(&prefix) && !n.ends_with('/'))
             .map(|n| n[prefix.len()..].to_owned())
             .collect();
@@ -61,6 +62,7 @@ impl PackSource {
                 let guard = archive.lock();
                 let index: BTreeSet<String> = guard
                     .file_names()
+                    .flatten()
                     .filter(|n| n.starts_with(prefix) && !n.ends_with('/'))
                     .map(|n| n[prefix.len()..].to_owned())
                     .collect();

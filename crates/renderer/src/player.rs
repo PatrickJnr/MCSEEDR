@@ -104,7 +104,10 @@ fn decode_png(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
             info.width, info.height
         ));
     }
-    let mut buffer = vec![0u8; reader.output_buffer_size()];
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| "PNG is too large to decode".to_string())?;
+    let mut buffer = vec![0u8; size];
     let frame = reader
         .next_frame(&mut buffer)
         .map_err(|err| format!("Could not decode PNG: {err}"))?;

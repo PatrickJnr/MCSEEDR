@@ -14,6 +14,7 @@ mod stream;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tour;
 mod view;
 mod viewport;
 use engine::*;
@@ -63,7 +64,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use stream::{ChunkStreamer, DataKey, HoverHit, RayFixtureEntry, StreamStatus};
 use viewport::{GpuStats, ReadbackImage, ReadbackState, ViewportCallback};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum PanelKind {
     World,
     Player,
@@ -580,6 +582,7 @@ type StructureInventoryMessage = (String, StructureInventoryResult);
 
 struct McseedrApp {
     autoplay: Option<Autoplay>,
+    tour: Option<tour::Tour>,
     about_open: bool,
     shortcuts_open: bool,
     saved_seeds: SavedSeeds,
@@ -1076,6 +1079,7 @@ impl McseedrApp {
         });
         let mut app = Self {
             autoplay,
+            tour: tour::Tour::from_env(),
             about_open,
             shortcuts_open,
             saved_seeds: SavedSeeds::load(&default_saved_seeds_path()),
@@ -1396,6 +1400,7 @@ impl eframe::App for McseedrApp {
         }
         self.frame_tick(&ctx);
         self.autoplay_step(&ctx);
+        self.tour_step(&ctx);
         self.poll_spot_export(&ctx);
         self.cache_trace_tick(&ctx);
         if ui.input(|input| input.key_pressed(egui::Key::F1)) {
@@ -1640,6 +1645,9 @@ fn main() -> eframe::Result {
     let startup_theme = startup_prefs.theme;
     let startup_ray_query = mcseedr_renderer::ray_query_requested_with(startup_prefs.ray_query);
     let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if std::env::var_os("MCSEEDR_TOUR").is_some() {
+        wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
         let previous = setup.device_descriptor.clone();
         setup.device_descriptor = std::sync::Arc::new(move |adapter| {

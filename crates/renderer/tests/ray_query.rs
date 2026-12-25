@@ -696,7 +696,7 @@ fn ray_query_cutout_quad_matches_dda_through_transparent_texels() {
         mip_levels: vec![rgba],
         tile_size: 16,
         cell_size: 24,
-        tile_cols: 64,
+        tile_cols: width / 24,
         pad: 4,
         tile_count: 2,
         white_uv: [0.5, 0.5],

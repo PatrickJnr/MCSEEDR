@@ -136,14 +136,12 @@ fn read_cached_player(username: &str) -> Option<PlayerLookupResult> {
 
 fn status_error(error: ureq::Error, agent_name: &str) -> PlayerLookupResult {
     match error {
-        ureq::Error::Status(404, _) | ureq::Error::Status(204, _) => PlayerLookupResult::Unknown,
-        ureq::Error::Status(429, _) => PlayerLookupResult::RateLimited,
-        ureq::Error::Status(code, _) => {
+        ureq::Error::StatusCode(404) => PlayerLookupResult::Unknown,
+        ureq::Error::StatusCode(429) => PlayerLookupResult::RateLimited,
+        ureq::Error::StatusCode(code) => {
             PlayerLookupResult::Error(format!("Mojang returned HTTP {code} for {agent_name}."))
         }
-        ureq::Error::Transport(err) => {
-            PlayerLookupResult::Error(format!("Could not reach Mojang for {agent_name}: {err}"))
-        }
+        err => PlayerLookupResult::Error(format!("Could not reach Mojang for {agent_name}: {err}")),
     }
 }
 
@@ -154,6 +152,7 @@ fn download_png(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("texture download failed: {err}"))?;
     let mut bytes = Vec::new();
     response
+        .into_body()
         .into_reader()
         .take(4 * 1024 * 1024)
         .read_to_end(&mut bytes)
@@ -175,10 +174,11 @@ fn lookup_player(username: &str) -> PlayerLookupResult {
 
 fn lookup_player_network(username: &str) -> PlayerLookupResult {
     let username = username.trim();
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(15)))
         .user_agent(concat!("MCSEEDR/", env!("CARGO_PKG_VERSION")))
-        .build();
+        .build()
+        .into();
     let uuid_url = format!("https://api.mojang.com/users/profiles/minecraft/{username}");
     let uuid_response = match agent.get(&uuid_url).call() {
         Ok(response) => response,
@@ -187,7 +187,7 @@ fn lookup_player_network(username: &str) -> PlayerLookupResult {
     if uuid_response.status() == 204 {
         return PlayerLookupResult::Unknown;
     }
-    let uuid_text = match uuid_response.into_string() {
+    let uuid_text = match uuid_response.into_body().read_to_string() {
         Ok(text) => text,
         Err(err) => {
             return PlayerLookupResult::Error(format!("Could not read Mojang response: {err}"));
@@ -220,7 +220,7 @@ fn lookup_player_network(username: &str) -> PlayerLookupResult {
     if profile_response.status() == 204 {
         return PlayerLookupResult::Unknown;
     }
-    let profile_text = match profile_response.into_string() {
+    let profile_text = match profile_response.into_body().read_to_string() {
         Ok(text) => text,
         Err(err) => {
             return PlayerLookupResult::Error(format!(

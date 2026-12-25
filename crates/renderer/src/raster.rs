@@ -144,6 +144,7 @@ struct AtlasSampler<'a> {
     width: u32,
     height: u32,
     cell: u32,
+    tile_cols: u32,
     pad: u32,
     layer_tiles: [u16; 4],
     end_sky: Option<&'a DetailTexture>,
@@ -177,7 +178,7 @@ impl AtlasSampler<'_> {
         }
         let tx = (u.rem_euclid(1.0) * 16.0).floor() as u32;
         let ty = (v.rem_euclid(1.0) * 16.0).floor() as u32;
-        let cols = (self.width / self.cell.max(1)).max(1);
+        let cols = self.tile_cols.max(1);
         let x = (tile as u32 % cols) * self.cell + self.pad + tx.min(15);
         let y = (tile as u32 / cols) * self.cell + self.pad + ty.min(15);
         if x >= self.width || y >= self.height {
@@ -1157,6 +1158,7 @@ pub fn render_gpu_meshes(
             width: image.width,
             height: image.height,
             cell: image.cell_size.max(1),
+            tile_cols: image.tile_cols,
             pad: image.pad,
             layer_tiles: image.layer_tiles,
             end_sky: image.end_sky.as_ref(),
@@ -1662,6 +1664,7 @@ pub fn render_gpu_meshes_rgba_with_atlas_pixels(
             width: image.width,
             height: image.height,
             cell: image.cell_size.max(1),
+            tile_cols: image.tile_cols,
             pad: image.pad,
             layer_tiles: image.layer_tiles,
             end_sky: image.end_sky.as_ref(),
@@ -1925,7 +1928,7 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
-            tile_cols: 64,
+            tile_cols: 2,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
@@ -2008,7 +2011,7 @@ mod tests {
             mip_levels: vec![pixels],
             tile_size: 16,
             cell_size: 16,
-            tile_cols: 64,
+            tile_cols: 2,
             pad: 0,
             tile_count: 2,
             white_uv: [0.75, 0.25],
@@ -2184,7 +2187,7 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
-            tile_cols: 64,
+            tile_cols: 2,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],
@@ -2272,7 +2275,7 @@ mod tests {
             ]],
             tile_size: 1,
             cell_size: 1,
-            tile_cols: 64,
+            tile_cols: 2,
             pad: 0,
             tile_count: 1,
             white_uv: [0.25, 0.25],

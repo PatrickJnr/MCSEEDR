@@ -622,16 +622,18 @@ pub fn update_result_text(current_version: &str, result: &Result<UpdateInfo, Str
 }
 
 pub fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(6))
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(6)))
         .user_agent("MCSEEDR-UpdateCheck")
-        .build();
+        .build()
+        .into();
     let repo = "https://github.com/PatrickJnr/MCSEEDR";
     let release_url = "https://api.github.com/repos/PatrickJnr/MCSEEDR/releases/latest";
     match agent.get(release_url).call() {
         Ok(response) => {
             let mut body = Vec::new();
             response
+                .into_body()
                 .into_reader()
                 .read_to_end(&mut body)
                 .map_err(|err| format!("reading update response: {err}"))?;
@@ -664,11 +666,15 @@ pub fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
                 url,
             })
         }
-        Err(ureq::Error::Status(404, _)) => {
+        Err(ureq::Error::StatusCode(404)) => {
             let tags_url = "https://api.github.com/repos/PatrickJnr/MCSEEDR/tags?per_page=1";
             if let Ok(response) = agent.get(tags_url).call() {
                 let mut body = Vec::new();
-                if response.into_reader().read_to_end(&mut body).is_ok()
+                if response
+                    .into_body()
+                    .into_reader()
+                    .read_to_end(&mut body)
+                    .is_ok()
                     && let Ok(json) = serde_json::from_slice::<Value>(&body)
                     && let Some(tag) = json
                         .as_array()
@@ -695,6 +701,7 @@ pub fn check_for_updates(current_version: &str) -> Result<UpdateInfo, String> {
                 .map_err(|err| format!("checking GitHub main commit: {err}"))?;
             let mut body = Vec::new();
             response
+                .into_body()
                 .into_reader()
                 .read_to_end(&mut body)
                 .map_err(|err| format!("reading commit response: {err}"))?;
@@ -916,6 +923,7 @@ fn http_get(url: &str) -> Result<Vec<u8>> {
         .with_context(|| format!("could not fetch {url}; check your internet connection"))?;
     let mut bytes = Vec::new();
     response
+        .into_body()
         .into_reader()
         .read_to_end(&mut bytes)
         .with_context(|| format!("could not read {url}; check your internet connection"))?;
@@ -944,10 +952,7 @@ fn download_jar<F: FnMut(ExportProgress)>(
             "could not download the {version_id} {label} from Mojang; check your internet connection ({url})"
         )
     })?;
-    let total = response
-        .header("Content-Length")
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(expected_size);
+    let total = response.body().content_length().unwrap_or(expected_size);
     progress(ExportProgress {
         version: version_id.to_string(),
         stage: "download",
@@ -964,7 +969,7 @@ fn download_jar<F: FnMut(ExportProgress)>(
     }
     let outcome: Result<()> = (|| {
         let mut file = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
-        let mut reader = response.into_reader();
+        let mut reader = response.into_body().into_reader();
         let mut hasher = Sha1::new();
         let mut buffer = [0u8; 65_536];
         let mut done = 0u64;
@@ -1501,6 +1506,7 @@ struct TileCache {
     atlas_width: usize,
     atlas_height: usize,
     cell_size: usize,
+    tile_cols: usize,
     pad: usize,
     layer_tiles: [u16; 4],
     end_sky: Option<DetailTexture>,
@@ -1533,6 +1539,7 @@ impl TileCache {
             atlas_width,
             atlas_height,
             cell_size,
+            tile_cols: textures.atlas.tile_cols as usize,
             pad,
             layer_tiles: textures.atlas.layer_tiles,
             end_sky: textures.atlas.end_sky.clone(),
@@ -1547,7 +1554,7 @@ impl TileCache {
     }
 
     fn atlas_rgba(&self, tile: u16, tx: usize, ty: usize) -> ([u8; 3], u8) {
-        let cols = (self.atlas_width / self.cell_size).max(1);
+        let cols = self.tile_cols.max(1);
         let col = tile as usize % cols;
         let row = tile as usize / cols;
         let ax = col * self.cell_size + self.pad + tx;

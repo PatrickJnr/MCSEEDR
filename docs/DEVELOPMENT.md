@@ -17,6 +17,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 python tools/check-docs.py
 ```
 
+Build a release zip on Windows from an empty `target` folder:
+
+```bat
+build.bat
+```
+
+`build.bat` deletes `target`, runs `tools/package-windows.ps1` and leaves the zip in `dist`. Pass `/nopause` to skip the final key press.
+
 Run the CLI directly:
 
 ```sh
