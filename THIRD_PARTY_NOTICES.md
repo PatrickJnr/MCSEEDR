@@ -2,7 +2,7 @@
 
 MCSEEDR itself is released under the MIT License. See [LICENSE](LICENSE).
 
-MCSEEDR is not affiliated with Mojang or Microsoft. Minecraft server data is not included in this repository and is downloaded only from the official version manifest when the user explicitly requests it. Minecraft is a trademark of Mojang Synergies AB / Microsoft.
+MCSEEDR is not affiliated with Mojang or Microsoft. No Minecraft files are part of this repository. MCSEEDR downloads them from Mojang when a version is used for the first time. Minecraft is a trademark of Mojang Synergies AB / Microsoft.
 
 ## Vendored Cubiomes
 
@@ -644,29 +644,33 @@ exception to the GPL from your modified version.
 
 ## Rust dependencies
 
-Direct dependencies declared by workspace crates:
+Crates used directly by the workspace:
 
-| Crate | Version series | License |
+| Crate | Version | Licence |
 |---|---|---|
-| `chunker-data` | 0.2.1 | MIT OR Apache-2.0 |
-| `chunker-worldgen` | 0.2.1 | MIT OR Apache-2.0 |
-| `eframe` | 0.38.1 | MIT OR Apache-2.0 |
-| `egui` | 0.38.1 | MIT OR Apache-2.0 |
-| `egui-wgpu` | 0.38.1 | MIT OR Apache-2.0 |
-| `egui-winit` | 0.38.1 | MIT OR Apache-2.0 |
-| `wgpu` | 30.0.2 via eframe | MIT OR Apache-2.0 |
-| `winit` | 0.30.x via eframe | Apache-2.0 |
-| `clap` | 4.x | MIT OR Apache-2.0 |
-| `anyhow` | 1.x | MIT OR Apache-2.0 |
-| `thiserror` | 1.x and 2.x | MIT OR Apache-2.0 |
-| `serde`, `serde_json` | 1.x | MIT OR Apache-2.0 |
-| `cc` | 1.x | MIT OR Apache-2.0 |
-| `png` | 0.17.x and 0.18.x | MIT OR Apache-2.0 |
-| `r-efi` | 6.0.0 and 7.2.0, target-only | MIT OR Apache-2.0 (chosen from MIT OR Apache-2.0 OR LGPL-2.1-or-later) |
-| `self_cell` | 1.3.0 | Apache-2.0 (chosen from Apache-2.0 OR GPL-2.0-only) |
-| `webpki-roots` | 0.26.11 and 1.0.12 | CDLA-Permissive-2.0 |
+| `chunker-data`, `chunker-worldgen` (vendored and extended in `vendor/`), `chunker-nbt` | 0.3.3 | MIT OR Apache-2.0 |
+| `eframe`, `egui` | 0.38.1 | MIT OR Apache-2.0 |
+| `egui-phosphor` | 0.15 | MIT OR Apache-2.0, icons MIT |
+| `wgpu`, `naga` | 30.0 | MIT OR Apache-2.0 |
+| `rfd` | 0.18 | MIT |
+| `anyhow`, `thiserror` | 1.0, 2.0 | MIT OR Apache-2.0 |
+| `base64` | 0.23 | MIT OR Apache-2.0 |
+| `bytemuck` | 1.25 | Zlib OR Apache-2.0 OR MIT |
+| `cc`, `winresource` (build only) | 1.x, 0.1 | MIT OR Apache-2.0, MIT |
+| `clap` | 4.6 | MIT OR Apache-2.0 |
+| `crossbeam-channel`, `rayon` | 0.5, 1.12 | MIT OR Apache-2.0 |
+| `lz4_flex` | 0.11 | MIT |
+| `png` | 0.18 | MIT OR Apache-2.0 |
+| `pollster` (tests only) | 1.0 | MIT OR Apache-2.0 |
+| `rustc-hash` | 2.1 | Apache-2.0 OR MIT |
+| `serde`, `serde_json` | 1.0 | MIT OR Apache-2.0 |
+| `sha1` | 0.11 | MIT OR Apache-2.0 |
+| `ureq` | 3.6 | MIT OR Apache-2.0 |
+| `zip` | 9.10 | MIT |
 
-The embedded default fonts brought in by `egui`/`epaint_default_fonts` are distributed under `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`. License strings reported by `cargo metadata` for transitive crates in `Cargo.lock` include MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD, Unicode-3.0, CDLA-Permissive-2.0, Unlicense, OFL-1.1, Ubuntu-font-1.0 and a disjunctive LGPL-2.1-or-later option on at least one crate. This list is a summary, not legal advice; run `cargo metadata --format-version 1` or a license auditing tool against the committed `Cargo.lock` to enumerate exact versions and license texts for redistribution.
+The Windows build links about 270 crates in total. Their licences are MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, BSD-3-Clause, BSL-1.0, 0BSD, Unlicense, CC0-1.0, Unicode-3.0 and CDLA-Permissive-2.0. Where a crate offers a choice, MCSEEDR uses the MIT or Apache-2.0 option. `cargo metadata --format-version 1` lists every crate with its exact version and licence.
+
+The fonts that come with egui are distributed under `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`.
 
 ## Selected transitive licence notices
 
@@ -678,4 +682,4 @@ The embedded default fonts brought in by `egui`/`epaint_default_fonts` are distr
 
 ## Runtime data
 
-Official Minecraft 1.21.4, 26.3 and 26.4 server data is used at runtime through the `chunker-data` crate. It is downloaded to the user's cache outside the repository and is not redistributed by MCSEEDR. Users are responsible for complying with Mojang's terms when downloading and using that data. Player skins and capes fetched by username are downloaded from the Mojang session and profile APIs into the local cache only and are never bundled or committed.
+The official client and server files of the Minecraft version in use are downloaded from Mojang to the user's computer and read there. MCSEEDR does not contain or redistribute them. Users are responsible for complying with Mojang's terms. Player skins and capes that are looked up by name come from Mojang's servers and stay in the local cache.

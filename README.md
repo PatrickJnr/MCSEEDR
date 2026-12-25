@@ -1,94 +1,118 @@
 <div align="center">
-  <img src="docs/logo.png" alt="MCSEEDR logo: isometric grass block with a sprout" width="112">
+  <img src="docs/logo.png" alt="MCSEEDR logo: a grass block with a sprout" width="112">
   <h1>MCSEEDR</h1>
-  <p><strong>Minecraft seeds, seen in 3D.</strong></p>
+  <p><strong>Type a Minecraft seed. Walk through its world.</strong></p>
   <p>
-    <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2EA043?style=for-the-badge" alt="License: MIT" height="28"></a>
-    <a href="Cargo.toml"><img src="https://img.shields.io/badge/Version-0.1.0-2F81F7?style=for-the-badge" alt="Version 0.1.0" height="28"></a>
-    <a href="docs/DEVELOPMENT.md"><img src="https://img.shields.io/badge/Platform-Windows%20x64-0078D4?style=for-the-badge" alt="Prebuilt package: Windows x64" height="28"></a>
-  </p>
-  <p>
-    <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/Rust-1.100.1-DEA584?style=for-the-badge&amp;logo=rust&amp;logoColor=white" alt="Rust 1.100.1" height="28"></a>
-    <a href="docs/VERSION_SUPPORT.md"><img src="https://img.shields.io/badge/Java-43%20versions-EA2D2E?style=for-the-badge" alt="Java Edition: 43 version entries" height="28"></a>
-    <a href="docs/VERSION_SUPPORT.md"><img src="https://img.shields.io/badge/Bedrock-6%20entries-8957E5?style=for-the-badge" alt="Bedrock Edition: 6 version entries" height="28"></a>
-    <a href="docs/ENTITY_GALLERY.md"><img src="https://img.shields.io/badge/Entities-110%20kinds-3FB950?style=for-the-badge" alt="Entity kinds: 110 kinds defined for Java 26.3" height="28"></a>
+    <a href="#versions"><img src="https://img.shields.io/badge/3D_worlds-Java_1.18.2_to_26.4-2EA043?style=flat-square" alt="3D worlds for Java 1.18.2 to 26.4"></a>
+    <a href="#versions"><img src="https://img.shields.io/badge/Maps-Java_Beta_1.7_and_later-2F81F7?style=flat-square" alt="Maps for Java Beta 1.7 and later"></a>
+    <a href="#build-it-yourself"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square" alt="Windows x64"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-8957E5?style=flat-square" alt="MIT licence"></a>
   </p>
 </div>
 
-MCSEEDR is a desktop Minecraft seed explorer. It generates real Java worlds from the official server jar files and renders them in 3D, aiming for 1:1 terrain. You do not need Minecraft or a Java runtime to use it.
+![A bay at sunset with a cherry grove on the hill behind it](docs/images/bay.jpg)
 
-![MCSEEDR showing a badlands high vista at seed dasboot in Java 26.3](docs/ui-after-1600x900.png)
+MCSEEDR shows what a Minecraft seed really looks like, without starting the game. It reads the official game files, builds the same world the game would build and draws it in 3D with the game's own blocks, mobs, water and sky. You need neither Minecraft nor Java on your computer.
 
-<p align="center"><em>Badlands high vista, Java 26.3, seed <code>dasboot</code>. Real generated terrain at the default view distance of 8.</em></p>
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/app.jpg" alt="The app with a mountain village in view"></td>
+    <td width="50%"><img src="docs/images/map.jpg" alt="The map with biomes and structures"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/cherry.jpg" alt="A cherry grove above a river"></td>
+    <td><img src="docs/images/ice-spikes.jpg" alt="Ice spikes next to a red poplar forest"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/night.jpg" alt="The mountain village at night, lit by torches and lava"></td>
+    <td><img src="docs/images/nether.jpg" alt="A lava lake in the Nether"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/end.jpg" alt="An End city with its ship"></td>
+    <td><img src="docs/images/mobs.jpg" alt="The mob gallery with an axolotl"></td>
+  </tr>
+</table>
 
-## Features
+<p align="center"><em>All pictures: seed <code>dasboot</code>, Java 26.3, taken with MCSEEDR.</em></p>
 
-- **Seed search**: type a number or text seed, pick an edition and version, and press **Load**.
-- **Real Java terrain**: 21 Java versions from 1.18.2 to 26.4 generate blocks, biomes, structures and features from official jar data.
-- **Three dimensions**: Overworld, Nether and End tabs for the selected version.
-- **Older Java and Bedrock maps**: 22 Cubiomes Java entries and Bedrock 1.18 to 1.21 give biome maps, structure finder positions and slime chunks.
-- **Structures finder**: search around the view or the origin, sort results, jump to them, save waypoints and export CSV or JSON.
-- **Seed compare**: search two Java seeds side by side for the same structure.
-- **3D viewer**: orbit, fly, walk and isometric cameras, with day/night, weather and full block lighting.
-- **Entities**: 110 entity kinds and 242 variants, using client jar textures where available.
-- **Player skin viewer**: open the **Player** panel to load a 64x64 or 64x32 skin or cape PNG, or look up a Minecraft username through Mojang, then orbit, zoom, pan, pose and export transparent PNGs at 1024x1024 or window size.
-- **Saved seeds and PNG export**: reopen saved seeds, save the view with **F2**, export top-down maps, or batch export every saved Java seed.
-- **Fast reloads**: generated chunks are cached on disk, so a warm region loads much faster.
-- **Command line**: `mcseedr` exposes terrain, structures, biomes, slime chunks, atlases, entity sheets and PNG export without the window.
+## What you can do
 
-## Supported versions
+**Explore.** Fly, walk, orbit or use the isometric view in the Overworld, the Nether and the End. Up to 24 chunks around you are shown in full detail, and the real landscape of the seed continues for up to 32 km. Choose the time of day and the weather, switch on night vision, or cut the world open at any height to look inside.
 
-| Edition | Entries | Real block terrain | Maps and finders |
-| --- | ---: | --- | --- |
-| Java | 21 | 1.18.2 to 26.4, from official server jars | Biomes, structures, features, spawn and slime chunks |
-| Java | 22 | None | Biome maps, structure finders, slime chunks and spawn estimates from Beta 1.7 to 1.17.1, plus 1.19.2 |
-| Bedrock | 4 | None | Overworld biome maps and fixed slime chunk patterns for 1.18 to 1.21 |
-| Bedrock | 2 | None | 1.16 and 1.17 are Unsupported |
+**Find.** Press Ctrl+K and type "village", "cherry grove", "fox" or coordinates. Search for structures and biomes, compare two seeds, or let MCSEEDR look for a seed that has what you want. The map adds slime chunks and height lines.
 
-The full generated matrix is in [docs/VERSION_SUPPORT.md](docs/VERSION_SUPPORT.md).
+**Look closer.** The gallery shows every mob of the chosen version with its variants, young and movements. The player view shows any skin and cape, from a file or by player name.
 
-## Quick start
+**Keep.** Take pictures up to 8K, export maps and transparent player pictures as PNG, and save seeds and places.
 
-You need Rust via `rustup` and a C compiler (MSVC Build Tools on Windows, `cc` on Linux). The first build compiles the vendored Cubiomes C sources.
+## Get started
 
-```sh
-git clone https://github.com/PatrickJnr/MCSEEDR.git
-cd MCSEEDR
-cargo build --workspace --release
+1. Get the program. There is no public download yet, but [one command](#build-it-yourself) builds it.
+2. Start `mcseedr-ui.exe`, type a seed, choose a version and press **Load**.
+3. The first time you use a version, MCSEEDR downloads its official files from Mojang, about 100 MB. After that it works offline.
+
+These keys are worth knowing. **F1** lists all of them.
+
+| Key | What it does |
+| --- | --- |
+| Drag, right-drag, wheel | Turn, move, zoom |
+| F, G, O | Fly, walk, isometric view |
+| W A S D, Space, C, Shift | Move, up, down, faster |
+| Ctrl+K | Find anything |
+| M | Switch between 3D and map |
+| L | Night vision |
+| F2 | Take a picture |
+| F4 | Save this place |
+| H, F11 | Hide the interface, full screen |
+
+## Versions
+
+| Edition | Versions | What you get |
+| --- | --- | --- |
+| Java | 1.18.2 to 26.4 (21 versions) | The whole world in 3D: terrain, caves, structures, plants and mobs |
+| Java | Beta 1.7 to 1.17 and 1.19.2 (22 versions) | Biome map, structures, slime chunks |
+| Bedrock | 1.18 to 1.21 | Biome map, slime chunks |
+
+[docs/VERSION_SUPPORT.md](docs/VERSION_SUPPORT.md) lists every version.
+
+## How close is it to the game?
+
+Very close, because hardly anything is imitated:
+
+- World settings, structures, block models, textures and colours come from the official files of the version you chose.
+- The world generator follows the game's code of each version. It is checked against chunks saved by official servers.
+- Mobs, chests, signs and banners are drawn by running the game's own model code inside MCSEEDR.
+
+Some things still differ. In the game, the order in which neighbouring chunks are filled is not fixed, so single plants or ores at chunk borders can differ, just as they do between two runs of the game. Running water and lava stop after 15 blocks. [docs/ACCURACY.md](docs/ACCURACY.md) lists the known differences.
+
+## Command line
+
+`mcseedr.exe` does the same work without a window:
+
+```text
+mcseedr --ver 26.3 --seed dasboot --chunksize 16 --out map.png
+mcseedr structures --version 26.3 --seed dasboot --kind village --radius 2000
+mcseedr entities --version 26.3 --out mobs.png
 ```
 
-Start the viewer on Windows:
+`mcseedr --help` lists all commands.
 
-```powershell
-.\target\release\mcseedr-ui.exe
+## Build it yourself
+
+Install [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build tools. Then run:
+
+```text
+cargo run --release -p mcseedr-ui
 ```
 
-On Linux run `./target/release/mcseedr-ui`. `cargo run --release -p mcseedr-ui` also works. The CLI is `.\target\release\mcseedr.exe --help` on Windows and `./target/release/mcseedr --help` on Linux.
+`build.bat` makes a fresh build and packs it as a zip in `dist`. Linux builds from source but is tested less often, and macOS has not been tried.
 
-To load a seed:
+## Your files and your privacy
 
-1. Keep **Java** and **26.3** (the default), or pick another version.
-2. Type a seed in the top bar and press **Load** or Enter.
-3. The first load downloads the official 26.3 server jar into `%LOCALAPPDATA%\MCSEEDR` if it is missing. Later loads use the cache.
-4. Use the **Overworld**, **Nether** and **End** tabs, open **Structures** or **Find**, or press **F1** for the key list.
+Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to check for updates. It sends nothing about you or your seeds.
 
-Run `build.bat` to build a Windows x64 zip in `dist` from a clean `target` folder. After a release build, `powershell -NoProfile -ExecutionPolicy Bypass -File tools/package-windows.ps1 -SkipBuild` packs the existing binaries. There is no public release yet.
+## More
 
-## Controls and data
+[Architecture](docs/ARCHITECTURE.md) · [Accuracy](docs/ACCURACY.md) · [Development](docs/DEVELOPMENT.md) · [Changes](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
-Left-drag orbits, the wheel zooms, **F** and **G** switch Orbit, Fly and Walk, **O** toggles the isometric view, and **F1** lists every key. The **Player** panel uses the same drag, right-drag pan and wheel zoom controls for the player model. Settings, saved seeds and cached jars live under `%LOCALAPPDATA%\MCSEEDR`; downloaded player skins are cached there too and are never bundled. Exports and screenshots go to `%USERPROFILE%\Pictures\MCSEEDR`.
-
-## Honest limits
-
-- Real block terrain exists only for the 21 Java versions from 1.18.2 to 26.4. Other Java entries give biome maps, finder positions and slime chunks, not blocks. Bedrock gives Overworld biome maps and fixed slime chunk patterns only.
-- Terrain, structures, features and block rendering are labelled **Compatible**, not proven 1:1 for every block. Biomes on the terrain path are **Exact**. Cubiomes structure positions are finder estimates, not block-confirmed. Methods and residuals are in [docs/ACCURACY.md](docs/ACCURACY.md).
-- Entity models come from extracted client jar tables (143 models and 1,459 boxes for 26.3), with hand-built fallbacks, shaped stand-ins and procedural animation limits listed in [README_TECH.md](README_TECH.md). Textures load from your own jars; none are bundled.
-- Packaged builds target Windows 10 or 11 x64 with a `wgpu` GPU driver. Linux source builds need X11. macOS is not verified.
-
-Full details, measurements and round history are in [README_TECH.md](README_TECH.md) and [docs/AUDIT.md](docs/AUDIT.md).
-
-## Links
-
-[README_TECH.md](README_TECH.md) · [docs/BRANDING.md](docs/BRANDING.md) · [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) · [docs/AUDIT.md](docs/AUDIT.md) · [LICENSE](LICENSE)
-
-Created by Patrick Jr. Minecraft is a trademark of Mojang Synergies AB / Microsoft. MCSEEDR is not affiliated with Mojang or Microsoft.
+MCSEEDR is made by Patrick Jr. and published under the [MIT licence](LICENSE). It contains no Minecraft files. Minecraft is a trademark of Mojang Synergies AB. This project is not affiliated with Mojang or Microsoft.

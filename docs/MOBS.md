@@ -2,7 +2,7 @@
 
 MCSEEDR ships no mob models, textures or animations. Everything comes from the Minecraft client jar of the selected version: a small Java interpreter runs the game's own renderer classes and the app records what they draw. A cow in Java 1.18 therefore looks like a cow in 1.18, and a cold cow in 26.3 looks like the cold cow of 26.3.
 
-![Every entity of Java 26.3 as the game draws it](entity-gallery.png)
+![Every entity of Java 26.3 as the game draws it](images/all-mobs.png)
 
 ## How a mob is read
 

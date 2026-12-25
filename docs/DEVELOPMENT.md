@@ -1,114 +1,80 @@
 # Development
 
-## Toolchain and prerequisites
+[ARCHITECTURE.md](ARCHITECTURE.md) explains how the code is organised. This page is about working on it.
 
-- Rust stable pinned to 1.100.1 by `rust-toolchain.toml`, with `clippy` and `rustfmt` components. Edition 2024 and workspace resolver 3 are used.
-- A C compiler (`cc`) is required to build the vendored Cubiomes C sources through `cc`.
-- Building the desktop app uses `eframe` 0.38.1 with `wgpu`, `default_fonts` and `x11` features. Linux builds use winit's X11 path; Wayland is not enabled in this configuration. X11 development headers were not needed in the build container, but a graphical session is needed to open the window.
-- No Java runtime is required to build or run MCSEEDR. A JVM would be useful for independently rerunning upstream `chunker-worldgen` oracle tests.
+## Setup
 
-## Common commands
+- Rust: `rust-toolchain.toml` pins the version, rustup installs it by itself.
+- A C compiler for the Cubiomes library. On Windows the Visual Studio C++ build tools are enough.
+- Python 3 for the scripts in `tools`. `make_logo.py` also needs Pillow.
+- On Linux the usual X11 or Wayland and Vulkan packages. Java is never needed.
+
+## Everyday commands
 
 ```sh
-cargo build --workspace --release
-cargo test --workspace
-cargo fmt --all -- --check
+cargo run --release -p mcseedr-ui
+cargo test --workspace --release
 cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all
 python tools/check-docs.py
 ```
 
-Build a release zip on Windows from an empty `target` folder:
+Use release builds, also for tests: the world generator is painfully slow without optimisation.
+
+## Release build for Windows
 
 ```bat
 build.bat
 ```
 
-`build.bat` deletes `target`, runs `tools/package-windows.ps1` and leaves the zip in `dist`. Pass `/nopause` to skip the final key press.
+It empties `target`, builds the app and the command line tool, and packs both into `dist\MCSEEDR-<version>-windows-x64.zip`. `/nopause` skips the final key press.
 
-Run the CLI directly:
+## Tests and game files
 
-```sh
-./target/release/mcseedr --help
-./target/release/mcseedr versions --edition java --matrix
-./target/release/mcseedr biome --version 1.19.2 --seed 262 0 0
-```
-
-Run the desktop app:
+Tests that need game files look for them in the user's MCSEEDR folder and skip themselves with a message if a version is missing. To fetch a version, start the app once with it or run:
 
 ```sh
-cargo run --release -p mcseedr-ui
+mcseedr server-jar --version 26.3 --allow-download
 ```
 
-## Cache and server data
+What the main groups cover:
 
-`mcseedr-core` resolves the cache directory in this order:
+| Where | What |
+| --- | --- |
+| `crates/java` | Hashes of generated chunks, slices of official chunks, fluids, far terrain, mob models |
+| `crates/renderer` | Meshes, cameras, all shaders compiled with the settings of the app, small pictures drawn on the GPU |
+| `crates/ui` | Search, camera, settings, saved places, layout of the panels |
+| `crates/cli` | The commands, run as a user would |
 
-1. `MCSEEDR_CACHE_DIR` if set and non-empty.
-2. Windows: `%LOCALAPPDATA%\MCSEEDR\cache`.
-3. macOS: `$HOME/Library/Caches/MCSEEDR`.
-4. Linux/other: `$XDG_CACHE_HOME/mcseedr`, then `$HOME/.cache/mcseedr`.
-5. Fallback: `cache`.
+If a change alters generated chunks on purpose, update the recorded hashes and raise `CHUNK_CACHE_REVISION` in `crates/java/src/disk_cache.rs`. Without that, users keep seeing old chunks from their cache.
 
-The 26.3 server jar is expected at `<cache>/26.3/server-26.3.jar`. Download it explicitly:
+## Looking at pictures
 
-```sh
-./target/release/mcseedr server-jar --cache-dir /tmp/mcseedr-cache/data --allow-download
-```
+`python tools/tour.py [shots.json] [folder] [size]` starts the release build, visits a list of views and saves a picture of each, together with loading and frame times. `tools/tour.json` is an example. A shot can set the seed, version, camera, time, weather and panels, and can press keys and click.
 
-Override the cache for `terrain`, `render` and `server-jar` with `--cache-dir`, or set `MCSEEDR_CACHE_DIR`. The app reads the same environment variable through `default_cache_dir()`.
+## New game versions
 
-Chunk and structure results use `<cache>/chunk-cache` by default: bounded to 512 MiB, keyed by version, seed, dimension and jar fingerprint, and safe to clear without touching saved seeds, waypoints or jars. Inspect or maintain it with `./target/release/mcseedr cache --action stats|trim|clear [--cache-dir <dir>] [--max-bytes <n>] [--json]` or the Clear and Trim buttons in the World panel.
+1. Add the version to `crates/core/src/version.rs`.
+2. Check that `vendor/chunker-data` knows its blocks.
+3. Run `python tools/fetch_mappings.py --all-cached` and `python tools/names.py` if the version is obfuscated (1.21.11 and older).
+4. Generate a few chunks of every dimension and add one to the hash test.
+5. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).
 
-Never commit server jars, extracted server data, generated worlds, caches, test renders or proprietary Minecraft assets. `.gitignore` covers `/target`, `/cache`, `/worlds`, `/server-jars`, `/vanilla`, `/output`, `*.jar`, `*.mca` and temporary PNG files.
+## Environment variables
 
-## Real 26.3 verification
+| Variable | Meaning |
+| --- | --- |
+| `MCSEEDR_USER_DIR` | Folder for settings, saved seeds, game files and cache |
+| `MCSEEDR_JARS_DIR` | Only the game files |
+| `MCSEEDR_CACHE_DIR` | Only the cache |
+| `MCSEEDR_RESOURCE_PACK` | Resource pack laid over the game's textures |
+| `MCSEEDR_CLIENT_JAR`, `MCSEEDR_ASSETS` | Client jar or unpacked assets to read textures from |
+| `MCSEEDR_WINDOW_SIZE` | Window size at start, for example `1600x1000` |
+| `MCSEEDR_TOUR` | Plan of a picture tour, set by `tools/tour.py` |
 
-`tools/verify-26.3.sh` runs the real-data checks in an external cache:
+## Conventions
 
-```sh
-tools/verify-26.3.sh
-```
-
-The script builds the release CLI, downloads the official 26.3 server jar into the cache, runs terrain summaries for all three dimensions, renders an Overworld image, and runs the Java 26.3 real-data test with `MCSEEDR_CACHE_DIR` pointing at that cache. The cache path defaults to `/tmp/mcseedr-cache/mcseedr-data` and can be changed by setting `CACHE_DIR` or `MCSEEDR_CACHE_DIR`.
-
-The `mcseedr-java` real-data test skips with a message when `<cache>/26.3/server-26.3.jar` is missing. It runs automatically when `MCSEEDR_CACHE_DIR` points at a populated cache.
-
-## Tests
-
-- `crates/core`: seed parsing and Java hashing, version registry and matrix tests, coordinate, structure and cache path tests.
-- `crates/cubiomes`: FFI wrapper checks for biomes, structures, spawn, strongholds and slime chunks, including upstream example fixtures.
-- `crates/java`: palette and colour helpers, runtime texture loading, colormap and `.png.mcmeta` animation parsing, biome tint rules, real chunk tints, disk chunk and structure cache round trips, validation and trim bounds, and gated real 26.3 and 26.4 tests.
-- `crates/export`: textured top-down export tests for fallback alignment, biome tint multiplication and grass differences, water blending, dead-bush overlay, auto scale, tile-size choice and file-name sanitising.
-- `crates/renderer`: meshing, cropping, camera, projection, rasterization and PNG tests.
-- `crates/cli/tests/cli.rs`: CLI integration tests using `CARGO_BIN_EXE_mcseedr` and fixtures under `tests/fixtures`. Covers registry honesty, biome vectors, structure vectors, seed overflow handling and refusal to download without permission.
-- `crates/ui`: unit tests for saved seeds, export/import, structure CSV and JSON helpers, compare summary, version list, Go to history, walk/fly collision, Bedrock slime overlay and saved seed paths; release autoplay provides GPU and interaction checks.
-
-## Code and commit conventions
-
-- Do not add comments of any kind to code, including line comments, block comments, doc comments, TODOs, commented-out code or section headers.
+- Do not add comments of any kind to code, including line comments, block comments, doc comments, TODOs, commented-out code or section headers. The vendored crates keep the style of their authors.
 - Make local commits only; do not push, publish releases or upload artifacts unless explicitly asked.
-- Keep generated or downloaded data out of the repository.
-- Update `VERSION_SUPPORT.md` with `mcseedr versions --edition java --matrix` and `mcseedr versions --edition bedrock --matrix` after changing the registry.
-
-## Manual smoke checklist
-
-```sh
-cargo test --workspace
-./target/release/mcseedr versions --edition java
-./target/release/mcseedr biome --version 1.19.2 --seed 262 0 0
-./target/release/mcseedr structures --version 1.20 --seed 12345 --kind village --radius 1500 --limit 5
-./target/release/mcseedr biomes --version 1.19.2 --seed 12345 --x=-512 --z=-512 --width 64 --height 64 --scale 4 --cell-size 4 --png /tmp/biomes.png
-MCSEEDR_CACHE_DIR=/tmp/mcseedr-cache/mcseedr-data ./target/release/mcseedr terrain --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2
-MCSEEDR_CACHE_DIR=/tmp/mcseedr-cache/mcseedr-data ./target/release/mcseedr render --version 26.3 --seed 20261130 --chunk-x 9 --chunk-z 2 --chunk-radius 2 --out /tmp/terrain.png
-./target/release/mcseedr -seed dasboot -chunksize 4 -pos 0,0 -out /tmp/mcseedr-small.png
-./target/release/mcseedr -seed dasboot -ver all -chunksize 4 -pos 0,0 -out /tmp/mcseedr-all
-```
-
-## Roadmap
-
-1. Add background generation and rendering workers so the desktop UI stays responsive, plus a scene cache for camera-only changes.
-2. Extend the direct GPU pipeline with more vanilla block models and richer data-driven entity models; textures, models, lighting, animated sprites and biome tinting are in place.
-3. Extend the 26.3 pipeline with full entity models and behaviours, and add real block-terrain backends for newer Java versions or generic jar interpretation, with accuracy labels updated only as each stage is verified.
-4. Run upstream chunker-worldgen oracle tests in CI with a JVM and add vanilla block parity checks.
-5. Add newer Java versions and a Bedrock backend only when real data and honest capability labels are available.
-6. Add cross-chunk face culling, near-plane clipping and better translucent sorting.
+- Keep generated or downloaded data out of the repository: no jars, worlds, caches or test pictures. Pictures for the documentation go to `docs/images` as JPEG.
+- Text in the app uses British spelling and plain words.

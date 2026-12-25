@@ -3,41 +3,27 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-MARKDOWN = [ROOT / "README.md", ROOT / "README_TECH.md"] + sorted((ROOT / "docs").glob("*.md"))
-LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+MARKDOWN = sorted(ROOT.glob("*.md")) + sorted((ROOT / "docs").rglob("*.md"))
+PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+LINK = re.compile(r"\[[^\]]*\]\(([^)]+)\)|(?:src|href)=\"([^\"]+)\"")
 failures = []
 
 
 def check_links():
+    used = set()
     for path in MARKDOWN:
         text = path.read_text(encoding="utf-8")
-        for target in LINK.findall(text):
-            target = target.strip().split("#", 1)[0]
+        for match in LINK.finditer(text):
+            target = (match[1] or match[2]).strip().split("#", 1)[0]
             if not target or target.startswith(("http://", "https://", "mailto:")):
                 continue
             resolved = (path.parent / target).resolve()
+            used.add(resolved)
             if not resolved.exists():
                 failures.append(f"broken link {path.relative_to(ROOT)} -> {target}")
-
-
-def check_readme_scope():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    tech = (ROOT / "README_TECH.md").read_text(encoding="utf-8")
-    if "README_TECH.md" not in readme:
-        failures.append("README.md does not link README_TECH.md")
-    if "AUTOPLAY" in readme or "### Release autoplay" in readme:
-        failures.append("README.md contains technical autoplay detail owned by README_TECH.md")
-    if "README.md" not in tech or "## Workspace architecture" not in tech:
-        failures.append("README_TECH.md is missing its technical overview")
-    if "docs/AUDIT.md" not in tech:
-        failures.append("README_TECH.md does not link docs/AUDIT.md")
-    if not (ROOT / "docs" / "AUDIT.md").is_file():
-        failures.append("missing docs/AUDIT.md")
-    for name in ["ARCHITECTURE.md", "ACCURACY.md", "DEVELOPMENT.md", "BEDROCK.md", "RESEARCH.md", "ENTITY_GALLERY.md", "VERSION_SUPPORT.md"]:
-        if name not in tech:
-            failures.append(f"README_TECH.md does not link docs/{name}")
-        if not (ROOT / "docs" / name).is_file():
-            failures.append(f"missing docs/{name}")
+    for path in sorted((ROOT / "docs").rglob("*")):
+        if path.suffix.lower() in PICTURES and path.resolve() not in used:
+            failures.append(f"picture {path.relative_to(ROOT)} is not used by any document")
 
 
 def ui_source():
@@ -55,7 +41,7 @@ def check_csv_headers():
         if len(columns) != len(set(columns)):
             failures.append(f"duplicate CSV columns in header: {header}")
     if "kind,x,z,distance,status,dimension" not in headers:
-        failures.append("structure CSV header changed without updating the audit expectation")
+        failures.append("structure CSV header changed")
 
 
 def check_version_matrix():
@@ -99,7 +85,6 @@ def check_generated_icon():
 
 def main():
     check_links()
-    check_readme_scope()
     check_csv_headers()
     check_version_matrix()
     check_generated_icon()
