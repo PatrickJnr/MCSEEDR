@@ -29,6 +29,7 @@ pub struct LodTile {
     pub step: i32,
     pub cells: usize,
     pub columns: Vec<LodColumn>,
+    pub biomes: Vec<u16>,
 }
 
 impl LodTile {

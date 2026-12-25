@@ -88,6 +88,7 @@ const RAIN_LIGHT: [f32; 3] = rgb(0x7a7aff);
 const RAIN_LIGHT_FACTOR: f32 = 0.24;
 const RAIN_LIGHT_SHARE: f32 = 0.3125;
 const RAIN_FOG: [f32; 3] = [0.5, 0.5, 0.6];
+const OLD_END_FOG_GAIN: f32 = 0.15;
 
 const fn rgb(color: u32) -> [f32; 3] {
     [
@@ -359,6 +360,7 @@ pub struct EnvironmentColors {
     cloud_alpha: f32,
     block_light_tint: [f32; 3],
     timeline: Option<SkyTimeline>,
+    pub end_flashes: bool,
     pub source: String,
 }
 
@@ -598,6 +600,7 @@ impl Default for EnvironmentColors {
             cloud_alpha: 0.8,
             block_light_tint: rgb(0xffd88c),
             timeline: None,
+            end_flashes: true,
             source: "built-in 26.3 defaults".to_string(),
         }
     }
@@ -630,8 +633,16 @@ impl EnvironmentColors {
                 {
                     out.biome_sky.insert(id.to_string(), sky);
                 }
-                if let Some(fog) = find_visual_color(&value, "minecraft:visual/fog_color")
-                    .or_else(|| find_visual_color(&value, "fog_color"))
+                let old_fog = || {
+                    let gain = if id.split('_').any(|word| word == "end") {
+                        OLD_END_FOG_GAIN
+                    } else {
+                        1.0
+                    };
+                    find_visual_color(&value, "fog_color").map(|fog| fog.map(|part| part * gain))
+                };
+                if let Some(fog) =
+                    find_visual_color(&value, "minecraft:visual/fog_color").or_else(old_fog)
                 {
                     out.biome_fog.insert(id.to_string(), fog);
                 }
@@ -750,6 +761,7 @@ impl EnvironmentColors {
             .and_then(Self::load_server_jar)
             .unwrap_or_default();
         colors.load_generated_worldgen(version);
+        colors.end_flashes = version >= McVersion::V1_21_9;
         if !client_jar.is_some_and(|jar| colors.load_timeline_from_client_jar(jar)) {
             colors.timeline = Some(SkyTimeline::classic());
         }
@@ -1184,7 +1196,7 @@ mod tests {
             ));
             assert!(close(
                 colors.fog_color(Dimension::End, "minecraft:the_end"),
-                [160, 128, 160]
+                [24, 19, 24]
             ));
             assert!(colors.biome_precipitates("minecraft:swamp"));
             assert!(!colors.biome_precipitates("minecraft:crimson_forest"));

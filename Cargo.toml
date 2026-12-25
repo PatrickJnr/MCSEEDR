@@ -31,6 +31,7 @@ chunker-nbt = "=0.2.1"
 clap = { version = "4", features = ["derive"] }
 chunker-worldgen = "=0.2.1"
 crossbeam-channel = "0.5"
+lz4_flex = "0.11"
 png = "0.18"
 rayon = "1.12"
 rustc-hash = "2.1"

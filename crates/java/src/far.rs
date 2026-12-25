@@ -1,4 +1,4 @@
-use crate::{BlockEntry, Java263Generator, describe_block};
+use crate::{BiomeEntry, BlockEntry, Java263Generator, describe_block};
 use anyhow::{Result, bail};
 use chunker_data::blocks::BlockState;
 use chunker_worldgen::biome::BiomeId;
@@ -354,7 +354,7 @@ impl Java263Generator {
     ) -> Result<LodTile> {
         const REACH: i64 = 1_600_000_000;
         if !(1..=1024).contains(&step)
-            || !(1..=64).contains(&cells)
+            || !(1..=128).contains(&cells)
             || !(-REACH..=REACH).contains(&origin_x)
             || !(-REACH..=REACH).contains(&origin_z)
         {
@@ -482,7 +482,36 @@ impl Java263Generator {
             step,
             cells,
             columns,
+            biomes: biomes.into_iter().map(|biome| biome.0).collect(),
         })
+    }
+
+    pub fn biome_grid(&self, min: [i32; 2], side: i32, step: i32) -> Vec<u16> {
+        let terrain = &self.generator;
+        let mut ctx = SamplerContext::cached(Default::default());
+        let [x, z] = min;
+        terrain
+            .biome_source
+            .surface_grid(&terrain.climate, &mut ctx, x, z, side, step)
+            .into_iter()
+            .map(|biome| biome.0)
+            .collect()
+    }
+
+    pub fn biome(&self, id: u16) -> BiomeEntry {
+        self.biome_entry(BiomeId(id))
+    }
+
+    pub fn dimension_biomes(&self) -> Vec<BiomeEntry> {
+        let mut entries: Vec<BiomeEntry> = self
+            .generator
+            .biome_source
+            .possible_biomes()
+            .iter()
+            .map(|id| self.biome_entry(*id))
+            .collect();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
     }
 }
 

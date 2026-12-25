@@ -71,13 +71,14 @@ fn cloud_shade(hit: CloudHit, ray: vec3<f32>) -> vec4<f32> {
     }
     let tone = to_linear(globals.cloud_color.rgb);
     let hue = mix(vec3<f32>(1.0), tone / max(max(tone.r, max(tone.g, tone.b)), 1e-3), 0.35);
-    let base = hue * mix(1.0, 0.5, globals.weather.x);
+    let base = hue * mix(1.0, 0.45, globals.weather.x);
     let facing = clamp(dot(hit.normal, globals.light_dir.xyz) * 0.6 + 0.4, 0.0, 1.0);
     let toward = max(dot(ray, globals.light_dir.xyz), 0.0);
     let glow = pow(toward, 6.0) * 0.5 + pow(toward, 48.0) * 1.6;
     let body = mix(0.72, 1.0, hit.height) * mix(0.8, 1.0, hit.normal.y * 0.5 + 0.5);
     let ambient = mix(globals.ambient_down.rgb, globals.ambient_up.rgb, 0.75) * 1.7;
-    let lit = base * (ambient * body + globals.light_color.rgb * (facing * 0.66 + glow));
+    let clear = base * (ambient * body + globals.light_color.rgb * (facing * 0.66 + glow));
+    let lit = mix(clear, luma(clear) * vec3<f32>(0.94, 0.99, 1.06), globals.weather.x * 0.9);
     let far_fade = smoothstep(0.0, 0.45, fade);
     return vec4<f32>(mix(horizon_colour(ray), lit, far_fade), globals.cloud_color.a * smoothstep(0.0, 0.3, fade) * 1.08);
 }

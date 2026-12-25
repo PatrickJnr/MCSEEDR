@@ -1,5 +1,6 @@
+use crate::pool::{Pool, Work};
 use chunker_data::McVersion;
-use mcseedr_core::{Cell, ChunkPos, Dimension, Seed, VoxelFluid, VoxelSource};
+use mcseedr_core::{AtlasImage, Cell, ChunkPos, Dimension, Seed, VoxelFluid, VoxelSource};
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
     DEFAULT_CHUNK_CACHE_BYTES, Java263Data, Java263Generator, chunk_cache_key, jar_fingerprint,
@@ -9,11 +10,8 @@ use mcseedr_renderer::{
     model_version_key,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
-use std::thread::JoinHandle;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
 
 pub const LOD_RANGE_MIN: i32 = 512;
 pub const LOD_RANGE_MAX: i32 = 32_768;
@@ -30,78 +28,31 @@ type At = (i64, i64);
 type Far = (u8, i64, i64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Job {
+pub enum Job {
     Chunks(i64, i64),
     Mesh(i64, i64),
     Far(Far),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Look {
+pub struct Look {
     max_y: Option<i32>,
     smooth_lighting: bool,
 }
 
 type Near = [Option<Arc<ChunkData>>; 9];
 
-struct Task {
+pub struct Task {
     job: Job,
     rank: f64,
     look: Look,
     near: Option<Box<Near>>,
 }
 
-enum Done {
+pub enum Done {
     Chunks(Vec<ChunkData>),
     Mesh(PackedMesh, Look),
     Far(PackedMesh, Vec<i16>),
-}
-
-struct Report {
-    epoch: u64,
-    job: Job,
-    millis: f32,
-    done: Result<Done, String>,
-}
-
-#[derive(Default)]
-struct Queue {
-    world: Option<Arc<World>>,
-    epoch: u64,
-    tasks: Vec<Task>,
-    running: FxHashSet<Job>,
-    closing: bool,
-}
-
-#[derive(Default)]
-struct Shared {
-    queue: Mutex<Queue>,
-    wake: Condvar,
-}
-
-impl Shared {
-    fn lock(&self) -> MutexGuard<'_, Queue> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn next(&self) -> Option<(Arc<World>, u64, Task)> {
-        let mut queue = self.lock();
-        loop {
-            if queue.closing {
-                return None;
-            }
-            if let Some(world) = queue.world.clone()
-                && let Some(task) = queue.tasks.pop()
-            {
-                queue.running.insert(task.job);
-                return Some((world, queue.epoch, task));
-            }
-            queue = self
-                .wake
-                .wait(queue)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
 }
 
 pub struct WorldSpec {
@@ -113,12 +64,36 @@ pub struct WorldSpec {
     pub textures: Option<Arc<BlockTextures>>,
 }
 
-struct World {
+fn tile_colors(atlas: &AtlasImage) -> Vec<[u8; 3]> {
+    let average = |tile: u32| {
+        let [left, top] = [tile % atlas.tile_cols, tile / atlas.tile_cols]
+            .map(|cell| cell * atlas.cell_size + atlas.pad);
+        let mut sum = [0u32; 3];
+        let mut weight = 0;
+        for y in top..top + atlas.tile_size {
+            for x in left..left + atlas.tile_size {
+                let at = ((y * atlas.width + x) * 4) as usize;
+                let Some([r, g, b, a]) = atlas.mip_levels[0].get(at..at + 4) else {
+                    return [0; 3];
+                };
+                for (sum, value) in sum.iter_mut().zip([r, g, b]) {
+                    *sum += u32::from(*value) * u32::from(*a);
+                }
+                weight += u32::from(*a);
+            }
+        }
+        sum.map(|sum| sum.checked_div(weight).unwrap_or(0) as u8)
+    };
+    (0..atlas.tile_count).map(average).collect()
+}
+
+pub struct World {
     spec: WorldSpec,
     disk: ChunkDiskCache,
     cache_tag: String,
     jar_fingerprint: u64,
     solid: OnceLock<SolidTiles>,
+    colors: OnceLock<Vec<[u8; 3]>>,
     generator: OnceLock<Result<Java263Generator, String>>,
 }
 
@@ -130,12 +105,23 @@ impl World {
             cache_tag: format!("{}|{textures:x?}", spec.version_id),
             jar_fingerprint: jar_fingerprint(&spec.jar_path),
             solid: OnceLock::new(),
+            colors: OnceLock::new(),
             generator: OnceLock::new(),
             spec,
         }
     }
 
-    fn generator(&self) -> Result<&Java263Generator, String> {
+    pub fn dimension(&self) -> Dimension {
+        self.spec.dimension
+    }
+
+    pub fn tile_colors(&self) -> &[[u8; 3]] {
+        let atlas = self.spec.textures.as_ref().map(|entry| &entry.atlas);
+        self.colors
+            .get_or_init(|| atlas.map(tile_colors).unwrap_or_default())
+    }
+
+    pub fn generator(&self) -> Result<&Java263Generator, String> {
         let open = || {
             let spec = &self.spec;
             let version = McVersion::parse(&spec.version_id)
@@ -223,8 +209,18 @@ impl World {
             .collect();
         Ok(Done::Far(mesh_lod_tile(&tile), tops))
     }
+}
 
-    fn run(&self, task: &Task) -> Result<Done, String> {
+impl Work for World {
+    type Job = Job;
+    type Task = Task;
+    type Done = Done;
+
+    fn job(task: &Task) -> Job {
+        task.job
+    }
+
+    fn run(&self, task: Task) -> Result<Done, String> {
         match (task.job, &task.near) {
             (Job::Chunks(x, z), _) => self.chunks(x, z).map(Done::Chunks),
             (Job::Far(tile), _) => self.far(tile),
@@ -233,22 +229,6 @@ impl World {
         }
     }
 }
-
-#[cfg(windows)]
-fn yield_to_the_window() {
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetCurrentThread() -> isize;
-        fn SetThreadPriority(thread: isize, priority: i32) -> i32;
-    }
-    const BELOW_NORMAL: i32 = -1;
-    unsafe {
-        SetThreadPriority(GetCurrentThread(), BELOW_NORMAL);
-    }
-}
-
-#[cfg(not(windows))]
-fn yield_to_the_window() {}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StreamView {
@@ -464,9 +444,7 @@ impl FarPlan<'_> {
 }
 
 pub struct Streamer {
-    shared: Arc<Shared>,
-    workers: Vec<JoinHandle<()>>,
-    results: mpsc::Receiver<Report>,
+    pool: Pool<World>,
     world: Option<Arc<World>>,
     chunks: FxHashMap<At, Arc<ChunkData>>,
     meshes: FxHashMap<At, ChunkMesh>,
@@ -481,41 +459,8 @@ pub struct Streamer {
 
 impl Streamer {
     pub fn new(threads: usize, wake_window: impl Fn() + Clone + Send + 'static) -> Self {
-        let shared = Arc::new(Shared::default());
-        let (sender, results) = mpsc::channel();
-        let workers = (0..threads.max(1))
-            .filter_map(|index| {
-                let (shared, sender) = (shared.clone(), sender.clone());
-                let wake_window = wake_window.clone();
-                std::thread::Builder::new()
-                    .name(format!("mcseedr-world-{index}"))
-                    .spawn(move || {
-                        yield_to_the_window();
-                        while let Some((world, epoch, task)) = shared.next() {
-                            let started = Instant::now();
-                            let done = catch_unwind(AssertUnwindSafe(|| world.run(&task)))
-                                .unwrap_or_else(|_| {
-                                    Err(format!("the world generator failed at {:?}", task.job))
-                                });
-                            let report = Report {
-                                epoch,
-                                job: task.job,
-                                millis: started.elapsed().as_secs_f32() * 1000.0,
-                                done,
-                            };
-                            if sender.send(report).is_err() {
-                                break;
-                            }
-                            wake_window();
-                        }
-                    })
-                    .ok()
-            })
-            .collect();
         Self {
-            shared,
-            workers,
-            results,
+            pool: Pool::new("world", threads, wake_window),
             world: None,
             chunks: FxHashMap::default(),
             meshes: FxHashMap::default(),
@@ -537,6 +482,15 @@ impl Streamer {
         self.reset(None);
     }
 
+    pub fn rest(&mut self) {
+        self.pool.assign(Vec::new());
+        self.planned = None;
+    }
+
+    pub fn world(&self) -> Option<&Arc<World>> {
+        self.world.as_ref()
+    }
+
     fn reset(&mut self, world: Option<Arc<World>>) {
         self.world = world.clone();
         self.chunks.clear();
@@ -547,14 +501,10 @@ impl Streamer {
         self.planned = None;
         self.drawn = Arc::default();
         self.status = StreamStatus {
-            workers: self.workers.len(),
+            workers: self.pool.size(),
             ..StreamStatus::default()
         };
-        let mut queue = self.shared.lock();
-        queue.world = world;
-        queue.epoch += 1;
-        queue.tasks.clear();
-        queue.running.clear();
+        self.pool.begin(world);
     }
 
     pub fn update(&mut self, view: StreamView) -> &StreamStatus {
@@ -568,16 +518,11 @@ impl Streamer {
     }
 
     fn collect(&mut self) -> bool {
-        let reports: Vec<Report> = self.results.try_iter().collect();
+        let reports = self.pool.collect();
         if reports.is_empty() {
             return false;
         }
-        let mut queue = self.shared.lock();
         for report in reports {
-            if report.epoch != queue.epoch {
-                continue;
-            }
-            queue.running.remove(&report.job);
             let average = match report.job {
                 Job::Chunks(..) => &mut self.status.chunk_ms,
                 Job::Mesh(..) => &mut self.status.mesh_ms,
@@ -629,12 +574,7 @@ impl Streamer {
         self.plan_far(&view, look, &mut tasks);
         tasks.sort_unstable_by(|a, b| b.rank.total_cmp(&a.rank));
 
-        let mut queue = self.shared.lock();
-        tasks.retain(|task| !queue.running.contains(&task.job));
-        self.status.queued = tasks.len() + queue.running.len();
-        queue.tasks = tasks;
-        drop(queue);
-        self.shared.wake.notify_all();
+        self.status.queued = self.pool.assign(tasks);
 
         let near = self.meshes.iter().map(|(at, entry)| RenderChunk {
             id: mesh_id(0, at.0, at.1),
@@ -878,21 +818,11 @@ impl Streamer {
     }
 }
 
-impl Drop for Streamer {
-    fn drop(&mut self) {
-        self.shared.lock().closing = true;
-        self.shared.wake.notify_all();
-        for worker in self.workers.drain(..) {
-            let _ = worker.join();
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use mcseedr_core::Edition;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn view(center: ChunkPos, radius: i32, far_range: Option<i32>) -> StreamView {
         let at = [

@@ -10,6 +10,7 @@ mod panels_display;
 mod panels_world;
 mod photo_export;
 mod player;
+mod pool;
 mod saved_seeds;
 mod saved_spots;
 mod stream;

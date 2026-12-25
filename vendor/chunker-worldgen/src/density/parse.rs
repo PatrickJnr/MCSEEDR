@@ -28,6 +28,43 @@ fn noise_value_field(obj: &Value, name: &str) -> Result<f32> {
     noise_value(field(obj, name)?).with_context(|| format!("field `{name}`"))
 }
 
+fn islands_with_center() -> Value {
+    serde_json::json!({
+        "type": "minecraft:cache",
+        "input": {
+            "type": "minecraft:max",
+            "left": {
+                "type": "minecraft:slice",
+                "axis": "y",
+                "coordinate": 0,
+                "input": {
+                    "type": "minecraft:mul",
+                    "left": {
+                        "type": "minecraft:sub",
+                        "left": {
+                            "type": "minecraft:clamp",
+                            "input": {
+                                "type": "minecraft:sub",
+                                "left": 100.0,
+                                "right": {
+                                    "type": "minecraft:distance_to_point",
+                                    "metric": "euclidean",
+                                    "point": [0, 0, 0]
+                                }
+                            },
+                            "min": -100.0,
+                            "max": 80.0
+                        },
+                        "right": 8.0
+                    },
+                    "right": 0.0078125
+                }
+            },
+            "right": { "type": "minecraft:end_outer_islands" }
+        }
+    })
+}
+
 impl WorldgenRegistries {
     /// Parses a density function value (registry id string, number, or typed object).
     pub fn parse_density_function(&self, json: &Value) -> Result<Df> {
@@ -114,7 +151,8 @@ impl WorldgenRegistries {
                 shift_y: self.df_field_or_zero(obj, "shift_y")?,
                 shift_z: self.df_field_or_zero(obj, "shift_z")?,
             },
-            "end_outer_islands" | "end_islands" => D::EndIslands,
+            "end_outer_islands" => D::EndIslands,
+            "end_islands" => return self.parse_density_function(&islands_with_center()),
             "distance_to_point" => {
                 let p = field(obj, "point")?
                     .as_array()

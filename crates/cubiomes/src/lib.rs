@@ -1,6 +1,8 @@
 use mcseedr_core::{
-    BiomeId, BiomeInfo, Dimension, Seed, StructureConfig, StructureKind, VersionEntry, WorldPos,
+    BiomeId, BiomeInfo, Dimension, Edition, Seed, StructureConfig, StructureKind, VersionEntry,
+    WorldPos, for_edition,
 };
+use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_uchar, c_uint};
 use std::ptr::NonNull;
@@ -210,6 +212,25 @@ pub fn biome_color(biome: BiomeId) -> [u8; 3] {
         table
     });
     colors[id as usize]
+}
+
+pub fn biome_color_by_name(name: &str) -> Option<[u8; 3]> {
+    static COLORS: OnceLock<HashMap<String, [u8; 3]>> = OnceLock::new();
+    let colors = COLORS.get_or_init(|| {
+        let newest = for_edition(Edition::Java)
+            .filter_map(mc_id_for_version)
+            .max();
+        let newest = newest.unwrap_or_default();
+        (0..256)
+            .rev()
+            .map(|id| {
+                let name = c_string(unsafe { mcseedr_biome_name(newest, id) });
+                (name, biome_color(BiomeId(id)))
+            })
+            .collect()
+    });
+    let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    colors.get(name).copied()
 }
 
 pub fn biome_info(version: &VersionEntry, biome: BiomeId) -> BiomeInfo {
@@ -634,6 +655,19 @@ mod tests {
 
     fn entry(id: &str) -> &'static VersionEntry {
         find(Edition::Java, id).unwrap()
+    }
+
+    #[test]
+    fn biome_names_lead_to_the_same_colors_as_ids() {
+        assert_eq!(
+            biome_color_by_name("minecraft:plains"),
+            Some(biome_color(BiomeId(1)))
+        );
+        assert_eq!(
+            biome_color_by_name("pale_garden"),
+            Some(biome_color(BiomeId(186)))
+        );
+        assert_eq!(biome_color_by_name("minecraft:not_a_biome"), None);
     }
 
     #[test]

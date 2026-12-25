@@ -55,68 +55,92 @@ pub struct NoiseGeneratorSettings {
     pub legacy_random_source: bool,
 }
 
-fn expand_slides(value: &Value, min_y: i32, height: i32) -> Value {
-    match value {
-        Value::Object(map) => {
-            let ty = map.get("type").and_then(Value::as_str).unwrap_or("");
-            if ty == "slide" || ty.ends_with(":slide") {
-                let input = map
-                    .get("argument")
-                    .or_else(|| map.get("input"))
-                    .map(|v| expand_slides(v, min_y, height))
-                    .unwrap_or(Value::Null);
-                let top = min_y + height;
-                let bottom = serde_json::json!({
-                    "type": "minecraft:y_clamped_gradient",
-                    "from_value": 0.0,
-                    "from_y": min_y,
-                    "to_value": 1.0,
-                    "to_y": min_y + 24
-                });
-                let top_gradient = serde_json::json!({
-                    "type": "minecraft:y_clamped_gradient",
-                    "from_value": 1.0,
-                    "from_y": top - 80,
-                    "to_value": 0.0,
-                    "to_y": top - 64
-                });
-                let inner = serde_json::json!({
-                    "type": "minecraft:add",
-                    "argument1": -0.1171875,
-                    "argument2": {
-                        "type": "minecraft:add",
-                        "argument1": -0.078125,
-                        "argument2": {
-                            "type": "minecraft:mul",
-                            "argument1": top_gradient,
-                            "argument2": {
-                                "type": "minecraft:add",
-                                "argument1": 0.078125,
-                                "argument2": input
-                            }
-                        }
-                    }
-                });
-                return serde_json::json!({
-                    "type": "minecraft:add",
-                    "argument1": 0.1171875,
-                    "argument2": {
-                        "type": "minecraft:mul",
-                        "argument1": bottom,
-                        "argument2": inner
-                    }
-                });
+fn slide_side(noise: &Value, name: &str) -> Option<(f64, i32, i32)> {
+    let side = noise.get(name)?;
+    let whole = |value: &Value, name: &str| Some(value.get(name)?.as_i64()? as i32);
+    let (size, offset) = (whole(side, "size")?, whole(side, "offset")?);
+    let cell = whole(noise, "size_vertical")? * 4;
+    let target = side.get("target")?.as_f64()?;
+    (size > 0).then_some((target, offset * cell, (offset + size) * cell))
+}
+
+fn slide_toward(density: Value, target: f64, from: (i32, f64), to: (i32, f64)) -> Value {
+    serde_json::json!({
+        "type": "minecraft:add",
+        "argument1": target,
+        "argument2": {
+            "type": "minecraft:mul",
+            "argument1": {
+                "type": "minecraft:y_clamped_gradient",
+                "from_y": from.0,
+                "from_value": from.1,
+                "to_y": to.0,
+                "to_value": to.1
+            },
+            "argument2": {
+                "type": "minecraft:add",
+                "argument1": -target,
+                "argument2": density
             }
-            Value::Object(
-                map.iter()
-                    .map(|(k, v)| (k.clone(), expand_slides(v, min_y, height)))
-                    .collect(),
-            )
+        }
+    })
+}
+
+fn own_base_noise(name: &str, noise: &Value) -> Option<Value> {
+    let number = |value: &Value, name: &str| value.get(name)?.as_f64();
+    let sampling = noise.get("sampling")?;
+    let width = number(noise, "size_horizontal")? * 4.0;
+    let height = number(noise, "size_vertical")? * 4.0;
+    let base = serde_json::json!({
+        "type": "minecraft:old_blended_noise",
+        "xz_scale": number(sampling, "xz_scale")? / width,
+        "y_scale": number(sampling, "y_scale")? / height,
+        "xz_factor": number(sampling, "xz_factor")?,
+        "y_factor": number(sampling, "y_factor")?,
+        "smear_scale_multiplier": height
+    });
+    let flat = number(noise.get("terrain_shaper")?, "factor") == Some(0.0);
+    match name {
+        "minecraft:overworld/sloped_cheese" if flat => Some(base),
+        "minecraft:end/sloped_cheese" => Some(serde_json::json!({
+            "type": "minecraft:add",
+            "argument1": { "type": "minecraft:end_islands" },
+            "argument2": base
+        })),
+        _ => None,
+    }
+}
+
+fn expand_old_router(value: &Value, noise: &Value, settings: &NoiseSettings) -> Value {
+    match value {
+        Value::String(name) => own_base_noise(name, noise).unwrap_or_else(|| value.clone()),
+        Value::Object(map) => {
+            let mut parts: serde_json::Map<String, Value> = map
+                .iter()
+                .map(|(key, part)| (key.clone(), expand_old_router(part, noise, settings)))
+                .collect();
+            let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
+            if kind.trim_start_matches("minecraft:") != "slide" {
+                return Value::Object(parts);
+            }
+            let mut density = parts
+                .remove("argument")
+                .or_else(|| parts.remove("input"))
+                .unwrap_or(Value::Null);
+            let floor = settings.min_y;
+            let roof = floor + settings.height;
+            if let Some((target, near, far)) = slide_side(noise, "top_slide") {
+                density = slide_toward(density, target, (roof - far, 1.0), (roof - near, 0.0));
+            }
+            if let Some((target, near, far)) = slide_side(noise, "bottom_slide") {
+                density = slide_toward(density, target, (floor + near, 0.0), (floor + far, 1.0));
+            }
+            density
         }
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|v| expand_slides(v, min_y, height))
+                .map(|part| expand_old_router(part, noise, settings))
                 .collect(),
         ),
         other => other.clone(),
@@ -154,15 +178,15 @@ impl WorldgenRegistries {
     }
 
     pub fn parse_noise_settings(&self, id: Identifier, json: &Value) -> Result<NoiseGeneratorSettings> {
-        let noise = field(json, "noise")?;
+        let noise_json = field(json, "noise")?;
         let noise = NoiseSettings {
-            min_y: i32_field(noise, "min_y")?,
-            height: i32_field(noise, "height")?,
+            min_y: i32_field(noise_json, "min_y")?,
+            height: i32_field(noise_json, "height")?,
         };
         if noise.height % 16 != 0 || noise.min_y % 16 != 0 {
             bail!("noise min_y/height must be multiples of 16");
         }
-        let r = expand_slides(field(json, "noise_router")?, noise.min_y, noise.height);
+        let r = expand_old_router(field(json, "noise_router")?, noise_json, &noise);
         let r = &r;
         let df = |name: &str| -> Result<Df> {
             self.parse_density_function(field(r, name)?)

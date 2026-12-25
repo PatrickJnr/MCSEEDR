@@ -361,6 +361,7 @@ mod tests {
                 .flat_map(|z| (-1..=side).map(move |x| (x, z)))
                 .map(|(x, z)| column(x, z))
                 .collect(),
+            biomes: Vec::new(),
         }
     }
 

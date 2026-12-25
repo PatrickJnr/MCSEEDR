@@ -324,7 +324,7 @@ impl McseedrApp {
         }
         let ticks = if self.animations { time * 20.0 } else { 0.0 };
         let mut end_flash = [0.0; 3];
-        if dimension == Dimension::End {
+        if dimension == Dimension::End && colors.end_flashes {
             let (strength, x, y) = end_flash_state(ticks.floor() as i64, ticks.fract() as f32);
             end_flash = [strength, x, y];
             for (light, flash) in sky.sky_light.iter_mut().zip(END_FLASH_LIGHT) {

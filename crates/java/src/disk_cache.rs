@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 18;
+pub const CHUNK_CACHE_REVISION: u32 = 19;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const FORMAT: u32 = 5;
+const FORMAT: u32 = 6;
+const MAX_PAYLOAD: u64 = 256 << 20;
 const HASH_START: u64 = 0xcbf29ce484222325;
 const OBSOLETE_FOLDERS: [&str; 3] = ["atlas-cache", "entity-captures", "mesh-cache"];
 const MAX_STRING: usize = 1 << 20;
@@ -95,12 +96,16 @@ fn header() -> [u8; 12] {
     header
 }
 
-fn unseal(bytes: &[u8]) -> Option<&[u8]> {
+fn unseal(bytes: &[u8]) -> Option<Vec<u8>> {
     let mut reader = Reader::new(bytes.strip_prefix(&header())?);
-    let len = reader.u64()?;
+    let len = reader.u64().filter(|len| *len <= MAX_PAYLOAD)?;
     let checksum = reader.u64()?;
-    let payload = reader.take(reader.remaining())?;
-    (payload.len() as u64 == len && fnv_bytes(HASH_START, payload) == checksum).then_some(payload)
+    let packed = reader.take(reader.remaining())?;
+    if fnv_bytes(HASH_START, packed) != checksum {
+        return None;
+    }
+    let payload = lz4_flex::block::decompress(packed, len as usize).ok()?;
+    (payload.len() as u64 == len).then_some(payload)
 }
 
 fn is_cache_file(path: &Path) -> bool {
@@ -145,11 +150,12 @@ impl ChunkDiskCache {
         let Some(path) = self.path_for(key, extension) else {
             return;
         };
-        let mut bytes = Vec::with_capacity(payload.len() + 28);
+        let packed = lz4_flex::block::compress(payload);
+        let mut bytes = Vec::with_capacity(packed.len() + 28);
         bytes.extend_from_slice(&header());
         bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&fnv_bytes(HASH_START, payload).to_le_bytes());
-        bytes.extend_from_slice(payload);
+        bytes.extend_from_slice(&fnv_bytes(HASH_START, &packed).to_le_bytes());
+        bytes.extend_from_slice(&packed);
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let temp = path.with_extension(format!("{}.{counter}.tmp", std::process::id()));
         let _ = fs::create_dir_all(path.parent().unwrap_or(&self.root));
@@ -164,7 +170,7 @@ impl ChunkDiskCache {
 
     pub fn load(&self, key: &str) -> Option<ChunkData> {
         let bytes = fs::read(self.path_for(key, "mcc")?).ok()?;
-        decode_chunk(unseal(&bytes)?)
+        decode_chunk(&unseal(&bytes)?)
     }
 
     pub fn store(&self, key: &str, chunk: &ChunkData) {
@@ -173,7 +179,8 @@ impl ChunkDiskCache {
 
     pub fn load_structures(&self, key: &str) -> Option<Vec<StructureLocation>> {
         let bytes = fs::read(self.path_for(key, "msc")?).ok()?;
-        let mut input = Reader::new(unseal(&bytes)?);
+        let payload = unseal(&bytes)?;
+        let mut input = Reader::new(&payload);
         let count = input.len(MAX_ENTRIES)?;
         let mut locations = Vec::with_capacity(count.min(input.remaining() / 16));
         for _ in 0..count {

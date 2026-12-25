@@ -1,6 +1,7 @@
 mod disk_cache;
 mod environment;
 mod far;
+mod structures;
 mod textures;
 
 pub use disk_cache::{
@@ -8,6 +9,7 @@ pub use disk_cache::{
     chunk_cache_key, jar_fingerprint, structure_cache_key,
 };
 pub use environment::EnvironmentColors;
+pub use structures::ChunkArea;
 pub use textures::{
     BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, entity_texture_path,
     equipment_texture_path, legacy_block_name, load_entity_variants,
@@ -1873,307 +1875,6 @@ impl Java263Generator {
         self.extract_chunk(&mut chunk, chunk_x, chunk_z)
     }
 
-    pub fn find_structures(
-        &self,
-        kind: StructureKind,
-        center_x: f64,
-        center_z: f64,
-        radius: f64,
-        min_distance: f64,
-        limit: usize,
-    ) -> Result<Vec<StructureLocation>> {
-        if let Some(note) = kind.non_structure_note() {
-            bail!(note);
-        }
-        if !center_x.is_finite()
-            || !center_z.is_finite()
-            || !radius.is_finite()
-            || !min_distance.is_finite()
-        {
-            bail!("structure search inputs must be finite numbers");
-        }
-        if limit == 0 || radius < 0.0 {
-            return Ok(Vec::new());
-        }
-        let center_cx_f = (center_x / 16.0).floor();
-        let center_cz_f = (center_z / 16.0).floor();
-        let radius_chunks_f = (radius / 16.0).ceil().max(0.0);
-        if !(-100_000_000.0..=100_000_000.0).contains(&center_cx_f)
-            || !(-100_000_000.0..=100_000_000.0).contains(&center_cz_f)
-            || radius_chunks_f > 2_000_000.0
-        {
-            bail!("structure search area is outside the supported range");
-        }
-        let center_cx = center_cx_f as i32;
-        let center_cz = center_cz_f as i32;
-        let radius_chunks = radius_chunks_f as i32;
-        if kind.is_world_spawn() {
-            let spawn = self.world_spawn()?;
-            let x = i64::from(spawn.x);
-            let z = i64::from(spawn.z);
-            let distance = {
-                let dx = x as f64 - center_x;
-                let dz = z as f64 - center_z;
-                (dx * dx + dz * dz).sqrt()
-            };
-            if distance > radius || distance < min_distance || limit == 0 {
-                return Ok(Vec::new());
-            }
-            return Ok(vec![StructureLocation {
-                kind,
-                id: "world_spawn".to_string(),
-                x,
-                y: i64::from(spawn.y),
-                z,
-                distance,
-            }]);
-        }
-        let Some(structures) = &self.structures else {
-            return Ok(Vec::new());
-        };
-        let registry = &structures.registry;
-        let possible = self.generator.biome_source.possible_biomes();
-        let matching: HashSet<usize> = registry
-            .structures
-            .iter()
-            .enumerate()
-            .filter(|(_, structure)| structure_family_matches(kind, structure.id.path()))
-            .filter(|(_, structure)| structure.biomes.iter().any(|b| possible.contains(b)))
-            .map(|(index, _)| index)
-            .collect();
-        if matching.is_empty() {
-            bail!(
-                "the loaded jar has no {} structure for this dimension",
-                kind.label()
-            );
-        }
-        let mut candidates: HashSet<(i32, i32)> = HashSet::new();
-        let mut grid_cells = 0usize;
-        for (set_index, set) in registry.sets.iter().enumerate() {
-            if !set
-                .structures
-                .iter()
-                .any(|(structure, _)| matching.contains(structure))
-            {
-                continue;
-            }
-            match &set.placement.kind {
-                PlacementKind::RandomSpread { spacing, .. } => {
-                    let spacing = (*spacing).max(1);
-                    let min_gx = (center_cx - radius_chunks).div_euclid(spacing);
-                    let max_gx = (center_cx + radius_chunks).div_euclid(spacing);
-                    let min_gz = (center_cz - radius_chunks).div_euclid(spacing);
-                    let max_gz = (center_cz + radius_chunks).div_euclid(spacing);
-                    let cells = i64::from(max_gx - min_gx + 1)
-                        .checked_mul(i64::from(max_gz - min_gz + 1))
-                        .unwrap_or(i64::MAX);
-                    let cells = usize::try_from(cells).unwrap_or(usize::MAX);
-                    grid_cells = grid_cells.saturating_add(cells);
-                    if grid_cells > 2_500_000 {
-                        bail!("search area is too large; reduce the radius");
-                    }
-                    for gz in min_gz..=max_gz {
-                        for gx in min_gx..=max_gx {
-                            let Some((cx, cz)) = set.placement.potential_chunk(
-                                structures.seed,
-                                gx * spacing,
-                                gz * spacing,
-                            ) else {
-                                continue;
-                            };
-                            if structures.is_structure_chunk(&self.generator, set_index, cx, cz) {
-                                candidates.insert((cx, cz));
-                            }
-                        }
-                    }
-                }
-                PlacementKind::ConcentricRings { .. } => {
-                    if let Some(list) = structures.ring_positions(&self.generator).get(&set_index) {
-                        for &(cx, cz) in list {
-                            if (cx - center_cx).abs() <= radius_chunks + 32
-                                && (cz - center_cz).abs() <= radius_chunks + 32
-                            {
-                                candidates.insert((cx, cz));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let mut sites: Vec<StructureLocation> = Vec::new();
-        let mut seen: HashSet<(i64, i64, String)> = HashSet::new();
-        for (cx, cz) in candidates {
-            let starts = self.starts.starts(structures, &self.generator, cx, cz);
-            for start in starts.iter() {
-                if !matching.contains(&start.structure) {
-                    continue;
-                }
-                let center = start.bbox.center();
-                let x = center.x as i64;
-                let z = center.z as i64;
-                let id = structures.structure_id(start).to_string();
-                if !seen.insert((x, z, id.clone())) {
-                    continue;
-                }
-                let distance = {
-                    let dx = x as f64 - center_x;
-                    let dz = z as f64 - center_z;
-                    (dx * dx + dz * dz).sqrt()
-                };
-                if distance > radius || distance < min_distance {
-                    continue;
-                }
-                sites.push(StructureLocation {
-                    kind,
-                    id,
-                    x,
-                    y: center.y as i64,
-                    z,
-                    distance,
-                });
-            }
-        }
-        sites.sort_by(|a, b| {
-            a.distance
-                .partial_cmp(&b.distance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        sites.truncate(limit);
-        Ok(sites)
-    }
-
-    pub fn find_structure_attempts(
-        &self,
-        kind: StructureKind,
-        center_x: f64,
-        center_z: f64,
-        radius: f64,
-        limit: usize,
-    ) -> Result<Vec<StructureLocation>> {
-        if let Some(note) = kind.non_structure_note() {
-            bail!(note);
-        }
-        if !center_x.is_finite() || !center_z.is_finite() || !radius.is_finite() {
-            bail!("structure search inputs must be finite numbers");
-        }
-        if limit == 0 || radius < 0.0 {
-            return Ok(Vec::new());
-        }
-        if kind.is_world_spawn() {
-            return self.find_structures(kind, center_x, center_z, radius, 0.0, limit);
-        }
-        let center_cx_f = (center_x / 16.0).floor();
-        let center_cz_f = (center_z / 16.0).floor();
-        let radius_chunks_f = (radius / 16.0).ceil().max(0.0);
-        if !(-100_000_000.0..=100_000_000.0).contains(&center_cx_f)
-            || !(-100_000_000.0..=100_000_000.0).contains(&center_cz_f)
-            || radius_chunks_f > 2_000_000.0
-        {
-            bail!("structure search area is outside the supported range");
-        }
-        let center_cx = center_cx_f as i32;
-        let center_cz = center_cz_f as i32;
-        let radius_chunks = radius_chunks_f as i32;
-        let Some(structures) = &self.structures else {
-            return Ok(Vec::new());
-        };
-        let registry = &structures.registry;
-        let possible = self.generator.biome_source.possible_biomes();
-        let matching: HashSet<usize> = registry
-            .structures
-            .iter()
-            .enumerate()
-            .filter(|(_, structure)| structure_family_matches(kind, structure.id.path()))
-            .filter(|(_, structure)| structure.biomes.iter().any(|b| possible.contains(b)))
-            .map(|(index, _)| index)
-            .collect();
-        if matching.is_empty() {
-            bail!(
-                "the loaded jar has no {} structure for this dimension",
-                kind.label()
-            );
-        }
-        let mut candidates: HashSet<(i32, i32)> = HashSet::new();
-        let mut grid_cells = 0usize;
-        for (set_index, set) in registry.sets.iter().enumerate() {
-            if !set
-                .structures
-                .iter()
-                .any(|(structure, _)| matching.contains(structure))
-            {
-                continue;
-            }
-            match &set.placement.kind {
-                PlacementKind::RandomSpread { spacing, .. } => {
-                    let spacing = (*spacing).max(1);
-                    let min_gx = (center_cx - radius_chunks).div_euclid(spacing);
-                    let max_gx = (center_cx + radius_chunks).div_euclid(spacing);
-                    let min_gz = (center_cz - radius_chunks).div_euclid(spacing);
-                    let max_gz = (center_cz + radius_chunks).div_euclid(spacing);
-                    let cells = i64::from(max_gx - min_gx + 1)
-                        .checked_mul(i64::from(max_gz - min_gz + 1))
-                        .unwrap_or(i64::MAX);
-                    let cells = usize::try_from(cells).unwrap_or(usize::MAX);
-                    grid_cells = grid_cells.saturating_add(cells);
-                    if grid_cells > 2_500_000 {
-                        bail!("search area is too large; reduce the radius");
-                    }
-                    for gz in min_gz..=max_gz {
-                        for gx in min_gx..=max_gx {
-                            if let Some((cx, cz)) = set.placement.potential_chunk(
-                                structures.seed,
-                                gx * spacing,
-                                gz * spacing,
-                            ) {
-                                candidates.insert((cx, cz));
-                            }
-                        }
-                    }
-                }
-                PlacementKind::ConcentricRings { .. } => {
-                    if let Some(list) = structures.ring_positions(&self.generator).get(&set_index) {
-                        for &(cx, cz) in list {
-                            if (cx - center_cx).abs() <= radius_chunks + 32
-                                && (cz - center_cz).abs() <= radius_chunks + 32
-                            {
-                                candidates.insert((cx, cz));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let id = format!("minecraft:{}", kind.id());
-        let mut attempts: Vec<StructureLocation> = Vec::new();
-        for (cx, cz) in candidates {
-            let x = i64::from(cx) * 16 + 8;
-            let z = i64::from(cz) * 16 + 8;
-            let distance = {
-                let dx = x as f64 - center_x;
-                let dz = z as f64 - center_z;
-                (dx * dx + dz * dz).sqrt()
-            };
-            if distance > radius {
-                continue;
-            }
-            attempts.push(StructureLocation {
-                kind,
-                id: id.clone(),
-                x,
-                y: 0,
-                z,
-                distance,
-            });
-        }
-        attempts.sort_by(|a, b| {
-            a.distance
-                .partial_cmp(&b.distance)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        attempts.truncate(limit);
-        Ok(attempts)
-    }
-
     pub fn verify_structure_location(
         &self,
         kind: StructureKind,
@@ -3397,6 +3098,31 @@ mod tests {
     }
 
     #[test]
+    fn nether_and_end_keep_their_shape_in_every_version() {
+        let cache = default_cache_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        for version in [McVersion::V1_18_2, McVersion::V1_20_1, McVersion::V26_3] {
+            let id = version.id();
+            let jar = cache.join(id).join(format!("server-{id}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let end = data.clone().generator(seed, Dimension::End).unwrap();
+            let main_island = end.generate(0, 0).unwrap().surface_y(8, 8);
+            assert!(main_island.is_some_and(|y| (50..75).contains(&y)), "{id}");
+            let gap = end.generate(20, 0).unwrap().surface_y(8, 8);
+            assert!(gap.is_none_or(|y| y < 0), "{id} {gap:?}");
+            let nether = data.generator(seed, Dimension::Nether).unwrap();
+            let roof = nether.generate(0, 0).unwrap();
+            for y in [0, 127] {
+                let block = roof.block_at(8, y, 8).unwrap();
+                assert_eq!(block.name, "minecraft:bedrock", "{id} {y}");
+            }
+        }
+    }
+
+    #[test]
     fn real_chunk_voxels_carry_biome_and_block_tints() {
         let cache = default_cache_dir();
         let jar = cache.join("26.3").join("server-26.3.jar");
@@ -4611,7 +4337,7 @@ mod tests {
                 Dimension::End,
                 0,
                 0,
-                0xdfd9dcd0d57c2325,
+                0xcb6e78e4d3463555,
             ),
             (
                 "26.3",
