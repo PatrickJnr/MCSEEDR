@@ -1,5 +1,5 @@
 use mcseedr_core::AtlasMapping;
-pub(crate) use mcseedr_core::{AnimationClass, animation_class};
+pub(crate) use mcseedr_core::animation_class;
 
 #[derive(Clone, Copy)]
 pub(crate) struct TexturedPart {
@@ -2069,6 +2069,7 @@ pub(crate) fn face_uvs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcseedr_core::AnimationClass;
 
     #[test]
     fn mooshroom_model_uses_extracted_boxes_with_bounded_uvs() {

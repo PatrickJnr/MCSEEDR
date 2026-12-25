@@ -32,7 +32,7 @@ pub use voxel::{
     ENTITY_FLAG_BABY, ENTITY_FLAG_CHEST, ENTITY_FLAG_HIDE_DECOR, ENTITY_FLAG_SADDLE,
     ENTITY_FLAG_SHEARED, ENTITY_FLAG_TAME, ENTITY_FLAG_WALKING, ENTITY_KINDS,
     EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, FLUID_FALLING, ItemModel, ItemTransform,
-    LodColumn, LodTile, ModelOffset, ModelOption, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY,
+    LodColumn, LodLayer, LodTile, ModelOffset, ModelOption, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY,
     SimpleEntity, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER,
     TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource, animation_class,
     atlas_source_texel, block_model_code, block_model_count, block_model_state, entity_slot,

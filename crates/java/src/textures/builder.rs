@@ -1236,11 +1236,9 @@ impl Builder {
             let origin_x = col as usize * size;
             let origin_y = mcseedr_core::ENTITY_ATLAS_EXTRA_BASE_Y as usize + row as usize * size;
             let Some(bytes) = self.read_entity_png(path) else {
-                eprintln!("missing extra entity texture slot {slot}: {path}");
                 continue;
             };
             let Some((pixels, _, height)) = decode_png_fit(&bytes, size) else {
-                eprintln!("missing extra entity texture slot {slot}: {path} decode failed");
                 continue;
             };
             self.blit_sheet(origin_x, origin_y, size, &pixels);

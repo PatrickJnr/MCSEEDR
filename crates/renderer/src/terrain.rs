@@ -27,6 +27,9 @@ const SHORE_REACH: i32 = 4;
 const PLANT_SWAY: f32 = 100.0;
 const PORTAL: f32 = 50.0;
 const GATEWAY: f32 = 51.0;
+const RIM_DEPTH: i32 = 4;
+
+type Corners = [[f32; 3]; 4];
 
 type TintLayer = Box<[[u8; 3]; 256]>;
 type Sources<'a> = [Option<&'a dyn VoxelSource>; 9];
@@ -236,6 +239,49 @@ impl<'a> Terrain<'a> {
                 }
             }
         }
+        for face in SIDES {
+            (0..16).for_each(|index| self.rim(mesh, face, index));
+        }
+    }
+
+    fn rim(&self, mesh: &mut GpuChunkMesh, face: usize, index: i32) {
+        let [x, z] = match face {
+            0 => [15, index],
+            1 => [0, index],
+            4 => [index, 15],
+            _ => [index, 0],
+        };
+        let [next_x, _, next_z] = step([x, 0, z], face);
+        let full = |x, y, z| self.light.cell([x, y, z]).traits.occlusion == 0x3f;
+        let buried = |y: &i32| full(x, *y, z) && full(next_x, *y, next_z);
+        let mut heights = self.center.min_y()..=self.light.top();
+        let Some(top) = heights.rfind(buried) else {
+            return;
+        };
+        let (sky, glow) = self.light.levels([next_x, top + 1, next_z]);
+        let Some(voxel) = self.center.voxel(x, top, z).filter(|_| sky > 0) else {
+            return;
+        };
+        let depth = (1..RIM_DEPTH).take_while(|down| buried(&(top - down)));
+        let low = top - depth.count() as i32;
+        let corners = FACES[face].corners.map(|[cx, cy, cz]| {
+            let y = if cy > 0.5 { top + 1 } else { low };
+            [x as f32 + cx, y as f32, z as f32 + cz]
+        });
+        let tile = voxel.face_tiles[face];
+        let (uvs, [r, g, b]) = match &self.mapping {
+            Some(map) if tile != 0 => (map.tile_uv(tile), voxel.face_tint(face)),
+            Some(map) => (map.white_quad(), voxel.color),
+            None => (WHITE_QUAD, voxel.color),
+        };
+        let base = Vertex {
+            color: [r, g, b, 255],
+            light: f32::from(sky) / 15.0,
+            glow: f32::from(glow) / 15.0,
+            shade: [unit_byte(FACES[face].shade), 255, 0, 0],
+            ..Vertex::default()
+        };
+        mesh.push(false, quad(corners, uvs, base), false);
     }
 
     fn tint(&mut self, kind: u8, [x, y, z]: [i32; 3]) -> Option<[u8; 3]> {
@@ -621,7 +667,7 @@ impl<'a> Terrain<'a> {
             (None, None) => WHITE_QUAD[0],
         };
         let flow = self.fluid_flow(fluid, pos);
-        let mut quads: Vec<(usize, [[f32; 3]; 4], [[f32; 2]; 4])> = Vec::with_capacity(6);
+        let mut quads: Vec<(usize, Corners, [[f32; 2]; 4])> = Vec::with_capacity(6);
         if visible[UP] && !(lowest >= 1.0 && light.cell(step(pos, UP)).hides(UP)) {
             let corners = FACES[UP]
                 .corners

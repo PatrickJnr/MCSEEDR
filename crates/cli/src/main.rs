@@ -17,9 +17,10 @@ use mcseedr_java::{
     FluidKind, Java263Data, legacy_block_name, load_entity_variants, top_visible_y,
 };
 use mcseedr_renderer::{
-    EntityVariantTexture, GpuMeshOptions, LightingMode, OrbitCamera, RenderOptions, mesh_gpu_chunk,
-    render_entity_gallery, render_gpu_meshes, write_png,
+    EntityVariantTexture, Fog, GpuMeshOptions, Lightmap, OrbitCamera, RenderOptions,
+    mesh_gpu_chunk, model_version_key, render_entity_gallery, render_gpu_meshes, write_png,
 };
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -73,6 +74,52 @@ struct DataArgs {
     server_jar: Option<PathBuf>,
     #[arg(long)]
     allow_download: bool,
+}
+
+#[derive(Args, Debug, Clone)]
+struct RenderArgs {
+    #[arg(long)]
+    version: String,
+    #[arg(long, allow_hyphen_values = true)]
+    seed: String,
+    #[arg(long, default_value = "overworld")]
+    dimension: String,
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    chunk_x: i64,
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    chunk_z: i64,
+    #[arg(long, default_value_t = 3)]
+    chunk_radius: i64,
+    #[arg(long, default_value_t = 35.0, allow_hyphen_values = true)]
+    yaw: f64,
+    #[arg(long, default_value_t = 26.0, allow_hyphen_values = true)]
+    pitch: f64,
+    #[arg(long, default_value_t = 115.0)]
+    distance: f64,
+    #[arg(long, default_value_t = 60.0)]
+    fov: f64,
+    #[arg(long, default_value_t = 1280)]
+    width: u32,
+    #[arg(long, default_value_t = 720)]
+    height: u32,
+    #[arg(long, default_value_t = 90.0)]
+    fog_start: f64,
+    #[arg(long, default_value_t = 360.0)]
+    fog_end: f64,
+    #[arg(long, default_value_t = 6000.0)]
+    daytime: f64,
+    #[arg(long, default_value_t = 0.0)]
+    time: f64,
+    #[arg(long)]
+    animate: bool,
+    #[arg(long, allow_hyphen_values = true)]
+    cut_y: Option<i32>,
+    #[arg(long)]
+    out: PathBuf,
+    #[command(flatten)]
+    data: DataArgs,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand, Debug, Clone)]
@@ -240,48 +287,7 @@ enum Command {
         #[arg(long)]
         blocks: bool,
     },
-    Render {
-        #[arg(long)]
-        version: String,
-        #[arg(long, allow_hyphen_values = true)]
-        seed: String,
-        #[arg(long, default_value = "overworld")]
-        dimension: String,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
-        chunk_x: i64,
-        #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
-        chunk_z: i64,
-        #[arg(long, default_value_t = 3)]
-        chunk_radius: i64,
-        #[arg(long, default_value_t = 35.0)]
-        yaw: f64,
-        #[arg(long, default_value_t = 26.0)]
-        pitch: f64,
-        #[arg(long, default_value_t = 115.0)]
-        distance: f64,
-        #[arg(long, default_value_t = 60.0)]
-        fov: f64,
-        #[arg(long, default_value_t = 1280)]
-        width: u32,
-        #[arg(long, default_value_t = 720)]
-        height: u32,
-        #[arg(long, default_value_t = 90.0)]
-        fog_start: f64,
-        #[arg(long, default_value_t = 360.0)]
-        fog_end: f64,
-        #[arg(long, default_value_t = 0.0)]
-        time: f64,
-        #[arg(long)]
-        animate: bool,
-        #[arg(long, allow_hyphen_values = true)]
-        cut_y: Option<i32>,
-        #[arg(long)]
-        out: PathBuf,
-        #[command(flatten)]
-        data: DataArgs,
-        #[arg(long)]
-        json: bool,
-    },
+    Render(RenderArgs),
     ServerJar {
         #[command(flatten)]
         data: DataArgs,
@@ -1694,11 +1700,6 @@ fn load_data_textured(
     )
 }
 
-fn require_26_3(version_id: &str) -> Result<()> {
-    chunker_version(version_id)?;
-    Ok(())
-}
-
 fn chunk_json(chunk: &ChunkData) -> serde_json::Value {
     let range = chunk.surface_height_range();
     let center_y = chunk.surface_y(8, 8);
@@ -1747,7 +1748,6 @@ fn cmd_terrain(
     json: bool,
     blocks_dump: bool,
 ) -> Result<()> {
-    require_26_3(version_id)?;
     let seed = parse_java_seed(seed_text)?;
     let dimension = parse_dimension(dimension_text)?;
     let started = Instant::now();
@@ -1867,64 +1867,31 @@ fn terrain_accuracy(version_id: &str) -> &'static str {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cmd_render(
-    version_id: &str,
-    seed_text: &str,
-    dimension_text: &str,
-    chunk_x: i64,
-    chunk_z: i64,
-    chunk_radius: i64,
-    yaw: f64,
-    pitch: f64,
-    distance: f64,
-    fov: f64,
-    width: u32,
-    height: u32,
-    fog_start: f64,
-    fog_end: f64,
-    time: f64,
-    animate: bool,
-    cut_y: Option<i32>,
-    out: &Path,
-    client_jar: Option<&Path>,
-    jars_dir: Option<&Path>,
-    data: &DataArgs,
-    json: bool,
-) -> Result<()> {
-    require_26_3(version_id)?;
-    if !yaw.is_finite()
-        || !pitch.is_finite()
-        || !distance.is_finite()
-        || !fov.is_finite()
-        || !fog_start.is_finite()
-        || !fog_end.is_finite()
-        || !time.is_finite()
-    {
-        bail!(
-            "--yaw, --pitch, --distance, --fov, --fog-start, --fog-end and --time must be finite numbers"
-        );
+fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Path>) -> Result<()> {
+    let version = chunker_version(&args.version)?;
+    for (name, value) in [
+        ("yaw", args.yaw),
+        ("pitch", args.pitch),
+        ("distance", args.distance),
+        ("fov", args.fov),
+        ("fog-start", args.fog_start),
+        ("fog-end", args.fog_end),
+        ("daytime", args.daytime),
+        ("time", args.time),
+    ] {
+        if !value.is_finite() {
+            bail!("--{name} must be a finite number");
+        }
     }
-    let chunk_settle = if animate {
-        (time.max(0.0) as f32 / 0.7).clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    if !(0..=12).contains(&chunk_radius) {
+    let radius = args.chunk_radius;
+    if !(0..=12).contains(&radius) {
         bail!("--chunk-radius must be between 0 and 12");
     }
-    let min_cx = chunk_x
-        .checked_sub(chunk_radius + 1)
-        .ok_or_else(|| anyhow!("chunk_x is out of range"))?;
-    let max_cx = chunk_x
-        .checked_add(chunk_radius + 1)
-        .ok_or_else(|| anyhow!("chunk_x is out of range"))?;
-    let min_cz = chunk_z
-        .checked_sub(chunk_radius + 1)
-        .ok_or_else(|| anyhow!("chunk_z is out of range"))?;
-    let max_cz = chunk_z
-        .checked_add(chunk_radius + 1)
-        .ok_or_else(|| anyhow!("chunk_z is out of range"))?;
+    let center = (args.chunk_x, args.chunk_z);
+    if center.0.unsigned_abs().max(center.1.unsigned_abs()) > 1_875_000 {
+        bail!("--chunk-x and --chunk-z must stay inside the world border (1875000 chunks)");
+    }
+    let (width, height) = (args.width, args.height);
     if width == 0
         || height == 0
         || width > 8192
@@ -1935,242 +1902,188 @@ fn cmd_render(
             "image size must be between 1 and 8192 pixels per side and at most 40 million pixels"
         );
     }
-    let seed = parse_java_seed(seed_text)?;
-    let dimension = parse_dimension(dimension_text)?;
+    let seed = parse_java_seed(&args.seed)?;
+    let dimension = parse_dimension(&args.dimension)?;
     let started = Instant::now();
+    let jars_dir = jars_dir.map_or_else(default_jars_dir, Path::to_path_buf);
+    let client_jar = client_jar.map(Path::to_path_buf).or_else(|| {
+        client_jar_candidates(&args.version, &jars_dir)
+            .into_iter()
+            .find(|path| jar_file_ready(path))
+    });
     let textures = client_jar
+        .as_deref()
         .and_then(BlockTextures::load_from_client_jar)
-        .or_else(|| {
-            let dir = jars_dir
-                .map(Path::to_path_buf)
-                .unwrap_or_else(default_jars_dir);
-            BlockTextures::load_from_jars_dir(&dir, version_id)
-        })
         .or_else(BlockTextures::load);
-    let world = load_data_textured(data, version_id, textures.clone())?;
+    let world = load_data_textured(&args.data, &args.version, textures.clone())?;
     let generator = world.generator(seed, dimension)?;
-    let side = chunk_radius * 2 + 1;
-    let side_with_border = side + 2;
-    let mut chunks = Vec::with_capacity((side_with_border * side_with_border) as usize);
-    let mut chunk_indices: HashMap<(i64, i64), usize> = HashMap::new();
-    for cz in min_cz..=max_cz {
-        for cx in min_cx..=max_cx {
-            let index = chunks.len();
-            chunks.push(generator.generate(cx, cz)?);
-            chunk_indices.insert((cx, cz), index);
-        }
-    }
+    let around = |reach: i64| -> Vec<(i64, i64)> {
+        (-reach..=reach)
+            .flat_map(|dz| (-reach..=reach).map(move |dx| (center.0 + dx, center.1 + dz)))
+            .collect()
+    };
+    let chunks: HashMap<(i64, i64), ChunkData> = around(radius + 1)
+        .into_par_iter()
+        .map(|(x, z)| Ok(((x, z), generator.generate(x, z)?)))
+        .collect::<Result<_>>()?;
     let generation_seconds = started.elapsed().as_secs_f64();
-    let center = chunks
-        .iter()
-        .find(|chunk| chunk.position.x == chunk_x && chunk.position.z == chunk_z)
-        .ok_or_else(|| anyhow!("center chunk was not generated"))?;
-    let effective_cut = cut_y.or_else(|| (dimension == Dimension::Nether).then_some(100));
-    let visible_y = top_visible_y(center, effective_cut);
+
+    let cut = args
+        .cut_y
+        .or_else(|| (dimension == Dimension::Nether).then_some(100));
+    let middle = &chunks[&center];
+    let visible_y = top_visible_y(middle, cut);
     let target = [
-        chunk_x as f64 * 16.0 + 8.5,
+        center.0 as f64 * 16.0 + 8.5,
         visible_y as f64 + 4.0,
-        chunk_z as f64 * 16.0 + 8.5,
+        center.1 as f64 * 16.0 + 8.5,
     ];
-    let mut orbit = OrbitCamera::new(target, yaw, pitch, distance);
-    orbit.fov_y_deg = fov.clamp(15.0, 110.0);
-    let mesh_options = GpuMeshOptions {
-        max_y: effective_cut,
-        lod_step: 1,
+    let mut orbit = OrbitCamera::new(target, args.yaw, args.pitch, args.distance);
+    orbit.fov_y_deg = args.fov.clamp(15.0, 110.0);
+    let camera = orbit.camera();
+    let options = GpuMeshOptions {
+        max_y: cut,
         mapping: textures.as_ref().map(|entry| entry.atlas.mapping()),
-        lighting: LightingMode::Full15,
-        entity_variant: 0,
-        model_version: None,
-        anim_time: None,
+        smooth_lighting: true,
+        model_version: model_version_key(&args.version),
+        ..GpuMeshOptions::default()
     };
-    let mut meshes = Vec::with_capacity((side * side) as usize);
-    for cz in chunk_z - chunk_radius..=chunk_z + chunk_radius {
-        for cx in chunk_x - chunk_radius..=chunk_x + chunk_radius {
-            let source = |dx: i64, dz: i64| -> Option<&dyn VoxelSource> {
-                chunk_indices
-                    .get(&(cx + dx, cz + dz))
-                    .map(|&index| &chunks[index] as &dyn VoxelSource)
-            };
-            let sources: [Option<&dyn VoxelSource>; 9] = [
-                source(-1, -1),
-                source(0, -1),
-                source(1, -1),
-                source(-1, 0),
-                source(0, 0),
-                source(1, 0),
-                source(-1, 1),
-                source(0, 1),
-                source(1, 1),
-            ];
-            meshes.push(mesh_gpu_chunk(&sources, &mesh_options));
-        }
-    }
-    let vertices: usize = meshes
-        .iter()
-        .map(|mesh| mesh.opaque.vertices.len() + mesh.translucent.vertices.len())
-        .sum();
-    let triangles: usize = meshes.iter().map(|mesh| mesh.triangle_count()).sum();
-    let eye = orbit.eye();
-    let eye_x = eye[0].floor() as i32;
-    let eye_y = eye[1].floor() as i32;
-    let eye_z = eye[2].floor() as i32;
-    let eye_chunk = chunk_indices
-        .get(&(
-            i64::from(eye_x.div_euclid(16)),
-            i64::from(eye_z.div_euclid(16)),
-        ))
-        .map(|&index| &chunks[index]);
-    let underwater = eye_chunk.is_some_and(|chunk| {
-        chunk
-            .block_at(eye_x.rem_euclid(16), eye_y, eye_z.rem_euclid(16))
-            .is_some_and(|block| block.fluid == FluidKind::Water)
-    });
-    let eye_biome = eye_chunk.and_then(|chunk| {
-        chunk
-            .biome_at(eye_x.rem_euclid(16), eye_y, eye_z.rem_euclid(16))
-            .map(|biome| biome.name.clone())
-    });
-    let server_jar = data.server_jar.clone().unwrap_or_else(|| {
-        default_jars_dir()
-            .join(version_id)
-            .join(format!("server-{version_id}.jar"))
-    });
-    let environment = EnvironmentColors::load_server_jar(&server_jar).unwrap_or_default();
-    let center_biome = center
-        .biome_at(8, visible_y, 8)
-        .map(|biome| biome.name.clone());
-    let look_biome = eye_biome.as_deref().or(center_biome.as_deref());
-    let ambient_particle = look_biome
-        .and_then(|biome| environment.ambient_particle(biome))
-        .map(|(kind, probability)| {
-            let id = match kind {
-                "minecraft:crimson_spore" | "crimson_spore" => 1.0,
-                "minecraft:warped_spore" | "warped_spore" => 2.0,
-                "minecraft:ash" | "ash" => 3.0,
-                _ => 0.0,
-            };
-            [1.0, probability, id, 0.0]
+    let meshes: Vec<_> = around(radius)
+        .into_par_iter()
+        .map(|(x, z)| {
+            let near: [Option<&dyn VoxelSource>; 9] = std::array::from_fn(|index| {
+                let at = (x + index as i64 % 3 - 1, z + index as i64 / 3 - 1);
+                chunks.get(&at).map(|chunk| chunk as &dyn VoxelSource)
+            });
+            mesh_gpu_chunk(&near, &options)
         })
-        .unwrap_or([0.0; 4]);
-    let (render_fog_start, render_fog_end, underwater_fog) = if underwater {
-        let biome = look_biome.unwrap_or("plains");
-        let (water_start, water_end) = environment.water_fog_range(dimension, biome);
-        let color = environment.water_fog_color(dimension, biome);
-        (
-            f64::from(water_start),
-            f64::from(water_end),
-            [
-                (color[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-                (color[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-                (color[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-            ],
-        )
+        .collect();
+    let triangles: usize = meshes.iter().map(|mesh| mesh.triangle_count()).sum();
+
+    let eye = camera.eye.map(|value| value.floor() as i32);
+    let eye_chunk = chunks.get(&(
+        i64::from(eye[0].div_euclid(16)),
+        i64::from(eye[2].div_euclid(16)),
+    ));
+    let (eye_x, eye_z) = (eye[0].rem_euclid(16), eye[2].rem_euclid(16));
+    let underwater = eye_chunk
+        .and_then(|chunk| chunk.block_at(eye_x, eye[1], eye_z))
+        .is_some_and(|block| block.fluid == FluidKind::Water);
+    let biome = eye_chunk
+        .and_then(|chunk| chunk.biome_at(eye_x, eye[1], eye_z))
+        .or_else(|| middle.biome_at(8, visible_y, 8))
+        .map_or("minecraft:plains", |biome| biome.name.as_str());
+    let server_jar = args.data.server_jar.clone().or_else(|| {
+        server_jar_candidates(&args.version)
+            .into_iter()
+            .find(|path| jar_file_ready(path))
+    });
+    let environment =
+        EnvironmentColors::open(version, server_jar.as_deref(), client_jar.as_deref());
+    let sky = environment.sky_state(dimension, biome, (args.daytime / 24000.0) as f32, 0.0);
+    let bytes = |color: [f32; 3]| color.map(|channel| (channel * 255.0).round() as u8);
+    let fog = if underwater {
+        let (start, end) = environment.water_fog_range(dimension, biome);
+        Fog {
+            color: bytes(environment.water_fog_color(dimension, biome)),
+            start,
+            end,
+        }
     } else {
-        (fog_start, fog_end, [5, 5, 51])
+        Fog {
+            color: bytes(sky.fog_color),
+            start: args.fog_start as f32,
+            end: args.fog_end as f32,
+        }
     };
-    let flash_time = time.max(0.0) * 20.0;
-    let (end_flash_intensity, end_flash_x, end_flash_y) = mcseedr_renderer::end_flash_state(
-        flash_time.floor() as i64,
-        (flash_time - flash_time.floor()) as f32,
-    );
     let options = RenderOptions {
-        background: [135, 180, 235],
-        fog_start: render_fog_start,
-        fog_end: render_fog_end,
-        near: 0.05,
-        time: time.max(0.0) as f32,
-        animate,
-        chunk_settle,
-        underwater,
-        underwater_fog,
-        ambient_particle,
-        ..RenderOptions::default()
+        background: if underwater {
+            fog.color
+        } else {
+            bytes(sky.sky_color)
+        },
+        fog: Some(fog),
+        time: args.time.max(0.0) as f32,
+        animate: args.animate,
+        light: Lightmap {
+            ambient: sky.ambient_light,
+            sky: sky.sky_light,
+            block_tint: sky.block_light_tint,
+        },
     };
-    let meshing_started = Instant::now();
+    let drawing_started = Instant::now();
     let image = render_gpu_meshes(
         &meshes,
-        &orbit.camera(),
+        &camera,
         width as usize,
         height as usize,
         &options,
         textures.as_ref().map(|entry| &entry.atlas),
     );
-    let render_seconds = meshing_started.elapsed().as_secs_f64();
-    write_png(out, width, height, &image.rgb)?;
+    let render_seconds = drawing_started.elapsed().as_secs_f64();
+    write_png(&args.out, width, height, &image.rgb)?;
     let total_seconds = started.elapsed().as_secs_f64();
-    let camera = orbit.camera();
-    if json {
+    if args.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "version": version_id,
+                "version": args.version,
                 "seed": seed.signed(),
                 "dimension": dimension.id(),
                 "backend": "chunker-worldgen 0.2.1",
-                "chunks": side * side,
+                "chunks": meshes.len(),
                 "generated_chunks": chunks.len(),
-                "chunk_radius": chunk_radius,
-                "cut_y": effective_cut,
+                "chunk_radius": radius,
+                "cut_y": cut,
                 "triangles": triangles,
                 "render_triangles": {"opaque": image.opaque_triangles, "translucent": image.translucent_triangles},
-                "image": {"width": width, "height": height, "path": out.display().to_string()},
-                "camera": {"eye": [camera.eye[0], camera.eye[1], camera.eye[2]], "target": camera.target, "fov_y_deg": camera.fov_y_deg},
-                "time": time.max(0.0),
-                "animate": animate,
-                "chunk_settle": chunk_settle,
-                "end_flash": {"intensity": end_flash_intensity, "x_angle": end_flash_x, "y_angle": end_flash_y},
+                "image": {"width": width, "height": height, "path": args.out.display().to_string()},
+                "camera": {"eye": camera.eye, "target": camera.target, "fov_y_deg": camera.fov_y_deg},
+                "daytime": args.daytime,
+                "time": args.time.max(0.0),
+                "animate": args.animate,
                 "underwater": underwater,
-                "eye_biome": eye_biome,
-                "center_biome": center_biome,
-                "water_fog": underwater_fog,
-                "ambient_particle": ambient_particle,
+                "biome": biome,
+                "textures": textures.as_ref().map(|entry| entry.source.clone()),
                 "seconds": {"generation": generation_seconds, "render": render_seconds, "total": total_seconds},
-                "accuracy": if textures.is_some() { "Textured software render of real terrain, jar block models, cross plants, waterlogged blocks, full 15-level lighting and simple entity stand-ins." } else { "Software render of real terrain and jar block models with registry fallback colors, cross plants, full 15-level lighting and simple entity stand-ins; no Minecraft assets were found." },
             }))?
         );
-    } else {
-        println!(
-            "Java {version_id} terrain render | seed {} | {}",
-            seed.signed(),
-            dimension.label()
-        );
-        println!(
-            "generated {} chunks ({} rendered with border neighbours) in {generation_seconds:.2}s",
-            chunks.len(),
-            side * side
-        );
-        if let Some(limit) = effective_cut {
-            println!("cut: blocks above y={limit} are hidden");
-        }
-        println!(
-            "mesh: {} vertices, {} triangles; rendered {} opaque + {} translucent triangles in {render_seconds:.2}s",
-            vertices, triangles, image.opaque_triangles, image.translucent_triangles
-        );
-        println!(
-            "camera: eye ({:.1}, {:.1}, {:.1}) -> target ({:.1}, {:.1}, {:.1}), fov {:.0} deg",
-            camera.eye[0],
-            camera.eye[1],
-            camera.eye[2],
-            camera.target[0],
-            camera.target[1],
-            camera.target[2],
-            camera.fov_y_deg
-        );
-        println!(
-            "wrote {}x{} PNG to {} ({total_seconds:.2}s total)",
-            width,
-            height,
-            out.display()
-        );
-        if textures.is_some() {
-            println!(
-                "note: textured software render uses runtime Minecraft assets, jar block models, cross plants and full 15-level sky and block lighting"
-            );
-        } else {
-            println!(
-                "note: no Minecraft client textures were found; block models and plants are rendered with registry fallback colors"
-            );
-        }
+        return Ok(());
+    }
+    println!(
+        "Java {} terrain picture | seed {} | {}",
+        args.version,
+        seed.signed(),
+        dimension.label()
+    );
+    println!(
+        "made {} chunks, drew {} of them, in {generation_seconds:.2}s",
+        chunks.len(),
+        meshes.len()
+    );
+    if let Some(limit) = cut {
+        println!("cut: blocks above y={limit} are hidden");
+    }
+    println!(
+        "drew {} opaque + {} translucent of {triangles} triangles in {render_seconds:.2}s",
+        image.opaque_triangles, image.translucent_triangles
+    );
+    println!(
+        "camera: eye ({:.1}, {:.1}, {:.1}) -> target ({:.1}, {:.1}, {:.1}), fov {:.0} deg",
+        camera.eye[0],
+        camera.eye[1],
+        camera.eye[2],
+        camera.target[0],
+        camera.target[1],
+        camera.target[2],
+        camera.fov_y_deg
+    );
+    println!(
+        "wrote {width}x{height} PNG to {} ({total_seconds:.2}s total)",
+        args.out.display()
+    );
+    if textures.is_none() {
+        println!("note: no official client jar was found, so blocks have plain colors");
     }
     Ok(())
 }
@@ -2793,51 +2706,9 @@ fn run(cli: Cli) -> Result<()> {
         } => cmd_terrain(
             &version, &seed, &dimension, chunk_x, chunk_z, &data, json, blocks,
         ),
-        Command::Render {
-            version,
-            seed,
-            dimension,
-            chunk_x,
-            chunk_z,
-            chunk_radius,
-            yaw,
-            pitch,
-            distance,
-            fov,
-            width,
-            height,
-            fog_start,
-            fog_end,
-            time,
-            animate,
-            cut_y,
-            out,
-            data,
-            json,
-        } => cmd_render(
-            &version,
-            &seed,
-            &dimension,
-            chunk_x,
-            chunk_z,
-            chunk_radius,
-            yaw,
-            pitch,
-            distance,
-            fov,
-            width,
-            height,
-            fog_start,
-            fog_end,
-            time,
-            animate,
-            cut_y,
-            &out,
-            cli.client_jar.as_deref(),
-            cli.jars_dir.as_deref(),
-            &data,
-            json,
-        ),
+        Command::Render(args) => {
+            cmd_render(&args, cli.client_jar.as_deref(), cli.jars_dir.as_deref())
+        }
         Command::ServerJar { data } => cmd_server_jar(&data),
         Command::Textures {
             version,
@@ -2896,143 +2767,95 @@ fn cmd_cache(
     max_bytes: Option<u64>,
     json: bool,
 ) -> Result<()> {
-    let base = cache_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(default_cache_dir);
+    let base = cache_dir.map_or_else(default_cache_dir, Path::to_path_buf);
     let cache = ChunkDiskCache::new(&base, max_bytes.unwrap_or(DEFAULT_CHUNK_CACHE_BYTES));
-    let normalized = action.trim().to_ascii_lowercase();
-    let report = mcseedr_core::cache::report_with_cache_dir(&base);
-    match normalized.as_str() {
+    let mebibytes = |bytes: u64| bytes as f64 / 1_048_576.0;
+    let (value, text) = match action.trim().to_ascii_lowercase().as_str() {
         "stats" | "status" => {
-            let prune = cache.prune_stale();
-            let stats = cache.stats();
-            if json {
-                let categories: Vec<_> = report
-                    .categories
-                    .iter()
-                    .map(|item| {
-                        let (files, bytes) = if item.id == "chunk-cache" {
-                            (stats.files, stats.bytes)
-                        } else {
-                            (item.files, item.bytes)
-                        };
-                        serde_json::json!({
-                            "id": item.id,
-                            "label": item.label,
-                            "path": item.path.display().to_string(),
-                            "files": files,
-                            "bytes": bytes,
-                            "clearable": item.clearable,
-                            "protected": item.protected,
-                            "note": item.note,
-                        })
+            let report = mcseedr_core::cache::report(&base);
+            let categories: Vec<_> = report
+                .iter()
+                .map(|item| {
+                    serde_json::json!({
+                        "id": item.id,
+                        "label": item.label,
+                        "path": item.path.display().to_string(),
+                        "files": item.size.files,
+                        "bytes": item.size.bytes,
+                        "clearable": item.clearable,
+                        "note": item.note,
                     })
-                    .collect();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "path": cache.root().display().to_string(),
-                        "category": cache.root().display().to_string(),
-                        "files": stats.files,
-                        "bytes": stats.bytes,
-                        "limit_bytes": cache.max_bytes(),
-                        "pruned_files": prune.files,
-                        "pruned_bytes": prune.bytes,
-                        "categories": categories,
-                    }))?
-                );
-            } else {
-                println!(
-                    "Chunk cache {}: {} file(s), {:.1} MiB (limit {:.1} MiB); pruned {} stale file(s), {:.1} MiB",
-                    cache.root().display(),
-                    stats.files,
-                    stats.bytes as f64 / 1_048_576.0,
-                    cache.max_bytes() as f64 / 1_048_576.0,
-                    prune.files,
-                    prune.bytes as f64 / 1_048_576.0
-                );
-                for item in &report.categories {
-                    println!(
-                        "{:<22} {:>8.1} MiB  {:>6} files  {}{}",
+                })
+                .collect();
+            let lines: Vec<_> = report
+                .iter()
+                .map(|item| {
+                    format!(
+                        "{:<16}{:<26}{:>8.1} MiB {:>7} files  {}{}",
+                        item.id,
                         item.label,
-                        item.bytes as f64 / 1_048_576.0,
-                        item.files,
+                        mebibytes(item.size.bytes),
+                        item.size.files,
                         item.path.display(),
-                        if item.protected { "  (protected)" } else { "" }
-                    );
-                }
-            }
+                        if item.clearable { "" } else { "  (protected)" }
+                    )
+                })
+                .collect();
+            (
+                serde_json::json!({
+                    "path": base.display().to_string(),
+                    "limit_bytes": cache.max_bytes(),
+                    "categories": categories,
+                }),
+                lines.join("\n"),
+            )
         }
         "trim" | "prune" => {
             let stale = cache.prune_stale();
-            let stats = cache.trim();
-            let temp = mcseedr_core::cache::clean_autoplay_temp();
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "path": cache.root().display().to_string(),
-                        "files": stats.files,
-                        "bytes": stats.bytes,
-                        "limit_bytes": cache.max_bytes(),
-                        "stale_files_removed": stale.files,
-                        "stale_bytes_removed": stale.bytes,
-                        "autoplay_temp_files_removed": temp.files,
-                        "autoplay_temp_bytes_removed": temp.bytes,
-                        "protected": ["saved-data", "exports", "jars", "mappings"],
-                    }))?
-                );
-            } else {
-                println!(
-                    "Trimmed chunk cache {} to {} file(s), {:.1} MiB; removed {} stale file(s) and {} autoplay temp file(s); saved seeds, exports, jars and mappings kept",
+            let left = cache.trim();
+            (
+                serde_json::json!({
+                    "path": cache.root().display().to_string(),
+                    "files": left.files,
+                    "bytes": left.bytes,
+                    "limit_bytes": cache.max_bytes(),
+                    "stale_files_removed": stale.files,
+                    "stale_bytes_removed": stale.bytes,
+                }),
+                format!(
+                    "World cache {}: {} files, {:.1} MiB (limit {:.1} MiB); removed {} outdated files, {:.1} MiB",
                     cache.root().display(),
-                    stats.files,
-                    stats.bytes as f64 / 1_048_576.0,
+                    left.files,
+                    mebibytes(left.bytes),
+                    mebibytes(cache.max_bytes()),
                     stale.files,
-                    temp.files
-                );
-            }
+                    mebibytes(stale.bytes)
+                ),
+            )
         }
         "clear" | "reset" => {
             let chosen = category.unwrap_or("safe");
-            let cleaned = if cache_dir.is_some() {
-                mcseedr_core::cache::clear_cache_category_in(chosen, &base)
-                    .map_err(|err| anyhow!(err))?
-            } else {
-                mcseedr_core::cache::clear_category(chosen).map_err(|err| anyhow!(err))?
-            };
-            let cleared_path = match chosen.trim().to_ascii_lowercase().as_str() {
-                "jars" => mcseedr_core::cache::default_jars_dir(),
-                "mappings" => mcseedr_core::cache::default_mappings_dir(),
-                "version-cache" | "all" => default_cache_dir(),
-                "autoplay-temp" => mcseedr_core::cache::autoplay_temp_dir(),
-                "mesh-cache" => base.join("mesh-cache"),
-                "player-skins" => base.join("player-skins"),
-                _ => cache.root().to_path_buf(),
-            };
-            if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "path": cleared_path.display().to_string(),
-                        "category": chosen,
-                        "cleared": true,
-                        "files_removed": cleaned.files,
-                        "bytes_removed": cleaned.bytes,
-                        "protected": ["saved-data", "exports"],
-                    }))?
-                );
-            } else {
-                println!(
-                    "Cleared {} in {}: {} file(s), {:.1} MiB; saved seeds and exports kept",
-                    chosen,
-                    cleared_path.display(),
-                    cleaned.files,
-                    cleaned.bytes as f64 / 1_048_576.0
-                );
-            }
+            let cleared =
+                mcseedr_core::cache::clear(chosen, cache_dir).map_err(|err| anyhow!(err))?;
+            (
+                serde_json::json!({
+                    "category": chosen,
+                    "files_removed": cleared.files,
+                    "bytes_removed": cleared.bytes,
+                }),
+                format!(
+                    "Cleared {chosen}: {} files, {:.1} MiB; saved seeds and exports kept",
+                    cleared.files,
+                    mebibytes(cleared.bytes)
+                ),
+            )
         }
         other => bail!("unknown cache action {other}; use stats, trim or clear"),
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("{text}");
     }
     Ok(())
 }

@@ -80,11 +80,7 @@ impl Arena {
                     mapped_at_creation: false,
                 }),
                 room,
-                free: if count < room {
-                    vec![count..room]
-                } else {
-                    Vec::new()
-                },
+                free: (count < room).then_some(count..room).into_iter().collect(),
             };
             let index = self.pages.iter().position(Option::is_none);
             let index = index.unwrap_or(self.pages.len());
@@ -126,7 +122,8 @@ mod tests {
 
     #[test]
     fn freed_ranges_are_joined_and_used_again() {
-        let mut free = Vec::from([0..100]);
+        let mut free = Vec::new();
+        give(&mut free, 0..100);
         let spots: Vec<_> = [30, 20, 50]
             .map(|count| take(&mut free, count).unwrap())
             .into();
@@ -139,6 +136,7 @@ mod tests {
         give(&mut free, 30..50);
         assert_eq!(free, [0..50, 90..100]);
         give(&mut free, 50..90);
-        assert_eq!(free, Vec::from([0..100]));
+        assert_eq!(free.len(), 1);
+        assert_eq!(free[0], 0..100);
     }
 }

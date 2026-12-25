@@ -44,15 +44,9 @@ impl Gpu {
             let mut encoder = self
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-            let stats = self.renderer.render(
-                &self.device,
-                &self.queue,
-                &mut encoder,
-                SIZE,
-                view,
-                chunks,
-                None,
-            );
+            let stats =
+                self.renderer
+                    .render(&self.device, &self.queue, &mut encoder, view, chunks, None);
             assert!(stats.ready && stats.gpu_chunks == chunks.len());
             copied = self
                 .renderer
@@ -124,6 +118,7 @@ fn chunk(mesh: &GpuChunkMesh) -> RenderChunk {
 
 fn overview() -> FrameGlobals {
     FrameGlobals {
+        size: SIZE,
         camera: Camera::look_at([26.0, 74.0, 24.0], [7.0, 60.0, 8.0], 60.0),
         sun_angle: 0.6,
         moon_angle: 0.6 + std::f32::consts::PI,

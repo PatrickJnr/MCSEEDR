@@ -9,6 +9,7 @@ use wgpu::util::DeviceExt;
 const RIPPLE_SIZE: usize = 256;
 const RIPPLE_WAVES: usize = 72;
 const CLOUD_LEVELS: usize = 4;
+const COPY_ALIGNMENT: usize = 512;
 
 pub(super) struct Textures {
     atlas: wgpu::Texture,
@@ -260,6 +261,7 @@ impl Textures {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         atlas: Option<&AtlasImage>,
         time_ms: u64,
         animate: bool,
@@ -279,6 +281,8 @@ impl Textures {
         if self.atlas.size().width != ATLAS_SIZE {
             return replaced;
         }
+        let mut data = Vec::new();
+        let mut copies = Vec::new();
         for (animation, shown) in atlas.animations.iter().zip(&mut self.shown) {
             let wanted = animation.sample(time_ms, animate);
             if wanted == *shown {
@@ -288,12 +292,19 @@ impl Textures {
             let pixels = animation.blended(wanted.0, wanted.1);
             let mut rest = pixels.as_ref();
             for level in 0..ATLAS_MIP_LEVELS {
-                let ([width, height], data) = padded_sprite(animation.size, level, rest);
+                let ([width, height], sprite) = padded_sprite(animation.size, level, rest);
                 let taken = animation.size.map(|side| (side >> level).max(1));
                 rest = &rest[(taken[0] * taken[1] * 4) as usize..];
                 let cell = ATLAS_CELL >> level;
                 let tile = u32::from(animation.tile);
-                queue.write_texture(
+                let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+                data.resize(data.len().next_multiple_of(COPY_ALIGNMENT), 0);
+                copies.push((
+                    wgpu::TexelCopyBufferLayout {
+                        offset: data.len() as u64,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.atlas,
                         mip_level: level,
@@ -304,18 +315,30 @@ impl Textures {
                         },
                         aspect: wgpu::TextureAspect::All,
                     },
-                    &data,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(width * 4),
-                        rows_per_image: None,
-                    },
                     wgpu::Extent3d {
                         width,
                         height,
                         depth_or_array_layers: 1,
                     },
-                );
+                ));
+                for texels in sprite.chunks_exact(width as usize * 4) {
+                    data.extend_from_slice(texels);
+                    data.resize(data.len().next_multiple_of(row as usize), 0);
+                }
+            }
+        }
+        if !copies.is_empty() {
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("animated sprites"),
+                contents: &data,
+                usage: wgpu::BufferUsages::COPY_SRC,
+            });
+            for (layout, target, size) in copies {
+                let source = wgpu::TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout,
+                };
+                encoder.copy_buffer_to_texture(source, target, size);
             }
         }
         replaced

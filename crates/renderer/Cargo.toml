@@ -11,6 +11,7 @@ bytemuck.workspace = true
 mcseedr-core.workspace = true
 png.workspace = true
 rayon.workspace = true
+rustc-hash.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "dx12"] }

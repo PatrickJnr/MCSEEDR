@@ -69,6 +69,7 @@ pub struct Motes {
 
 #[derive(Clone, Debug)]
 pub struct FrameGlobals {
+    pub size: [u32; 2],
     pub camera: Camera,
     pub ortho_half_height: Option<f64>,
     pub near: f64,
@@ -105,6 +106,7 @@ pub struct FrameGlobals {
 impl Default for FrameGlobals {
     fn default() -> Self {
         Self {
+            size: [1280, 720],
             camera: Camera::look_at([0.0, 80.0, 0.0], [0.0, 80.0, 1.0], 70.0),
             ortho_half_height: None,
             near: 0.08,
@@ -529,7 +531,7 @@ impl Frame {
         let flag = |on: bool, value: f32| if on { value } else { 0.0 };
         let submerged = view.water_surface.is_some();
         let haze = match view.dimension {
-            Dimension::Overworld => 0.00055 + 0.0034 * rain,
+            Dimension::Overworld => 0.0004 + 0.0034 * rain,
             Dimension::Nether => 0.0050,
             Dimension::End => 0.0010,
         };

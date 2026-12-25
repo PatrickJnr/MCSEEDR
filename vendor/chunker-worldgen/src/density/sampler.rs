@@ -921,9 +921,9 @@ impl Sampler {
                 ..
             } => {
                 let (cxz, cy) = (*cell_xz, *cell_y);
-                if (vol.step_x == cxz || vol.size_x == 1)
-                    && (vol.step_y == cy || vol.size_y == 1)
-                    && (vol.step_z == cxz || vol.size_z == 1)
+                if (floor_mod(vol.step_x, cxz) == 0 || vol.size_x == 1)
+                    && (floor_mod(vol.step_y, cy) == 0 || vol.size_y == 1)
+                    && (floor_mod(vol.step_z, cxz) == 0 || vol.size_z == 1)
                     && floor_mod(vol.min_x, cxz) == 0
                     && floor_mod(vol.min_y, cy) == 0
                     && floor_mod(vol.min_z, cxz) == 0

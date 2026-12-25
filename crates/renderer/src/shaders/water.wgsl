@@ -46,7 +46,7 @@ fn vs_water(in: BlockVertex) -> WaterSurface {
     let kind = u32(in.light.z * 255.0 + 0.5);
     var rel = in.position + in.place.xyz;
     let depth = in.shade.z * 16.0;
-    if (kind == KIND_WATER_TOP) {
+    if ((kind & (KIND_FAR - 1u)) == KIND_WATER_TOP) {
         rel.y = rel.y + swell(world_xz(rel)).x * swell_scale(depth, in.shade.w, rel);
     }
     out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
@@ -155,7 +155,7 @@ fn foam_web(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
-    let texel = sprite(in.uv);
+    let texel = select(sprite(in.uv), vec4<f32>(0.72), in.kind >= KIND_FAR);
     let p = world_xz(in.rel);
     let dx = dpdx(p);
     let dy = dpdy(p);
@@ -165,7 +165,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     }
     let view = view_ray(in.rel);
     let ray = view.xyz;
-    let top = in.kind == KIND_WATER_TOP;
+    let top = (in.kind & (KIND_FAR - 1u)) == KIND_WATER_TOP;
     let from_below = top && ray.y > 0.0;
     let current = clamp(length(in.flow), 0.0, 1.0);
     let drift = p - in.flow * globals.time.x * 1.1;

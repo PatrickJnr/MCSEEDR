@@ -130,8 +130,8 @@ impl LightVolume {
             let base = slot / 3 * 16 * GRID + slot % 3 * 16;
             if let Some((blocks, cells)) = source.cell_palette() {
                 let remap: Vec<u16> = cells.into_iter().map(&mut index_of).collect();
-                for (row, layer) in blocks.chunks_exact(256).take(rows).enumerate() {
-                    for (z, line) in layer.chunks_exact(16).enumerate() {
+                for (row, layer) in blocks.as_chunks::<256>().0.iter().take(rows).enumerate() {
+                    for (z, line) in layer.as_chunks::<16>().0.iter().enumerate() {
                         let start = row * LAYER + base + z * GRID;
                         for (target, block) in self.cells[start..start + 16].iter_mut().zip(line) {
                             *target = remap.get(*block as usize).copied().unwrap_or(0);

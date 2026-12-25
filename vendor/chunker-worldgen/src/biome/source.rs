@@ -234,6 +234,54 @@ impl BiomeSource {
         }
     }
 
+    pub fn surface_grid(
+        &self,
+        climate: &ClimateSampler,
+        ctx: &mut SamplerContext,
+        min_x: i32,
+        min_z: i32,
+        side: i32,
+        step: i32,
+    ) -> Vec<BiomeId> {
+        let quart = |i: i32, min: i32| (min + i * step) >> 2;
+        let BiomeSource::MultiNoise(list) = self else {
+            let mut biome = |x: i32, z: i32| {
+                self.noise_biome(climate, ctx, quart(x, min_x), 16, quart(z, min_z))
+            };
+            return (0..side * side).map(|i| biome(i % side, i / side)).collect();
+        };
+        let stride = (step >> 2).max(1);
+        let count = |min: i32| (quart(side - 1, min) - quart(0, min)) / stride + 1;
+        let vol = DensityVolume::new(
+            count(min_x),
+            1,
+            count(min_z),
+            quart(0, min_x) << 2,
+            0,
+            quart(0, min_z) << 2,
+            stride << 2,
+            1,
+            stride << 2,
+        );
+        let mut sample = |sampler: &SamplerRef| {
+            let mut values = vec![0.0f32; vol.size()];
+            sampler.sample_volume(ctx, &mut values, &vol);
+            values
+        };
+        let t = sample(&climate.temperature);
+        let h = sample(&climate.humidity);
+        let c = sample(&climate.continentalness);
+        let e = sample(&climate.erosion);
+        let w = sample(&climate.weirdness);
+        let found: Vec<BiomeId> = (0..vol.size())
+            .map(|i| *list.find_value(&TargetPoint::new(t[i], h[i], c[i], e[i], 0.0, w[i])))
+            .collect();
+        let at = |i: i32, min: i32| (quart(i, min) - quart(0, min)) / stride;
+        (0..side * side)
+            .map(|i| found[vol.index(at(i % side, min_x), 0, at(i / side, min_z))])
+            .collect()
+    }
+
     /// `BiomeSource.possibleBiomes()`.
     pub fn possible_biomes(&self) -> Vec<BiomeId> {
         let mut out: Vec<BiomeId> = match self {

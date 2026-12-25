@@ -1,21 +1,22 @@
 use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, StructureLocation};
+use mcseedr_core::cache::{CacheSize, remove_folder};
 use mcseedr_core::{
     BannerInfo, BannerPattern, BlockModel, BlockTraits, ChunkPos, Dimension, ModelOffset,
     ModelQuad, NO_FACE, Seed, SimpleEntity, StructureKind,
 };
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 pub const CHUNK_CACHE_REVISION: u32 = 18;
-pub const MESH_CACHE_REVISION: u32 = 5;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const MESH_MAGIC: &[u8; 4] = b"MCM1";
 const FORMAT: u32 = 5;
-const MESH_FORMAT: u32 = 1;
+const HASH_START: u64 = 0xcbf29ce484222325;
+const OBSOLETE_FOLDERS: [&str; 3] = ["atlas-cache", "entity-captures", "mesh-cache"];
 const MAX_STRING: usize = 1 << 20;
 const MAX_BLOCKS: usize = 4_000_000;
 const MAX_PALETTE: usize = 65_536;
@@ -25,17 +26,9 @@ const MAX_ENTRIES: usize = 1_000_000;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ChunkCacheStats {
-    pub files: u64,
-    pub bytes: u64,
-}
-
 #[derive(Clone, Debug)]
 pub struct ChunkDiskCache {
     root: PathBuf,
-    mesh_root: PathBuf,
-    entity_root: PathBuf,
     max_bytes: u64,
     ops: Arc<AtomicU64>,
     trim_lock: Arc<Mutex<()>>,
@@ -66,7 +59,7 @@ pub fn chunk_cache_key(
         Dimension::Nether => 1,
         Dimension::End => 2,
     };
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = HASH_START;
     hash = fnv_bytes(hash, version_id.as_bytes());
     hash = fnv_bytes(hash, b"|");
     hash = fnv_u64(hash, seed.bits());
@@ -80,7 +73,7 @@ pub fn chunk_cache_key(
 }
 
 pub fn jar_fingerprint(path: &Path) -> u64 {
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = HASH_START;
     hash = fnv_bytes(hash, path.to_string_lossy().as_bytes());
     if let Ok(metadata) = fs::metadata(path) {
         hash = fnv_u64(hash, metadata.len());
@@ -94,12 +87,41 @@ pub fn jar_fingerprint(path: &Path) -> u64 {
     hash
 }
 
+fn header() -> [u8; 12] {
+    let mut header = [0; 12];
+    header[..4].copy_from_slice(MAGIC);
+    header[4..8].copy_from_slice(&FORMAT.to_le_bytes());
+    header[8..].copy_from_slice(&CHUNK_CACHE_REVISION.to_le_bytes());
+    header
+}
+
+fn unseal(bytes: &[u8]) -> Option<&[u8]> {
+    let mut reader = Reader::new(bytes.strip_prefix(&header())?);
+    let len = reader.u64()?;
+    let checksum = reader.u64()?;
+    let payload = reader.take(reader.remaining())?;
+    (payload.len() as u64 == len && fnv_bytes(HASH_START, payload) == checksum).then_some(payload)
+}
+
+fn is_cache_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension == "mcc" || extension == "msc")
+}
+
+fn is_stale(path: &Path) -> bool {
+    if path.extension().is_some_and(|extension| extension == "tmp") {
+        return true;
+    }
+    let mut start = [0; 12];
+    is_cache_file(path)
+        && fs::File::open(path)
+            .is_ok_and(|mut file| file.read_exact(&mut start).is_err() || start != header())
+}
+
 impl ChunkDiskCache {
     pub fn new(base_cache_dir: &Path, max_bytes: u64) -> Self {
         Self {
             root: base_cache_dir.join("chunk-cache"),
-            mesh_root: base_cache_dir.join("mesh-cache"),
-            entity_root: base_cache_dir.join("entity-captures"),
             max_bytes,
             ops: Arc::new(AtomicU64::new(0)),
             trim_lock: Arc::new(Mutex::new(())),
@@ -110,145 +132,68 @@ impl ChunkDiskCache {
         &self.root
     }
 
-    fn path_for(&self, key: &str) -> PathBuf {
-        let shard = key.get(0..2).unwrap_or("00");
-        self.root.join(shard).join(format!("{key}.mcc"))
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    fn path_for(&self, key: &str, extension: &str) -> Option<PathBuf> {
+        let valid = key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit());
+        valid.then(|| self.root.join(&key[..2]).join(format!("{key}.{extension}")))
+    }
+
+    fn write(&self, key: &str, extension: &str, payload: &[u8]) {
+        let Some(path) = self.path_for(key, extension) else {
+            return;
+        };
+        let mut bytes = Vec::with_capacity(payload.len() + 28);
+        bytes.extend_from_slice(&header());
+        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&fnv_bytes(HASH_START, payload).to_le_bytes());
+        bytes.extend_from_slice(payload);
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = path.with_extension(format!("{}.{counter}.tmp", std::process::id()));
+        let _ = fs::create_dir_all(path.parent().unwrap_or(&self.root));
+        if fs::write(&temp, &bytes).is_err() || fs::rename(&temp, &path).is_err() {
+            let _ = fs::remove_file(&temp);
+            return;
+        }
+        if self.ops.fetch_add(1, Ordering::Relaxed) % 256 == 255 {
+            self.trim();
+        }
     }
 
     pub fn load(&self, key: &str) -> Option<ChunkData> {
-        if !valid_cache_key(key) {
-            return None;
-        }
-        let bytes = fs::read(self.path_for(key)).ok()?;
-        let chunk = decode_chunk_file(&bytes)?;
-        self.store_entity_capture(key, &chunk);
-        Some(chunk)
-    }
-
-    fn store_entity_capture(&self, key: &str, chunk: &ChunkData) {
-        if chunk.entities.is_empty() {
-            return;
-        }
-        let shard = key.get(0..2).unwrap_or("00");
-        let parent = self.entity_root.join(shard);
-        if fs::create_dir_all(&parent).is_err() {
-            return;
-        }
-        let path = parent.join(format!("{key}.ent"));
-        let bytes = encode_entity_capture(chunk);
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
-        if fs::write(&temp, &bytes).is_err() {
-            let _ = fs::remove_file(&temp);
-            return;
-        }
-        if fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&path);
-            if fs::rename(&temp, &path).is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-        }
+        let bytes = fs::read(self.path_for(key, "mcc")?).ok()?;
+        decode_chunk(unseal(&bytes)?)
     }
 
     pub fn store(&self, key: &str, chunk: &ChunkData) {
-        if !valid_cache_key(key) {
-            return;
-        }
-        self.store_entity_capture(key, chunk);
-        let bytes = encode_chunk_file(chunk);
-        let path = self.path_for(key);
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
-        if fs::write(&temp, &bytes).is_err() {
-            let _ = fs::remove_file(&temp);
-            return;
-        }
-        if fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&path);
-            if fs::rename(&temp, &path).is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-        }
-        self.maybe_trim();
-    }
-
-    fn maybe_trim(&self) {
-        if self.ops.fetch_add(1, Ordering::Relaxed) % 256 == 255 {
-            let _guard = self.trim_lock.lock().unwrap_or_else(|err| err.into_inner());
-            let _ = self.trim();
-        }
-    }
-
-    fn structure_path(&self, key: &str) -> PathBuf {
-        let shard = key.get(0..2).unwrap_or("00");
-        self.root.join(shard).join(format!("{key}.msc"))
+        self.write(key, "mcc", &encode_chunk(chunk));
     }
 
     pub fn load_structures(&self, key: &str) -> Option<Vec<StructureLocation>> {
-        if !valid_cache_key(key) {
-            return None;
-        }
-        let bytes = fs::read(self.structure_path(key)).ok()?;
-        let mut reader = Reader::new(&bytes);
-        if reader.take(4)? != MAGIC {
-            return None;
-        }
-        if reader.u32()? != FORMAT || reader.u32()? != CHUNK_CACHE_REVISION {
-            return None;
-        }
-        let len = reader.u64()? as usize;
-        let checksum = reader.u64()?;
-        if len > 64 * 1024 * 1024 {
-            return None;
-        }
-        let payload = reader.take(len)?;
-        if reader.offset != bytes.len() {
-            return None;
-        }
-        if fnv_bytes(0xcbf29ce484222325u64, payload) != checksum {
-            return None;
-        }
-        let mut input = Reader::new(payload);
+        let bytes = fs::read(self.path_for(key, "msc")?).ok()?;
+        let mut input = Reader::new(unseal(&bytes)?);
         let count = input.len(MAX_ENTRIES)?;
         let mut locations = Vec::with_capacity(count.min(input.remaining() / 16));
         for _ in 0..count {
-            let kind = StructureKind::parse(&input.string()?)?;
-            let id = input.string()?;
-            let x = input.i64()?;
-            let y = input.i64()?;
-            let z = input.i64()?;
-            let distance = f64::from_bits(input.u64()?);
-            if !distance.is_finite() || distance < 0.0 {
-                return None;
-            }
             locations.push(StructureLocation {
-                kind,
-                id,
-                x,
-                y,
-                z,
-                distance,
+                kind: StructureKind::parse(&input.string()?)?,
+                id: input.string()?,
+                x: input.i64()?,
+                y: input.i64()?,
+                z: input.i64()?,
+                distance: Some(f64::from_bits(input.u64()?))
+                    .filter(|distance| distance.is_finite() && *distance >= 0.0)?,
             });
         }
-        if input.offset != payload.len() {
-            return None;
-        }
-        Some(locations)
+        (input.remaining() == 0).then_some(locations)
     }
 
     pub fn store_structures(&self, key: &str, locations: &[StructureLocation]) {
-        if !valid_cache_key(key) {
-            return;
-        }
         let mut payload = Writer::new();
-        payload.u32(locations.len().min(u32::MAX as usize) as u32);
-        for location in locations.iter().take(u32::MAX as usize) {
+        payload.u32(locations.len() as u32);
+        for location in locations {
             payload.string(location.kind.id());
             payload.string(&location.id);
             payload.i64(location.x);
@@ -256,229 +201,71 @@ impl ChunkDiskCache {
             payload.i64(location.z);
             payload.u64(location.distance.to_bits());
         }
-        let checksum = fnv_bytes(0xcbf29ce484222325u64, &payload.bytes);
-        let mut bytes = Vec::with_capacity(payload.bytes.len() + 28);
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&FORMAT.to_le_bytes());
-        bytes.extend_from_slice(&CHUNK_CACHE_REVISION.to_le_bytes());
-        bytes.extend_from_slice(&(payload.bytes.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&checksum.to_le_bytes());
-        bytes.extend_from_slice(&payload.bytes);
-        let path = self.structure_path(key);
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        if fs::create_dir_all(parent).is_err() {
-            return;
+        self.write(key, "msc", &payload.bytes);
+    }
+
+    fn files(&self) -> impl Iterator<Item = (PathBuf, fs::Metadata)> {
+        fs::read_dir(&self.root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|shard| fs::read_dir(shard.path()).ok())
+            .flatten()
+            .flatten()
+            .filter_map(|file| Some((file.path(), file.metadata().ok()?)))
+    }
+
+    pub fn stats(&self) -> CacheSize {
+        let mut size = CacheSize::default();
+        for (_, metadata) in self.files().filter(|(path, _)| is_cache_file(path)) {
+            size.files += 1;
+            size.bytes += metadata.len();
         }
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
-        if fs::write(&temp, &bytes).is_err() {
-            let _ = fs::remove_file(&temp);
-            return;
-        }
-        if fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&path);
-            if fs::rename(&temp, &path).is_err() {
-                let _ = fs::remove_file(&temp);
+        size
+    }
+
+    pub fn prune_stale(&self) -> CacheSize {
+        let mut removed = CacheSize::default();
+        for (path, metadata) in self.files() {
+            if is_stale(&path) && fs::remove_file(&path).is_ok() {
+                removed.files += 1;
+                removed.bytes += metadata.len();
             }
         }
-        self.maybe_trim();
-    }
-
-    fn mesh_path_for(&self, key: &str) -> PathBuf {
-        let shard = key.get(0..2).unwrap_or("00");
-        self.mesh_root.join(shard).join(format!("{key}.mcm"))
-    }
-
-    pub fn load_mesh(&self, key: &str) -> Option<Vec<u8>> {
-        if !valid_cache_key(key) {
-            return None;
-        }
-        let bytes = fs::read(self.mesh_path_for(key)).ok()?;
-        let mut reader = Reader::new(&bytes);
-        if reader.take(4)? != MESH_MAGIC {
-            return None;
-        }
-        if reader.u32()? != MESH_FORMAT || reader.u32()? != MESH_CACHE_REVISION {
-            return None;
-        }
-        let len = reader.u64()? as usize;
-        let checksum = reader.u64()?;
-        if len > 256 * 1024 * 1024 {
-            return None;
-        }
-        let payload = reader.take(len)?;
-        if reader.offset != bytes.len() {
-            return None;
-        }
-        if fnv_bytes(0xcbf29ce484222325u64, payload) != checksum {
-            return None;
-        }
-        Some(payload.to_vec())
-    }
-
-    pub fn store_mesh(&self, key: &str, payload: &[u8]) {
-        if !valid_cache_key(key) {
-            return;
-        }
-        let checksum = fnv_bytes(0xcbf29ce484222325u64, payload);
-        let mut bytes = Vec::with_capacity(payload.len() + 28);
-        bytes.extend_from_slice(MESH_MAGIC);
-        bytes.extend_from_slice(&MESH_FORMAT.to_le_bytes());
-        bytes.extend_from_slice(&MESH_CACHE_REVISION.to_le_bytes());
-        bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-        bytes.extend_from_slice(&checksum.to_le_bytes());
-        bytes.extend_from_slice(payload);
-        let path = self.mesh_path_for(key);
-        let Some(parent) = path.parent() else {
-            return;
-        };
-        if fs::create_dir_all(parent).is_err() {
-            return;
-        }
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let temp = parent.join(format!("{key}.{}.{}.tmp", std::process::id(), counter));
-        if fs::write(&temp, &bytes).is_err() {
-            let _ = fs::remove_file(&temp);
-            return;
-        }
-        if fs::rename(&temp, &path).is_err() {
-            let _ = fs::remove_file(&path);
-            if fs::rename(&temp, &path).is_err() {
-                let _ = fs::remove_file(&temp);
-            }
-        }
-        self.maybe_trim();
-    }
-
-    pub fn clear(&self) -> std::io::Result<()> {
-        for dir in [&self.root, &self.mesh_root, &self.entity_root] {
-            match fs::remove_dir_all(dir) {
-                Ok(()) => {}
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err),
-            }
-        }
-        Ok(())
-    }
-
-    pub fn stats(&self) -> ChunkCacheStats {
-        let mut stats = ChunkCacheStats::default();
-        for (root, extensions) in [
-            (&self.root, &["mcc", "msc"][..]),
-            (&self.mesh_root, &["mcm"][..]),
-        ] {
-            let Ok(shards) = fs::read_dir(root) else {
-                continue;
-            };
-            for shard in shards.flatten() {
-                let Ok(files) = fs::read_dir(shard.path()) else {
-                    continue;
-                };
-                for file in files.flatten() {
-                    let path = file.path();
-                    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
-                        continue;
-                    };
-                    if !extensions.contains(&extension) {
-                        continue;
-                    }
-                    if let Ok(metadata) = file.metadata() {
-                        stats.files += 1;
-                        stats.bytes = stats.bytes.saturating_add(metadata.len());
-                    }
-                }
-            }
-        }
-        stats
-    }
-
-    pub fn max_bytes(&self) -> u64 {
-        self.max_bytes
-    }
-
-    pub fn prune_stale(&self) -> ChunkCacheStats {
-        let mut removed = ChunkCacheStats::default();
-        for (root, check_mesh) in [(&self.root, false), (&self.mesh_root, true)] {
-            let Ok(shards) = fs::read_dir(root) else {
-                continue;
-            };
-            for shard in shards.flatten() {
-                let Ok(files) = fs::read_dir(shard.path()) else {
-                    continue;
-                };
-                for file in files.flatten() {
-                    let path = file.path();
-                    let extension = path.extension().and_then(|value| value.to_str());
-                    let stale = match extension {
-                        Some("tmp") => true,
-                        Some("mcm") if check_mesh => check_stale_mesh(&path),
-                        Some("mcc") | Some("msc") if !check_mesh => check_stale_chunk(&path),
-                        _ => false,
-                    };
-                    if !stale {
-                        continue;
-                    }
-                    let size = file.metadata().map(|value| value.len()).unwrap_or(0);
-                    if fs::remove_file(&path).is_ok() {
-                        removed.files += 1;
-                        removed.bytes = removed.bytes.saturating_add(size);
-                    }
-                }
-            }
+        for name in OBSOLETE_FOLDERS {
+            removed += remove_folder(&self.root.with_file_name(name));
         }
         removed
     }
 
-    pub fn trim(&self) -> ChunkCacheStats {
-        let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
-        let mut total = 0u64;
-        for (root, extensions) in [
-            (&self.root, &["mcc", "msc"][..]),
-            (&self.mesh_root, &["mcm"][..]),
-        ] {
-            let Ok(shards) = fs::read_dir(root) else {
-                continue;
-            };
-            for shard in shards.flatten() {
-                let Ok(files) = fs::read_dir(shard.path()) else {
-                    continue;
-                };
-                for file in files.flatten() {
-                    let path = file.path();
-                    let Some(extension) = path.extension().and_then(|value| value.to_str()) else {
-                        continue;
-                    };
-                    if !extensions.contains(&extension) {
-                        continue;
-                    }
-                    let Ok(metadata) = file.metadata() else {
-                        continue;
-                    };
-                    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-                    total = total.saturating_add(metadata.len());
-                    entries.push((modified, metadata.len(), path));
-                }
+    pub fn trim(&self) -> CacheSize {
+        let _guard = self
+            .trim_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut files: Vec<_> = self
+            .files()
+            .filter(|(path, _)| is_cache_file(path))
+            .map(|(path, metadata)| {
+                let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+                (modified, metadata.len(), path)
+            })
+            .collect();
+        files.sort();
+        let mut left = CacheSize {
+            files: files.len() as u64,
+            bytes: files.iter().map(|(_, bytes, _)| bytes).sum(),
+        };
+        for (_, bytes, path) in files {
+            if left.bytes <= self.max_bytes {
+                break;
+            }
+            if fs::remove_file(&path).is_ok() {
+                left.files -= 1;
+                left.bytes -= bytes;
             }
         }
-        let mut files = entries.len() as u64;
-        if total > self.max_bytes {
-            entries.sort_by_key(|entry| entry.0);
-            for (_, size, path) in entries {
-                if total <= self.max_bytes {
-                    break;
-                }
-                if fs::remove_file(&path).is_ok() {
-                    total = total.saturating_sub(size);
-                    files = files.saturating_sub(1);
-                }
-            }
-        }
-        ChunkCacheStats {
-            files,
-            bytes: total,
-        }
+        left
     }
 }
 
@@ -501,7 +288,7 @@ pub fn structure_cache_key(request: &StructureCacheRequest) -> String {
         Dimension::Nether => 1,
         Dimension::End => 2,
     };
-    let mut hash = 0xcbf29ce484222325u64;
+    let mut hash = HASH_START;
     hash = fnv_bytes(hash, request.version_id.as_bytes());
     hash = fnv_bytes(hash, b"|");
     hash = fnv_bytes(hash, request.kind.as_bytes());
@@ -515,30 +302,6 @@ pub fn structure_cache_key(request: &StructureCacheRequest) -> String {
     hash = fnv_u64(hash, u64::from(request.revision));
     hash = fnv_u64(hash, request.jar_fingerprint);
     format!("{hash:016x}")
-}
-
-fn check_stale_chunk(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let mut reader = Reader::new(&bytes);
-    reader.take(4) != Some(MAGIC.as_slice())
-        || reader.u32() != Some(FORMAT)
-        || reader.u32() != Some(CHUNK_CACHE_REVISION)
-}
-
-fn check_stale_mesh(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let mut reader = Reader::new(&bytes);
-    reader.take(4) != Some(MESH_MAGIC.as_slice())
-        || reader.u32() != Some(MESH_FORMAT)
-        || reader.u32() != Some(MESH_CACHE_REVISION)
-}
-
-fn valid_cache_key(key: &str) -> bool {
-    key.len() == 16 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 struct Writer {
@@ -1147,172 +910,99 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
     })
 }
 
-fn encode_entity_capture(chunk: &ChunkData) -> Vec<u8> {
-    let mut writer = Writer::new();
-    writer.bytes.extend_from_slice(b"ENT1");
-    writer.u32(chunk.entities.len().min(u32::MAX as usize) as u32);
-    for entity in chunk.entities.iter().take(u32::MAX as usize) {
-        writer.string(&entity.kind);
-        writer.f32(entity.x);
-        writer.f32(entity.y);
-        writer.f32(entity.z);
-        writer.f32(entity.yaw);
-        writer.u8(entity.biome);
-        writer.u8(entity.collar);
-        writer.u8(entity.variant);
-        writer.u8(entity.marking);
-        writer.u8(entity.color);
-        writer.u8(entity.flags);
-        writer.u8(entity.strength);
-        for byte in entity.equipment {
-            writer.u8(byte);
-        }
-        for item in entity.held_items {
-            writer.u32(item);
-        }
-        for item in entity.held_use {
-            writer.f32(item);
-        }
-        for item in entity.held_charge {
-            writer.u8(item);
-        }
-        writer.u32(entity.carried);
-        writer.f32(entity.age);
-    }
-    writer.bytes
-}
-
-fn encode_chunk_file(chunk: &ChunkData) -> Vec<u8> {
-    let payload = encode_chunk(chunk);
-    let checksum = fnv_bytes(0xcbf29ce484222325u64, &payload);
-    let mut bytes = Vec::with_capacity(payload.len() + 28);
-    bytes.extend_from_slice(MAGIC);
-    bytes.extend_from_slice(&FORMAT.to_le_bytes());
-    bytes.extend_from_slice(&CHUNK_CACHE_REVISION.to_le_bytes());
-    bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
-    bytes.extend_from_slice(&checksum.to_le_bytes());
-    bytes.extend_from_slice(&payload);
-    bytes
-}
-
-fn decode_chunk_file(bytes: &[u8]) -> Option<ChunkData> {
-    let mut reader = Reader::new(bytes);
-    if reader.take(4)? != MAGIC {
-        return None;
-    }
-    if reader.u32()? != FORMAT || reader.u32()? != CHUNK_CACHE_REVISION {
-        return None;
-    }
-    let len = reader.u64()? as usize;
-    let checksum = reader.u64()?;
-    if len > 256 * 1024 * 1024 {
-        return None;
-    }
-    let payload = reader.take(len)?;
-    if reader.offset != bytes.len() {
-        return None;
-    }
-    if fnv_bytes(0xcbf29ce484222325u64, payload) != checksum {
-        return None;
-    }
-    decode_chunk(payload)
-}
 #[cfg(test)]
-mod round34_cache_tests {
+mod tests {
     use super::*;
-    use mcseedr_core::{Dimension, Edition, Seed, StructureKind};
+    use mcseedr_core::Edition;
 
     fn temp_root(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "mcseedr-{name}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|value| value.as_nanos())
-                .unwrap_or(0)
-        ));
+        let dir = std::env::temp_dir().join(format!("mcseedr-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
     }
 
-    #[test]
-    fn old_revision_entries_prune_and_tmp_files_go() {
-        let root = temp_root("cache-prune");
-        let cache = ChunkDiskCache::new(&root, 1_000_000);
-        let shard = cache.root().join("ff");
-        fs::create_dir_all(&shard).unwrap();
-        let stale = shard.join("ffold.mcc");
-        let mut bytes = Vec::new();
-        bytes.extend_from_slice(MAGIC);
-        bytes.extend_from_slice(&FORMAT.to_le_bytes());
-        bytes.extend_from_slice(&(CHUNK_CACHE_REVISION - 1).to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        bytes.extend_from_slice(&0u64.to_le_bytes());
-        fs::write(&stale, &bytes).unwrap();
-        fs::write(shard.join("fftmp.tmp"), [7u8; 32]).unwrap();
-        let removed = cache.prune_stale();
-        assert_eq!(removed.files, 2);
-        assert_eq!(removed.bytes, bytes.len() as u64 + 32);
-        assert!(!stale.exists());
-        assert!(!shard.join("fftmp.tmp").exists());
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn total_cap_holds_oldest_first_and_clear_works() {
-        let root = temp_root("cache-cap");
-        let cache = ChunkDiskCache::new(&root, 700);
-        let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
-        let locations = vec![StructureLocation {
+    fn village(x: i64) -> StructureLocation {
+        StructureLocation {
             kind: StructureKind::Village,
             id: "village_plains".to_string(),
-            x: 128,
+            x,
             y: 64,
             z: -64,
             distance: 143.108,
-        }];
-        for index in 0..8 {
-            let request = StructureCacheRequest {
-                version_id: "26.3",
-                seed,
-                dimension: Dimension::Overworld,
-                kind: "village",
-                center: [index as f64 * 100.0, 0.0],
-                radius: 1500.0,
-                min_distance: 0.0,
-                limit: 10,
-                revision: CHUNK_CACHE_REVISION,
-                jar_fingerprint: 7,
-            };
-            let key = structure_cache_key(&request);
-            cache.store_structures(&key, &locations);
-            thread_sleep();
         }
-        assert!(cache.stats().bytes > 700);
-        let trimmed = cache.trim();
-        assert!(trimmed.bytes <= 700);
-        assert!(trimmed.files >= 1);
-        cache.clear().unwrap();
-        assert_eq!(cache.stats().files, 0);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    fn thread_sleep() {
-        std::thread::sleep(std::time::Duration::from_millis(2));
     }
 
     #[test]
-    fn invalid_cache_keys_are_rejected() {
-        assert!(valid_cache_key("0123456789abcdef"));
-        assert!(valid_cache_key("ABCDEF0123456789"));
-        assert!(!valid_cache_key("../0123456789abcd"));
-        assert!(!valid_cache_key("0123456789abcde"));
-        assert!(!valid_cache_key("0123456789abcdef0"));
-        assert!(!valid_cache_key("0123456789abcdeg"));
-        let root = temp_root("cache-keys");
+    fn stale_files_and_obsolete_folders_are_pruned() {
+        let root = temp_root("cache-prune");
         let cache = ChunkDiskCache::new(&root, 1_000_000);
-        assert!(cache.load("../../outside").is_none());
-        assert!(cache.load_structures("../../outside").is_none());
+        cache.store_structures("ff00000000000000", &[village(1)]);
+        let shard = cache.root().join("ff");
+        let mut old = header();
+        old[8] ^= 1;
+        fs::write(shard.join("old.mcc"), old).unwrap();
+        fs::write(shard.join("short.mcc"), [1u8; 3]).unwrap();
+        fs::write(shard.join("left.tmp"), [7u8; 32]).unwrap();
+        fs::create_dir_all(root.join("mesh-cache/ab")).unwrap();
+        fs::write(root.join("mesh-cache/ab/one.mcm"), [7u8; 5]).unwrap();
+        fs::create_dir_all(root.join("player-skins")).unwrap();
+        let removed = cache.prune_stale();
+        assert_eq!((removed.files, removed.bytes), (4, 12 + 3 + 32 + 5));
+        assert!(!root.join("mesh-cache").exists());
+        assert!(root.join("player-skins").exists());
+        let kept = cache.load_structures("ff00000000000000").unwrap();
+        assert_eq!((kept[0].x, kept[0].z, kept[0].distance), (1, -64, 143.108));
+        assert_eq!(
+            (kept[0].kind, kept[0].id.as_str()),
+            (StructureKind::Village, "village_plains")
+        );
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn trimming_removes_the_oldest_files_first() {
+        let root = temp_root("cache-cap");
+        let cache = ChunkDiskCache::new(&root, 300);
+        let keys: Vec<String> = (0..8).map(|index| format!("{index:016x}")).collect();
+        for key in &keys {
+            cache.store_structures(key, &[village(0)]);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(cache.stats().bytes > 300);
+        let left = cache.trim();
+        assert!(left.bytes <= 300 && left.files >= 1);
+        assert_eq!(left, cache.stats());
+        assert!(cache.load_structures(&keys[0]).is_none());
+        assert!(cache.load_structures(&keys[7]).is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keys_depend_on_every_part_and_never_leave_the_folder() {
+        let request = |center: f64, revision: u32| StructureCacheRequest {
+            version_id: "26.3",
+            seed: Seed::parse(Edition::Java, "dasboot").unwrap(),
+            dimension: Dimension::Overworld,
+            kind: "village",
+            center: [center, 0.0],
+            radius: 1500.0,
+            min_distance: 0.0,
+            limit: 10,
+            revision,
+            jar_fingerprint: 7,
+        };
+        let key = structure_cache_key(&request(0.0, 1));
+        assert_ne!(key, structure_cache_key(&request(0.0, 2)));
+        assert_ne!(key, structure_cache_key(&request(16.0, 1)));
+        let cache = ChunkDiskCache::new(&temp_root("cache-keys"), 1_000_000);
+        assert!(cache.path_for(&key, "mcc").is_some());
+        for bad in [
+            "../0123456789abcd",
+            "0123456789abcde",
+            "0123456789abcdef0",
+            "0123456789abcdeg",
+        ] {
+            assert!(cache.path_for(bad, "mcc").is_none(), "{bad}");
+        }
     }
 }

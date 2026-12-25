@@ -5,19 +5,20 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::McVersion;
 use mcseedr_core::cache::{default_jars_dir as core_jars_dir, exports_dir as core_export_dir};
 use mcseedr_core::{
-    Aspect, CapabilityLevel, DetailTexture, Dimension, Edition, Seed, VersionEntry, VoxelBlock,
-    VoxelFluid, default_cache_dir, find, for_edition, manifest_id,
+    Aspect, AtlasImage, AtlasMapping, CapabilityLevel, Dimension, Edition, Seed, VersionEntry,
+    VoxelBlock, default_cache_dir, find, for_edition, manifest_id,
 };
 use mcseedr_cubiomes::{CubiomesGenerator, GenFlags, GridPos, biome_color, shaded_relief_color};
-use mcseedr_java::{BlockTextures, Java263Data, SurfaceTile};
+use mcseedr_java::{BlockTextures, Java263Data, SurfaceColumn, SurfaceTile};
 use png::{BitDepth, ColorType, Compression, Encoder};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,9 @@ const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manif
 const MAX_CHUNKSIZE: u32 = 512;
 const MAX_IMAGE_DIM: u32 = 16384;
 const MAX_IMAGE_PIXELS: u64 = 100_000_000;
+const SHALLOW_WATER: f32 = 0.5;
+const WATER_CLARITY: f32 = 0.86;
+const RELIEF: f32 = 0.035;
 
 #[derive(Clone, Debug)]
 pub struct ExportConfig {
@@ -1108,8 +1112,11 @@ fn export_one<F: FnMut(ExportProgress)>(
             "Generating {chunksize}x{chunksize} chunks ({blocks}x{blocks} blocks) at {width}x{height} px ({scale} px/block, {tile_chunks}-chunk tiles)"
         ),
     });
-    let tile_cache = Arc::new(TileCache::new_at(&textures, config.time, config.animate));
-    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let tile_cache = TileCache::new(&textures, scale, config.time, config.animate);
+    let generator = data
+        .generator(seed, config.dimension)
+        .with_context(|| format!("starting the Minecraft {version_id} generator"))?;
+    let queue = Mutex::new(VecDeque::new());
     {
         let mut jobs = queue.lock().expect("export queue lock");
         for tile_z in 0..tiles_y as i64 {
@@ -1131,34 +1138,20 @@ fn export_one<F: FnMut(ExportProgress)>(
         .clamp(1, 32)
         .min(total_tiles.max(1) as usize);
     let mut image = vec![0u8; width as usize * height as usize * 3];
-    let (tx, rx) = mpsc::sync_channel::<(i64, i64, Result<Vec<u8>, String>)>(
+    let mut heights = vec![0i32; blocks as usize * blocks as usize];
+    let (tx, rx) = mpsc::sync_channel::<(i64, i64, Result<(Vec<u8>, SurfaceTile), String>)>(
         worker_count.saturating_mul(2).max(1),
     );
     let cancelled = std::sync::atomic::AtomicBool::new(false);
     let mut first_error: Option<String> = None;
     let mut done_tiles = 0u64;
-    let dimension = config.dimension;
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            let queue = queue.clone();
             let tx = tx.clone();
-            let data = data.clone();
-            let tile_cache = tile_cache.clone();
-            let cancelled = &cancelled;
+            let (queue, generator) = (&queue, &generator);
+            let (tile_cache, cancelled) = (&tile_cache, &cancelled);
             handles.push(scope.spawn(move || {
-                let generator = match data.generator(seed, dimension) {
-                    Ok(generator) => generator,
-                    Err(err) => {
-                        let message = format!("{err:#}");
-                        cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
-                        let mut jobs = queue.lock().expect("export queue lock");
-                        while let Some((base_cx, base_cz)) = jobs.pop_front() {
-                            let _ = tx.send((base_cx, base_cz, Err(message.clone())));
-                        }
-                        return;
-                    }
-                };
                 loop {
                     let job = if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
                         None
@@ -1171,7 +1164,7 @@ fn export_one<F: FnMut(ExportProgress)>(
                     };
                     let result = generator
                         .generate_surface_tile(base_cx, base_cz, tile_chunks, config.dimension)
-                        .map(|tile| render_surface_tile_with_cache(&tile, &tile_cache, scale))
+                        .map(|tile| (render_surface_tile(&tile, tile_cache), tile))
                         .map_err(|err| format!("{err:#}"));
                     if result.is_err() {
                         cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1185,7 +1178,14 @@ fn export_one<F: FnMut(ExportProgress)>(
         drop(tx);
         for (base_cx, base_cz, result) in rx {
             match result {
-                Ok(pixels) => {
+                Ok((pixels, tile)) => {
+                    for (index, column) in tile.columns.iter().enumerate() {
+                        let x = base_cx * 16 - origin_block_x + (index % tile.size) as i64;
+                        let z = base_cz * 16 - origin_block_z + (index / tile.size) as i64;
+                        if x < i64::from(blocks) && z < i64::from(blocks) {
+                            heights[(z * i64::from(blocks) + x) as usize] = column.height;
+                        }
+                    }
                     let tile_px = (tile_chunks as usize * 16) * scale as usize;
                     let offset_x = (base_cx * 16 - origin_block_x) * scale as i64;
                     let offset_y = (base_cz * 16 - origin_block_z) * scale as i64;
@@ -1226,6 +1226,7 @@ fn export_one<F: FnMut(ExportProgress)>(
     if done_tiles != total_tiles {
         bail!("export stopped after {done_tiles}/{total_tiles} tiles");
     }
+    shade_relief(&mut image, &heights, blocks as usize, scale as usize);
     let out_path = resolve_output_path(config, version_id, &config.seed_text, all_mode);
     if let Some(parent) = out_path.parent()
         && !parent.as_os_str().is_empty()
@@ -1482,292 +1483,99 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<()>
     Ok(())
 }
 
-const PORTAL_COLORS: [[f32; 3]; 16] = [
-    [0.022087, 0.098399, 0.110818],
-    [0.011892, 0.095924, 0.089485],
-    [0.027636, 0.101689, 0.100326],
-    [0.046564, 0.109883, 0.114838],
-    [0.064901, 0.117696, 0.097189],
-    [0.063761, 0.086895, 0.123646],
-    [0.084817, 0.111994, 0.166380],
-    [0.097489, 0.154120, 0.091064],
-    [0.106152, 0.131144, 0.195191],
-    [0.097721, 0.110188, 0.187229],
-    [0.133516, 0.138278, 0.148582],
-    [0.070006, 0.243332, 0.235792],
-    [0.196766, 0.142899, 0.214696],
-    [0.047281, 0.315338, 0.321970],
-    [0.204675, 0.390010, 0.302066],
-    [0.080955, 0.314821, 0.661491],
-];
+const TOP: usize = 2;
 
-struct TileCache {
-    atlas: Vec<u8>,
-    atlas_width: usize,
-    atlas_height: usize,
-    cell_size: usize,
-    tile_cols: usize,
-    pad: usize,
-    layer_tiles: [u16; 4],
-    end_sky: Option<DetailTexture>,
-    fx: Option<DetailTexture>,
-}
-
-impl TileCache {
-    fn new(textures: &BlockTextures) -> Self {
-        Self::new_at(textures, 0.0, false)
-    }
-
-    fn new_at(textures: &BlockTextures, time: f32, animate: bool) -> Self {
-        let base = textures
-            .atlas
-            .mip_levels
-            .first()
-            .cloned()
-            .unwrap_or_default();
-        let atlas = if animate {
-            textures.atlas.animated_pixels(&base, time, animate)
-        } else {
-            base
-        };
-        let atlas_width = textures.atlas.width as usize;
-        let atlas_height = textures.atlas.height as usize;
-        let cell_size = textures.atlas.cell_size.max(1) as usize;
-        let pad = textures.atlas.pad as usize;
-        Self {
-            atlas,
-            atlas_width,
-            atlas_height,
-            cell_size,
-            tile_cols: textures.atlas.tile_cols as usize,
-            pad,
-            layer_tiles: textures.atlas.layer_tiles,
-            end_sky: textures.atlas.end_sky.clone(),
-            fx: textures.atlas.fx.clone(),
-        }
-    }
-
-    fn texel(&self, scale: u32, sx: u32, sy: u32) -> (usize, usize) {
-        let tx = ((sx as u64 * 16) / scale.max(1) as u64).min(15) as usize;
-        let ty = ((sy as u64 * 16) / scale.max(1) as u64).min(15) as usize;
-        (tx, ty)
-    }
-
-    fn atlas_rgba(&self, tile: u16, tx: usize, ty: usize) -> ([u8; 3], u8) {
-        let cols = self.tile_cols.max(1);
-        let col = tile as usize % cols;
-        let row = tile as usize / cols;
-        let ax = col * self.cell_size + self.pad + tx;
-        let ay = row * self.cell_size + self.pad + ty;
-        if ax >= self.atlas_width || ay >= self.atlas_height {
-            return ([255, 0, 255], 255);
-        }
-        let idx = (ay * self.atlas_width + ax) * 4;
-        if idx + 3 >= self.atlas.len() {
-            return ([255, 0, 255], 255);
-        }
-        (
-            [self.atlas[idx], self.atlas[idx + 1], self.atlas[idx + 2]],
-            self.atlas[idx + 3],
-        )
-    }
-
-    fn detail_sample(texture: Option<&DetailTexture>, u: f32, v: f32) -> Option<[f32; 3]> {
-        let texture = texture?;
-        let width = texture.width as usize;
-        let height = texture.height as usize;
-        if width == 0 || height == 0 || texture.rgba.len() < width * height * 4 {
-            return None;
-        }
-        let x = (u.rem_euclid(1.0) * width as f32).floor() as usize % width;
-        let y = (v.rem_euclid(1.0) * height as f32).floor() as usize % height;
-        let offset = (y * width + x) * 4;
-        Some([
-            texture.rgba[offset] as f32 / 255.0,
-            texture.rgba[offset + 1] as f32 / 255.0,
-            texture.rgba[offset + 2] as f32 / 255.0,
-        ])
-    }
-
-    fn portal_top(&self, scale: u32, sx: u32, sy: u32) -> Option<[u8; 3]> {
-        let (tx, ty) = self.texel(scale, sx, sy);
-        let u = (tx as f32 + 0.5) / 16.0;
-        let v = 1.0 - (ty as f32 + 0.5) / 16.0;
-        let sky = Self::detail_sample(self.end_sky.as_ref(), u, v)?;
-        let mut color = [
-            sky[0] * PORTAL_COLORS[0][0],
-            sky[1] * PORTAL_COLORS[0][1],
-            sky[2] * PORTAL_COLORS[0][2],
-        ];
-        let s = u * 0.5 + 0.25;
-        let t = v * 0.5 + 0.25;
-        for (index, palette) in PORTAL_COLORS.iter().enumerate() {
-            let layer = (index + 1) as f32;
-            let tx_layer = s + 17.0 / layer;
-            let ty_layer = t + (2.0 + layer / 1.5) * 3.0;
-            let angle = ((layer * layer * 4321.0 + layer * 9.0) * 2.0).to_radians();
-            let scale_layer = (4.5 - layer / 4.0) * 2.0;
-            let (sin, cos) = angle.sin_cos();
-            let uv = [
-                (scale_layer * (tx_layer * cos - ty_layer * sin)).rem_euclid(1.0),
-                (scale_layer * (tx_layer * sin + ty_layer * cos)).rem_euclid(1.0),
-            ];
-            let tex = Self::detail_sample(self.fx.as_ref(), uv[0], uv[1])?;
-            color[0] += tex[0] * palette[0];
-            color[1] += tex[1] * palette[1];
-            color[2] += tex[2] * palette[2];
-        }
-        Some([
-            (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-            (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-        ])
-    }
-
-    fn gateway_top(&self, scale: u32, sx: u32, sy: u32) -> Option<[u8; 3]> {
-        let tile = self.layer_tiles[0];
-        if tile == 0 {
-            return None;
-        }
-        let (tx, ty) = self.texel(scale, sx, sy);
-        let (rgb, _) = self.atlas_rgba(tile, tx, ty);
-        Some([
-            (rgb[0] as f32 * 0.55 * 1.2).round().clamp(0.0, 255.0) as u8,
-            (rgb[1] as f32 * 0.3 * 1.2).round().clamp(0.0, 255.0) as u8,
-            (rgb[2] as f32 * 0.95 * 1.2).round().clamp(0.0, 255.0) as u8,
-        ])
-    }
-
-    fn sample_ground(&self, tile: u16, scale: u32, sx: u32, sy: u32) -> [u8; 3] {
-        if tile == 0 {
-            return [255, 255, 255];
-        }
-        let (tx, ty) = self.texel(scale, sx, sy);
-        self.atlas_rgba(tile, tx, ty).0
-    }
-
-    fn sample_plant(&self, tile: u16, scale: u32, sx: u32, sy: u32) -> Option<([u8; 3], f32)> {
-        if tile == 0 {
-            return None;
-        }
-        let (tx, ty) = self.texel(scale, sx, sy);
-        let (rgb, alpha) = self.atlas_rgba(tile, tx, ty);
-        if alpha < 16 {
-            None
-        } else {
-            let boost = if scale <= 2 {
-                1.6
-            } else if scale <= 4 {
-                1.3
-            } else {
-                1.0
-            };
-            Some((rgb, (alpha as f32 / 255.0 * boost).min(1.0)))
-        }
-    }
-}
-
-fn apply_tint(rgb: [u8; 3], tint: [u8; 3]) -> [u8; 3] {
-    [
-        ((rgb[0] as u32 * tint[0] as u32 + 127) / 255) as u8,
-        ((rgb[1] as u32 * tint[1] as u32 + 127) / 255) as u8,
-        ((rgb[2] as u32 * tint[2] as u32 + 127) / 255) as u8,
-    ]
-}
-
-fn sample_block_top(
-    block: &VoxelBlock,
-    cache: &TileCache,
+struct TileCache<'a> {
+    atlas: &'a AtlasImage,
+    mapping: AtlasMapping,
+    pixels: Cow<'a, [u8]>,
+    level: u32,
     scale: u32,
-    sx: u32,
-    sy: u32,
-) -> [u8; 3] {
-    if block.layer == 1
-        && let Some(rgb) = cache.portal_top(scale, sx, sy)
-    {
-        return rgb;
+    time: f32,
+}
+
+impl<'a> TileCache<'a> {
+    fn new(textures: &'a BlockTextures, scale: u32, time: f32, animate: bool) -> Self {
+        let atlas = &textures.atlas;
+        let level = (atlas.tile_size / scale.max(1)).max(1).ilog2();
+        let level = level.min(atlas.mip_levels.len().saturating_sub(1) as u32);
+        let pixels = atlas.mip_levels.get(level as usize);
+        let pixels = pixels.map_or(&[][..], Vec::as_slice);
+        Self {
+            mapping: atlas.mapping(),
+            pixels: if animate && level == 0 {
+                Cow::Owned(atlas.animated_pixels(pixels, time, true))
+            } else {
+                Cow::Borrowed(pixels)
+            },
+            atlas,
+            level,
+            scale,
+            time,
+        }
     }
-    if block.layer == 2
-        && let Some(rgb) = cache.gateway_top(scale, sx, sy)
-    {
-        return rgb;
+
+    fn texel(&self, tile: u16, at: [f32; 2]) -> [f32; 4] {
+        let side = (self.mapping.tile_size >> self.level) as f32;
+        let (x, y) = self.mapping.tile_origin(tile);
+        let [x, y] = [(x, at[0]), (y, at[1])]
+            .map(|(origin, part)| (origin >> self.level) as usize + (part * side) as usize);
+        let index = y * (self.mapping.width >> self.level) as usize + x;
+        let texel = self.pixels.as_chunks::<4>().0.get(index);
+        texel.map_or([1.0, 0.0, 1.0, 1.0], |texel| {
+            texel.map(|channel| f32::from(channel) / 255.0)
+        })
     }
-    let tile = block.face_tiles[2];
-    if tile != 0 {
-        apply_tint(cache.sample_ground(tile, scale, sx, sy), block.top_tint)
-    } else {
-        block.color
+
+    fn top(&self, block: &VoxelBlock, at: [f32; 2]) -> [f32; 3] {
+        if block.layer > 0 {
+            return self
+                .atlas
+                .portal_color(at, 14 + usize::from(block.layer), self.time);
+        }
+        let tile = block.face_tiles[TOP];
+        if tile == 0 {
+            return block.color.map(|channel| f32::from(channel) / 255.0);
+        }
+        tinted(self.texel(tile, at), block.face_tint(TOP))
+    }
+
+    fn column(&self, column: &SurfaceColumn, at: [f32; 2]) -> [f32; 3] {
+        let mut color = self.top(&column.ground, at);
+        if let Some(floor) = &column.floor {
+            let clear = SHALLOW_WATER * WATER_CLARITY.powi(column.depth - 1);
+            color = mix(color, self.top(floor, at), clear);
+        }
+        if let Some(plant) = &column.plant {
+            let texel = self.texel(plant.plant_tile, at);
+            let bold = 1.0 + 0.2 * self.level as f32;
+            let color_of_plant = tinted(texel, plant.tint);
+            color = mix(color, color_of_plant, (texel[3] * bold).min(1.0));
+        }
+        color
     }
 }
 
-pub fn render_surface_tile(tile: &SurfaceTile, textures: &BlockTextures, scale: u32) -> Vec<u8> {
-    let cache = TileCache::new(textures);
-    render_surface_tile_with_cache(tile, &cache, scale)
+fn tinted(texel: [f32; 4], tint: [u8; 3]) -> [f32; 3] {
+    std::array::from_fn(|i| texel[i] * f32::from(tint[i]) / 255.0)
 }
 
-fn render_surface_tile_with_cache(tile: &SurfaceTile, cache: &TileCache, scale: u32) -> Vec<u8> {
-    let scale_usize = scale as usize;
-    let tile_px = tile.size * scale_usize;
+fn mix(from: [f32; 3], to: [f32; 3], part: f32) -> [f32; 3] {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * part)
+}
+
+fn render_surface_tile(tile: &SurfaceTile, cache: &TileCache) -> Vec<u8> {
+    let scale = cache.scale as usize;
+    let tile_px = tile.size * scale;
     let mut out = vec![0u8; tile_px * tile_px * 3];
-    for bz in 0..tile.size {
-        for bx in 0..tile.size {
-            let column = &tile.columns[bz * tile.size + bx];
-            let shade = 0.88 + 0.12 * (((column.height - 40) as f32) / 120.0).clamp(0.0, 1.0);
-            for sy in 0..scale {
-                for sx in 0..scale {
-                    let mut rgb = if column.ground.fluid == VoxelFluid::Water {
-                        let floor = column
-                            .floor
-                            .as_ref()
-                            .map(|block| sample_block_top(block, cache, scale, sx, sy))
-                            .unwrap_or([24, 42, 78]);
-                        let water = sample_block_top(&column.ground, cache, scale, sx, sy);
-                        let alpha = 176.0 / 255.0;
-                        [
-                            (floor[0] as f32 * (1.0 - alpha) + water[0] as f32 * alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                            (floor[1] as f32 * (1.0 - alpha) + water[1] as f32 * alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                            (floor[2] as f32 * (1.0 - alpha) + water[2] as f32 * alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                        ]
-                    } else {
-                        sample_block_top(&column.ground, cache, scale, sx, sy)
-                    };
-                    rgb = [
-                        (rgb[0] as f32 * shade).round().clamp(0.0, 255.0) as u8,
-                        (rgb[1] as f32 * shade).round().clamp(0.0, 255.0) as u8,
-                        (rgb[2] as f32 * shade).round().clamp(0.0, 255.0) as u8,
-                    ];
-                    if let Some(plant) = column.plant
-                        && let Some((plant_rgb, plant_alpha)) =
-                            cache.sample_plant(plant.plant_tile, scale, sx, sy)
-                    {
-                        let plant_rgb = apply_tint(plant_rgb, plant.tint);
-                        rgb = [
-                            (rgb[0] as f32 * (1.0 - plant_alpha)
-                                + plant_rgb[0] as f32 * plant_alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                            (rgb[1] as f32 * (1.0 - plant_alpha)
-                                + plant_rgb[1] as f32 * plant_alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                            (rgb[2] as f32 * (1.0 - plant_alpha)
-                                + plant_rgb[2] as f32 * plant_alpha)
-                                .round()
-                                .clamp(0.0, 255.0) as u8,
-                        ];
-                    }
-                    let px = bx * scale_usize + sx as usize;
-                    let py = bz * scale_usize + sy as usize;
-                    let idx = (py * tile_px + px) * 3;
-                    out[idx..idx + 3].copy_from_slice(&rgb);
-                }
-            }
+    for (index, column) in tile.columns.iter().enumerate() {
+        let (bx, bz) = (index % tile.size, index / tile.size);
+        for (sy, sx) in (0..scale).flat_map(|sy| (0..scale).map(move |sx| (sy, sx))) {
+            let at = [sx, sy].map(|part| (part as f32 + 0.5) / scale as f32);
+            let color = cache.column(column, at);
+            let pixel = ((bz * scale + sy) * tile_px + bx * scale + sx) * 3;
+            out[pixel..pixel + 3]
+                .copy_from_slice(&color.map(|channel| (channel * 255.0).round() as u8));
         }
     }
     for entity in &tile.entities {
@@ -1790,6 +1598,22 @@ fn render_surface_tile_with_cache(tile: &SurfaceTile, cache: &TileCache, scale: 
     out
 }
 
+fn shade_relief(image: &mut [u8], heights: &[i32], blocks: usize, scale: usize) {
+    for (row, pixels) in image.chunks_exact_mut(blocks * scale * 3).enumerate() {
+        let z = row / scale;
+        for (column, pixel) in pixels.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let x = column / scale;
+            let height = heights[z * blocks + x];
+            let north = heights[z.saturating_sub(1) * blocks + x];
+            let west = heights[z * blocks + x.saturating_sub(1)];
+            let slope = (height - north).clamp(-4, 4) + (height - west).clamp(-4, 4);
+            let altitude = 0.9 + 0.1 * ((height - 40) as f32 / 120.0).clamp(0.0, 1.0);
+            let light = altitude * (1.0 + slope as f32 * RELIEF);
+            *pixel = pixel.map(|channel| (f32::from(channel) * light).round() as u8);
+        }
+    }
+}
+
 fn entity_marker_color(kind: &str) -> [u8; 3] {
     match mcseedr_core::animation_class(kind) {
         mcseedr_core::AnimationClass::Walk => [232, 128, 64],
@@ -1807,7 +1631,7 @@ fn entity_marker_color(kind: &str) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcseedr_java::SurfaceColumn;
+    use mcseedr_core::{SimpleEntity, VoxelFluid};
 
     fn column(
         ground: VoxelBlock,
@@ -1819,6 +1643,7 @@ mod tests {
             plant,
             floor,
             height: 64,
+            depth: 1,
         }
     }
 
@@ -1877,238 +1702,120 @@ mod tests {
         );
     }
 
-    #[test]
-    fn biome_tint_multiplies_export_texels() {
-        assert_eq!(apply_tint([200, 100, 50], [255, 255, 255]), [200, 100, 50]);
-        assert_eq!(apply_tint([200, 100, 50], [128, 160, 200]), [100, 63, 39]);
-        let Some(textures) = BlockTextures::load() else {
-            return;
-        };
-        let grass = textures.appearance("grass_block");
-        if grass.face_tiles[2] == 0 {
-            return;
+    fn tile(size: usize, columns: Vec<SurfaceColumn>) -> SurfaceTile {
+        SurfaceTile {
+            base_block_x: 0,
+            base_block_z: 0,
+            size,
+            entities: Vec::new(),
+            columns,
         }
-        let make = |tint: [u8; 3]| VoxelBlock {
-            color: [110, 170, 70],
-            air: false,
-            opaque: true,
-            full_cube: true,
-            fluid: VoxelFluid::None,
-            face_tiles: grass.face_tiles,
-            plant_tile: 0,
-            tint: [255, 255, 255],
-            top_tint: tint,
-            cactus: false,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
-        };
-        let plains = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 1,
-            entities: Vec::new(),
-            columns: vec![column(make([145, 189, 89]), None, None)],
-        };
-        let desert = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 1,
-            entities: Vec::new(),
-            columns: vec![column(make([191, 183, 85]), None, None)],
-        };
-        let plains_pixels = render_surface_tile(&plains, &textures, 16);
-        let desert_pixels = render_surface_tile(&desert, &textures, 16);
-        assert_ne!(plains_pixels, desert_pixels);
-        assert!(
-            plains_pixels
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .any(|pixel| pixel[1] > pixel[0])
-        );
     }
 
-    #[test]
-    fn top_down_export_draws_end_portal_and_gateway_fx() {
-        let Some(textures) = BlockTextures::load() else {
-            return;
-        };
-        let mut base = VoxelBlock::untextured([12, 34, 56], false, false, VoxelFluid::None);
-        base.layer = 1;
-        let portal = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 1,
-            entities: Vec::new(),
-            columns: vec![column(base, None, None)],
-        };
-        base.layer = 2;
-        let gateway = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 1,
-            entities: Vec::new(),
-            columns: vec![column(base, None, None)],
-        };
-        let portal_pixels = render_surface_tile(&portal, &textures, 16);
-        let gateway_pixels = render_surface_tile(&gateway, &textures, 16);
-        assert_ne!(portal_pixels, gateway_pixels);
-        assert!(
-            portal_pixels
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .any(|pixel| pixel[2] > pixel[0] + 15 || pixel[1] > pixel[0] + 15)
-        );
-        assert!(
-            gateway_pixels
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .any(|pixel| pixel[2] > pixel[0] + 20)
-        );
-    }
-
-    #[test]
-    fn fallback_colors_align_to_columns() {
-        let textures = BlockTextures::load_from_client_jar(Path::new("missing.jar"));
-        assert!(textures.is_none());
-        let Some(real) = BlockTextures::load() else {
-            return;
-        };
-        let red = VoxelBlock::untextured([200, 0, 0], true, true, VoxelFluid::None);
-        let green = VoxelBlock::untextured([0, 200, 0], true, true, VoxelFluid::None);
-        let blue = VoxelBlock::untextured([0, 0, 200], true, true, VoxelFluid::None);
-        let yellow = VoxelBlock::untextured([200, 200, 0], true, true, VoxelFluid::None);
-        let tile = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 2,
-            entities: Vec::new(),
-            columns: vec![
-                column(red, None, None),
-                column(green, None, None),
-                column(blue, None, None),
-                column(yellow, None, None),
-            ],
-        };
-        let pixels = render_surface_tile(&tile, &real, 2);
-        let width = 4usize;
-        let at = |x: usize, y: usize| {
-            let idx = (y * width + x) * 3;
-            [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
-        };
-        let shade = 0.88 + 0.12 * ((64 - 40) as f32 / 120.0);
-        let expected = |rgb: [u8; 3]| {
-            [
-                (rgb[0] as f32 * shade).round() as u8,
-                (rgb[1] as f32 * shade).round() as u8,
-                (rgb[2] as f32 * shade).round() as u8,
-            ]
-        };
-        assert_eq!(at(0, 0), expected([200, 0, 0]));
-        assert_eq!(at(2, 0), expected([0, 200, 0]));
-        assert_eq!(at(0, 2), expected([0, 0, 200]));
-        assert_eq!(at(2, 2), expected([200, 200, 0]));
-    }
-
-    #[test]
-    fn water_blends_floor_and_plant_overlays() {
-        let Some(textures) = BlockTextures::load() else {
-            return;
-        };
-        let water_app = textures.appearance("water");
-        let sand_app = textures.appearance("sand");
-        let dead_bush = textures.appearance("dead_bush");
-        let water = VoxelBlock {
-            color: [52, 104, 220],
-            air: false,
-            opaque: false,
-            full_cube: false,
-            fluid: VoxelFluid::Water,
-            face_tiles: water_app.face_tiles,
-            plant_tile: 0,
-            tint: [63, 118, 228],
-            top_tint: [63, 118, 228],
-            cactus: false,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
-        };
-        let sand = VoxelBlock {
-            color: [219, 207, 163],
-            air: false,
-            opaque: true,
-            full_cube: true,
-            fluid: VoxelFluid::None,
-            face_tiles: sand_app.face_tiles,
-            plant_tile: 0,
-            tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
-            cactus: false,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
-        };
-        let plant = VoxelBlock {
-            color: [120, 90, 60],
-            air: false,
-            opaque: false,
-            full_cube: false,
-            fluid: VoxelFluid::None,
-            face_tiles: [0; 6],
-            plant_tile: dead_bush.plant_tile,
-            tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
-            cactus: false,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
-        };
-        let tile = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 2,
-            entities: Vec::new(),
-            columns: vec![
-                column(water, None, Some(sand)),
-                column(sand, Some(plant), None),
-                column(sand, None, None),
-                column(water, None, Some(sand)),
-            ],
-        };
-        let pixels = render_surface_tile(&tile, &textures, 16);
-        let width = 32usize;
-        let at = |x: usize, y: usize| {
-            let idx = (y * width + x) * 3;
-            [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
-        };
-        let water_pixel = at(8, 8);
-        let sand_pixel = at(24, 8);
-        assert_ne!(water_pixel, sand_pixel);
-        assert!(water_pixel[2] > water_pixel[0]);
-        let mut plant_changed = false;
-        for y in 16..32 {
-            for x in 16..32 {
-                if at(x, y) != sand_pixel {
-                    plant_changed = true;
-                }
-            }
+    fn textured(textures: &BlockTextures, name: &str) -> VoxelBlock {
+        let look = textures.appearance(name);
+        VoxelBlock {
+            face_tiles: look.face_tiles,
+            plant_tile: look.plant_tile,
+            ..VoxelBlock::untextured([120, 90, 60], true, true, VoxelFluid::None)
         }
-        assert!(plant_changed);
+    }
+
+    fn draw(tile: &SurfaceTile, textures: &BlockTextures, scale: u32) -> Vec<[u8; 3]> {
+        let cache = TileCache::new(textures, scale, 0.0, false);
+        let pixels = render_surface_tile(tile, &cache);
+        pixels.as_chunks::<3>().0.to_vec()
+    }
+
+    #[test]
+    fn biome_tint_colors_the_top_texels() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let grass = |tint: [u8; 3]| VoxelBlock {
+            tint,
+            tinted: 1 << TOP,
+            ..textured(&textures, "grass_block")
+        };
+        let show = |tint| {
+            draw(
+                &tile(1, vec![column(grass(tint), None, None)]),
+                &textures,
+                16,
+            )
+        };
+        let (plains, desert) = (show([145, 189, 89]), show([191, 183, 85]));
+        assert_ne!(plains, desert);
+        assert!(plains.iter().any(|pixel| pixel[1] > pixel[0]));
+        let small = draw(
+            &tile(1, vec![column(grass([145, 189, 89]), None, None)]),
+            &textures,
+            1,
+        );
+        let mean = |channel: usize| {
+            plains
+                .iter()
+                .map(|pixel| i32::from(pixel[channel]))
+                .sum::<i32>()
+                / 256
+        };
+        assert!((0..3).all(|i| (i32::from(small[0][i]) - mean(i)).abs() < 24));
+    }
+
+    #[test]
+    fn top_down_export_draws_end_portals_and_gateways() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let show = |layer: u8| {
+            let block = VoxelBlock {
+                layer,
+                ..VoxelBlock::untextured([12, 34, 56], false, false, VoxelFluid::None)
+            };
+            draw(&tile(1, vec![column(block, None, None)]), &textures, 16)
+        };
+        let (portal, gateway) = (show(1), show(2));
+        assert_ne!(portal, gateway);
+        assert!(portal.iter().any(|pixel| *pixel != portal[0]));
+    }
+
+    #[test]
+    fn colors_align_to_columns() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let colors = [[200, 0, 0], [0, 200, 0], [0, 0, 200], [200, 200, 0]];
+        let columns = colors
+            .map(|color| VoxelBlock::untextured(color, true, true, VoxelFluid::None))
+            .map(|block| column(block, None, None));
+        let pixels = draw(&tile(2, columns.into()), &textures, 2);
+        assert_eq!([pixels[0], pixels[2], pixels[8], pixels[10]], colors);
+    }
+
+    #[test]
+    fn water_hides_its_floor_with_depth_and_plants_cover_the_ground() {
+        let Some(textures) = BlockTextures::load() else {
+            return;
+        };
+        let water = VoxelBlock::untextured([50, 100, 220], false, false, VoxelFluid::Water);
+        let sand = VoxelBlock::untextured([219, 207, 163], true, true, VoxelFluid::None);
+        let flooded = |depth: i32| SurfaceColumn {
+            depth,
+            ..column(water, None, Some(sand))
+        };
+        let bush = textured(&textures, "dead_bush");
+        let columns = vec![
+            flooded(1),
+            flooded(20),
+            column(sand, Some(bush), None),
+            column(sand, None, None),
+        ];
+        let pixels = draw(&tile(2, columns), &textures, 16);
+        let (shallow, deep) = (pixels[0], pixels[16]);
+        assert!(shallow[0] > deep[0] && deep[0] >= 50 && deep[0] < 60);
+        let at = |x: usize, y: usize| pixels[(16 + y) * 32 + x];
+        assert_eq!(at(20, 4), [219, 207, 163]);
+        assert!((0..256).any(|i| at(i % 16, i / 16) != at(20, 4)));
     }
 
     #[test]
@@ -2116,59 +1823,28 @@ mod tests {
         let Some(textures) = BlockTextures::load() else {
             return;
         };
-        let cactus = textures.appearance("cactus");
-        let tile = cactus.face_tiles[2];
-        if tile == 0 {
+        let cactus = textured(&textures, "cactus");
+        let Some(top) = Some(cactus.face_tiles[TOP]).filter(|top| *top != 0) else {
             return;
-        }
-        let block = VoxelBlock {
-            color: [90, 130, 45],
-            air: false,
-            opaque: true,
-            full_cube: true,
-            fluid: VoxelFluid::None,
-            face_tiles: cactus.face_tiles,
-            plant_tile: 0,
-            tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
-            cactus: true,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
         };
-        let tile_data = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 1,
-            entities: Vec::new(),
-            columns: vec![SurfaceColumn {
-                ground: block,
-                plant: None,
-                floor: None,
-                height: 160,
-            }],
-        };
-        let cache = TileCache::new(&textures);
-        for scale in [8u32, 16u32] {
-            let pixels = render_surface_tile(&tile_data, &textures, scale);
-            let width = scale as usize;
-            let mut distinct = std::collections::HashSet::new();
-            for sy in 0..scale {
-                for sx in 0..scale {
-                    let tx = ((sx as u64 * 16) / scale as u64) as usize;
-                    let ty = ((sy as u64 * 16) / scale as u64) as usize;
-                    let expected = cache.atlas_rgba(tile, tx, ty).0;
-                    let idx = ((sy as usize) * width + sx as usize) * 3;
-                    let actual = [pixels[idx], pixels[idx + 1], pixels[idx + 2]];
-                    assert_eq!(actual, expected, "scale {scale} pixel {sx},{sy}");
-                    distinct.insert(expected);
-                }
-            }
-            assert!(distinct.len() > 4, "cactus tile should contain detail");
+        let pixels = draw(&tile(1, vec![column(cactus, None, None)]), &textures, 16);
+        let (x, y) = textures.atlas.mapping().tile_origin(top);
+        let row = textures.atlas.width as usize;
+        let texels = textures.atlas.mip_levels[0].as_chunks::<4>().0;
+        for (index, pixel) in pixels.iter().enumerate() {
+            let [r, g, b, _] = texels[(y as usize + index / 16) * row + x as usize + index % 16];
+            assert_eq!(*pixel, [r, g, b]);
         }
+        let distinct: std::collections::HashSet<_> = pixels.iter().collect();
+        assert!(distinct.len() > 4, "cactus tile should contain detail");
+    }
+
+    #[test]
+    fn relief_lights_rising_slopes_and_darkens_falling_ones() {
+        let mut image = vec![100u8; 3 * 3 * 3];
+        shade_relief(&mut image, &[64, 66, 64, 64, 66, 64, 64, 66, 64], 3, 1);
+        let [flat, rise, fall] = [image[9], image[12], image[15]];
+        assert!(rise > flat && flat > fall);
     }
 
     #[test]
@@ -2254,115 +1930,22 @@ mod tests {
         assert!(supplied.contains("supplied server jar"));
         let _ = fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn top_down_export_marks_entities_by_animation_class() {
         let Some(textures) = BlockTextures::load() else {
             return;
         };
-        let grass = textures.appearance("grass_block");
-        let ground = VoxelBlock {
-            color: [145, 189, 89],
-            air: false,
-            opaque: true,
-            full_cube: true,
-            fluid: VoxelFluid::None,
-            face_tiles: grass.face_tiles,
-            plant_tile: 0,
-            tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
-            cactus: false,
-            model_id: 0,
-            waterlogged: false,
-            emission: 0,
-            fluid_tile: 0,
-            layer: 0,
-            tint_kind: 0,
-        };
-        let tile = SurfaceTile {
-            base_block_x: 0,
-            base_block_z: 0,
-            size: 2,
-            columns: vec![column(ground, None, None); 4],
-            entities: vec![
-                mcseedr_core::SimpleEntity {
-                    kind: "cow".to_string(),
-                    x: 0.5,
-                    y: 64.0,
-                    z: 0.5,
-                    yaw: 0.0,
-                    biome: 255,
-                    collar: 255,
-                    variant: 0,
-                    marking: 0,
-                    color: 0,
-                    flags: 0,
-                    strength: 0,
-                    equipment: [0; 8],
-                    held_items: [0; 2],
-                    held_use: [0.0; 2],
-                    held_charge: [0; 2],
-                    carried: 0,
-                    age: 0.0,
-                },
-                mcseedr_core::SimpleEntity {
-                    kind: "zombie".to_string(),
-                    x: 1.5,
-                    y: 64.0,
-                    z: 1.5,
-                    yaw: 0.0,
-                    biome: 255,
-                    collar: 255,
-                    variant: 0,
-                    marking: 0,
-                    color: 0,
-                    flags: 0,
-                    strength: 0,
-                    equipment: [0; 8],
-                    held_items: [0; 2],
-                    held_use: [0.0; 2],
-                    held_charge: [0; 2],
-                    carried: 0,
-                    age: 0.0,
-                },
-            ],
-        };
-        let pixels = render_surface_tile(&tile, &textures, 8);
-        let at = |x: usize, y: usize| {
-            let idx = (y * 16 + x) * 3;
-            [pixels[idx], pixels[idx + 1], pixels[idx + 2]]
-        };
-        assert_eq!(at(4, 4), [232, 128, 64]);
-        assert_eq!(at(12, 12), [230, 64, 64]);
-        let empty = SurfaceTile {
-            entities: Vec::new(),
-            ..tile
-        };
-        let base = render_surface_tile(&empty, &textures, 8);
-        assert_ne!(pixels, base);
-    }
-
-    #[test]
-    fn tile_cache_animation_matches_core_at_same_time() {
-        let Some(textures) = BlockTextures::load() else {
-            return;
-        };
-        let base = textures
-            .atlas
-            .mip_levels
-            .first()
-            .cloned()
-            .unwrap_or_default();
-        let mut distinct = 0usize;
-        let mut previous: Option<Vec<u8>> = None;
-        for time in [0.0f32, 0.13, 0.47, 1.0] {
-            let cache = TileCache::new_at(&textures, time, true);
-            let expected = textures.atlas.animated_pixels(&base, time, true);
-            assert_eq!(cache.atlas, expected);
-            if previous.as_ref().is_some_and(|old| old != &expected) {
-                distinct += 1;
-            }
-            previous = Some(expected);
-        }
-        assert!(distinct > 0);
+        let ground = column(textured(&textures, "grass_block"), None, None);
+        let mut scene = tile(2, vec![ground; 4]);
+        let empty = draw(&scene, &textures, 8);
+        scene.entities = vec![
+            SimpleEntity::new("cow", 0.5, 64.0, 0.5, 0.0),
+            SimpleEntity::new("zombie", 1.5, 64.0, 1.5, 0.0),
+        ];
+        let pixels = draw(&scene, &textures, 8);
+        assert_eq!(pixels[4 * 16 + 4], [232, 128, 64]);
+        assert_eq!(pixels[12 * 16 + 12], [230, 64, 64]);
+        assert_ne!(pixels, empty);
     }
 }

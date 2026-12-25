@@ -342,7 +342,9 @@ fn client_jar_animation_frames_match_each_mcmeta() {
             let ox = index % columns * frame_width;
             let oy = index / columns * frame_height;
             let same = loaded.frames[frame_index][..frame_bytes]
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .enumerate()
                 .all(|(texel, actual)| {
                     let x = ox + texel % frame_width;

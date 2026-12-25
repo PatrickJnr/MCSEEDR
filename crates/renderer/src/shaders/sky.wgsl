@@ -163,6 +163,15 @@ struct Air {
     glow: vec3<f32>,
 };
 
+fn haze_between(eye_y: f32, end_y: f32) -> f32 {
+    let near = max(eye_y - globals.anchor.w, 0.0) * 0.012;
+    let gap = max(end_y - globals.anchor.w, 0.0) * 0.012 - near;
+    if (abs(gap) < 0.01) {
+        return exp(-near);
+    }
+    return exp(-near) * (1.0 - exp(-gap)) / gap;
+}
+
 fn air_between(rel: vec3<f32>) -> Air {
     let ray = view_ray(rel);
     if (!EFFECTS) {
@@ -186,8 +195,8 @@ fn air_between(rel: vec3<f32>) -> Air {
         let through = near * exp(-ray.w * globals.weather.w);
         return Air(vec3<f32>(through), sky_colour(ray.xyz) * (1.0 - through));
     }
-    let drop = exp(-max(rel.y - globals.anchor.w, 0.0) * 0.012);
-    let through = near * exp(-max(ray.w - 24.0, 0.0) * globals.weather.w * mix(0.35, 1.0, drop));
+    let thickness = mix(0.12, 1.0, haze_between(globals.camera.y, rel.y));
+    let through = near * exp(-max(ray.w - 24.0, 0.0) * globals.weather.w * thickness);
     return Air(vec3<f32>(through), horizon_colour(ray.xyz) * (1.0 - through));
 }
 

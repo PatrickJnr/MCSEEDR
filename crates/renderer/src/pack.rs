@@ -3,7 +3,6 @@ use crate::voxel::{GpuChunkMesh, GpuMesh, unit_byte};
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::{ATLAS_CELL, ATLAS_PAD, ATLAS_SIZE, AtlasImage, EQUIPMENT_ATLAS_BASE_Y};
 use std::f32::consts::TAU;
-use std::ops::Range;
 
 pub(crate) const KIND_PLAIN: u8 = 0;
 pub(crate) const KIND_WATER_TOP: u8 = 1;
@@ -13,6 +12,7 @@ pub(crate) const KIND_PORTAL: u8 = 4;
 pub(crate) const KIND_PLANT: u8 = 5;
 pub(crate) const KIND_LEAVES: u8 = 6;
 pub(crate) const KIND_GATEWAY: u8 = 7;
+pub(crate) const KIND_FAR: u8 = 8;
 pub(crate) const LEAF_SWAY: u8 = 30;
 pub(crate) const WATER_DEPTH_SPAN: f32 = 16.0;
 const SECTION_HEIGHT: f32 = 16.0;
@@ -30,10 +30,27 @@ pub struct BlockVertex {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct Section {
-    pub low: f32,
-    pub high: f32,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub hidden_by: u64,
     pub solid: [u32; 2],
     pub cutout: [u32; 2],
+    pub water: [u32; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Layer {
+    Solid,
+    Cutout,
+    Water,
+    Blend,
+}
+
+pub(crate) type LayeredQuad = (Layer, i32, [BlockVertex; 4]);
+
+pub fn mesh_id(level: u8, x: i64, z: i64) -> u64 {
+    let part = |value: i64| (value & 0xFFF_FFFF) as u64;
+    (u64::from(level) + 1) << 56 | part(x) << 28 | part(z)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -44,7 +61,6 @@ pub struct PackedMesh {
     pub blocks: Vec<BlockVertex>,
     pub actors: Vec<Vertex>,
     pub sections: Vec<Section>,
-    pub water: [u32; 2],
     pub blend: [u32; 2],
     pub water_level: [f32; 2],
 }
@@ -131,16 +147,18 @@ fn pack_vertex(vertex: &Vertex, kind: u8) -> BlockVertex {
     }
 }
 
-fn widest_level(water: &[(u8, [Vertex; 4])]) -> [f32; 2] {
+fn widest_level(quads: &[LayeredQuad]) -> [f32; 2] {
     let mut levels: Vec<[f32; 2]> = Vec::new();
-    for (kind, corners) in water {
-        let [a, b, c, d] = corners.map(|vertex| vertex.position[1]);
-        if *kind != KIND_WATER_TOP || a != b || a != c || a != d {
+    for (_, _, corners) in quads {
+        let [a, b, c, d] = corners.map(|vertex| vertex.position);
+        let water = corners[0].light[2] & (KIND_FAR - 1) == KIND_WATER_TOP;
+        if !water || [b, c, d].iter().any(|at| at[1] != a[1]) {
             continue;
         }
-        match levels.iter_mut().find(|[level, _]| *level == a) {
-            Some([_, count]) => *count += 1.0,
-            None => levels.push([a, 1.0]),
+        let area = (c[0] - a[0]).abs() * (c[2] - a[2]).abs();
+        match levels.iter_mut().find(|[level, _]| *level == a[1]) {
+            Some([_, total]) => *total += area,
+            None => levels.push([a[1], area]),
         }
     }
     levels
@@ -161,73 +179,88 @@ fn quads(mesh: &GpuMesh) -> impl Iterator<Item = [Vertex; 4]> + '_ {
 
 impl PackedMesh {
     pub fn new(mesh: &GpuChunkMesh, solid: &SolidTiles) -> Self {
-        let mut packed = Self {
-            origin: mesh.origin,
-            bounds_min: mesh.bounds_min,
-            bounds_max: mesh.bounds_max,
-            ..Self::default()
-        };
-        let mut opaque: Vec<(bool, i32, [f32; 2], [BlockVertex; 4])> =
-            Vec::with_capacity(mesh.opaque.vertices.len() / 4);
-        for corners in quads(&mesh.opaque) {
-            if is_actor(&corners[0]) {
-                packed.actors.extend_from_slice(&corners);
-                continue;
-            }
+        let mut actors = Vec::new();
+        let mut found: Vec<LayeredQuad> =
+            Vec::with_capacity((mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) / 4);
+        let mut add = |layer: Option<Layer>, corners: [Vertex; 4]| {
+            let kind = kind_of(&corners);
+            let layer = layer.unwrap_or(match kind {
+                KIND_WATER_TOP | KIND_WATER_SIDE => Layer::Water,
+                _ => Layer::Blend,
+            });
             let heights = corners.map(|vertex| vertex.position[1]);
             let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
             let high = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             let section = ((low + high) * 0.5 / SECTION_HEIGHT).floor() as i32;
-            let kind = kind_of(&corners);
-            opaque.push((
-                !solid.covers(&corners),
-                section,
-                [low, high],
-                corners.map(|vertex| pack_vertex(&vertex, kind)),
-            ));
+            let packed = corners.map(|vertex| pack_vertex(&vertex, kind));
+            found.push((layer, section, packed));
+        };
+        for corners in quads(&mesh.opaque) {
+            if is_actor(&corners[0]) {
+                actors.extend_from_slice(&corners);
+            } else if solid.covers(&corners) {
+                add(Some(Layer::Solid), corners);
+            } else {
+                add(Some(Layer::Cutout), corners);
+            }
         }
-        opaque.sort_by_key(|(cutout, section, ..)| (*cutout, *section));
+        quads(&mesh.translucent).for_each(|corners| add(None, corners));
+        Self {
+            origin: mesh.origin,
+            bounds_min: mesh.bounds_min,
+            bounds_max: mesh.bounds_max,
+            actors,
+            ..Self::grouped(found, |_| 0)
+        }
+    }
+
+    pub(crate) fn grouped(mut quads: Vec<LayeredQuad>, hidden_by: impl Fn(i32) -> u64) -> Self {
+        quads.sort_by_key(|(layer, section, _)| (*layer, *section));
+        let mut blend = [quads.len() as u32, 0];
         let mut found: Vec<(i32, Section)> = Vec::new();
-        packed.blocks.reserve(opaque.len() * 4);
-        for (index, (cutout, id, [low, high], corners)) in opaque.iter().enumerate() {
-            packed.blocks.extend_from_slice(corners);
+        for (index, (layer, id, corners)) in quads.iter().enumerate() {
+            if *layer == Layer::Blend {
+                blend = [blend[0].min(index as u32), blend[1] + 1];
+                continue;
+            }
             let at = found.binary_search_by_key(id, |(known, _)| *known);
             let at = at.unwrap_or_else(|at| {
                 let empty = Section {
-                    low: f32::INFINITY,
-                    high: f32::NEG_INFINITY,
+                    low: [f32::INFINITY; 3],
+                    high: [f32::NEG_INFINITY; 3],
+                    hidden_by: hidden_by(*id),
                     ..Section::default()
                 };
                 found.insert(at, (*id, empty));
                 at
             });
             let section = &mut found[at].1;
-            section.low = section.low.min(*low);
-            section.high = section.high.max(*high);
-            let range = if *cutout {
-                &mut section.cutout
-            } else {
-                &mut section.solid
+            for vertex in corners {
+                for axis in 0..3 {
+                    section.low[axis] = section.low[axis].min(vertex.position[axis]);
+                    section.high[axis] = section.high[axis].max(vertex.position[axis]);
+                }
+            }
+            let range = match layer {
+                Layer::Solid => &mut section.solid,
+                Layer::Cutout => &mut section.cutout,
+                _ => &mut section.water,
             };
             if range[1] == 0 {
                 range[0] = index as u32;
             }
             range[1] += 1;
         }
-        packed.sections = found.into_iter().map(|(_, section)| section).collect();
-        let (water, blend): (Vec<_>, Vec<_>) = quads(&mesh.translucent)
-            .map(|corners| (kind_of(&corners), corners))
-            .partition(|(kind, _)| matches!(*kind, KIND_WATER_TOP | KIND_WATER_SIDE));
-        packed.water_level = widest_level(&water);
-        for (range, group) in [(&mut packed.water, water), (&mut packed.blend, blend)] {
-            *range = [packed.blocks.len() as u32 / 4, group.len() as u32];
-            for (kind, corners) in group {
-                packed
-                    .blocks
-                    .extend(corners.iter().map(|vertex| pack_vertex(vertex, kind)));
-            }
+        Self {
+            water_level: widest_level(&quads),
+            sections: found.into_iter().map(|(_, section)| section).collect(),
+            blocks: quads
+                .into_iter()
+                .flat_map(|(.., corners)| corners)
+                .collect(),
+            blend,
+            ..Self::default()
         }
-        packed
     }
 
     pub fn is_empty(&self) -> bool {
@@ -241,10 +274,6 @@ impl PackedMesh {
     pub fn byte_size(&self) -> usize {
         std::mem::size_of_val(self.blocks.as_slice())
             + std::mem::size_of_val(self.actors.as_slice())
-    }
-
-    pub(crate) fn see_through(&self) -> Range<u32> {
-        self.water[0]..self.blend[0] + self.blend[1]
     }
 }
 
@@ -292,11 +321,10 @@ mod tests {
             panic!("expected two sections");
         };
         assert_eq!((low.solid, low.cutout), ([0, 1], [2, 1]));
-        assert_eq!((low.low, low.high), (2.0, 3.0));
+        assert_eq!((low.low, low.high), ([0.0, 2.0, 0.0], [1.0, 8.0, 1.0]));
         assert_eq!((high.solid, high.cutout[1]), ([1, 1], 0));
-        assert_eq!((packed.water, packed.blend), ([3, 1], [4, 1]));
+        assert_eq!((low.water, packed.blend), ([3, 1], [4, 1]));
         assert_eq!(packed.water_level, [8.0, 1.0]);
-        assert_eq!(packed.see_through(), 3..5);
         let flipped = &packed.blocks[4..8];
         assert_eq!(flipped[0].position, [1.0, 40.0, 0.0]);
         assert_eq!(flipped[3].position, [0.0, 40.0, 0.0]);

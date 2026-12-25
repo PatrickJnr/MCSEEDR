@@ -3,6 +3,7 @@ use chunker_worldgen::biome::data::BiomeData;
 use mcseedr_core::Dimension;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
 use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
@@ -146,6 +147,56 @@ fn lerp_value(a: &TrackValue, b: &TrackValue, t: f32) -> TrackValue {
 }
 
 impl SkyTimeline {
+    fn classic() -> Self {
+        let mut tracks: HashMap<String, Track> = HashMap::new();
+        for ticks in (0..24000).step_by(50).chain([23999]) {
+            let day = ticks as f32 / 24000.0 - 0.25;
+            let part = day.rem_euclid(1.0);
+            let turn = (part * 2.0 + 0.5 - (part * PI).cos() / 2.0) / 3.0;
+            let degrees = (turn - part + day) * 360.0;
+            let height = (turn * TAU).cos();
+            let bright = (height * 2.0 + 0.5).clamp(0.0, 1.0);
+            let light = (height * 2.0 + 0.2).clamp(0.0, 1.0) * 0.8 + 0.2;
+            let stars = (0.75 - height * 2.0).clamp(0.0, 1.0);
+            let glow = (height * 1.25 + 0.5).clamp(0.0, 1.0);
+            let glow_alpha = if height.abs() <= 0.4 {
+                (1.0 - (1.0 - (glow * PI).sin()) * 0.99).powi(2)
+            } else {
+                0.0
+            };
+            let gray = |low: f32, blue: f32| {
+                let channel = low + (1.0 - low) * bright;
+                TrackValue::Color([channel, channel, blue + (1.0 - blue) * bright, 1.0])
+            };
+            let cool = light * 0.65 + 0.35;
+            for (name, value) in [
+                ("sky_color", gray(0.0, 0.0)),
+                ("fog_color", gray(0.06, 0.09)),
+                ("cloud_color", gray(0.1, 0.15)),
+                (
+                    "sunrise_sunset_color",
+                    TrackValue::Color([glow * 0.3 + 0.7, glow * glow * 0.7 + 0.2, 0.2, glow_alpha]),
+                ),
+                ("sky_light_color", TrackValue::Color([cool, cool, 1.0, 1.0])),
+                ("sky_light_factor", TrackValue::Number(light * 0.95 + 0.05)),
+                ("star_brightness", TrackValue::Number(stars * stars * 0.5)),
+                ("sun_angle", TrackValue::Number(degrees)),
+                ("star_angle", TrackValue::Number(degrees)),
+                ("moon_angle", TrackValue::Number(degrees + 180.0)),
+            ] {
+                let track = tracks.entry(name.to_string()).or_insert(Track {
+                    keyframes: Vec::new(),
+                    ease: Ease::Linear,
+                });
+                track.keyframes.push(Keyframe { ticks, value });
+            }
+        }
+        Self {
+            period: 24000,
+            tracks,
+        }
+    }
+
     fn parse(text: &str) -> Option<Self> {
         let value = serde_json::from_str::<Value>(text).ok()?;
         let period = value
@@ -674,7 +725,18 @@ impl EnvironmentColors {
         ((bytes.len() as u64) <= limit).then_some(bytes)
     }
 
-    pub fn load_server_jar(path: &Path) -> Option<Self> {
+    pub fn open(version: McVersion, server_jar: Option<&Path>, client_jar: Option<&Path>) -> Self {
+        let mut colors = server_jar
+            .and_then(Self::load_server_jar)
+            .unwrap_or_default();
+        colors.load_generated_worldgen(version);
+        if !client_jar.is_some_and(|jar| colors.load_timeline_from_client_jar(jar)) {
+            colors.timeline = Some(SkyTimeline::classic());
+        }
+        colors
+    }
+
+    fn load_server_jar(path: &Path) -> Option<Self> {
         let file = std::fs::File::open(path).ok()?;
         let mut archive = zip::ZipArchive::new(file).ok()?;
         let mut out = Self::default();
@@ -689,7 +751,7 @@ impl EnvironmentColors {
         (loaded > 0).then_some(out)
     }
 
-    pub fn load_generated_worldgen(&mut self, version: McVersion) -> bool {
+    fn load_generated_worldgen(&mut self, version: McVersion) -> bool {
         let Some(bytes) = chunker_data::vanilla::generated_worldgen_bytes(version) else {
             return false;
         };
@@ -705,7 +767,7 @@ impl EnvironmentColors {
         }
     }
 
-    pub fn load_timeline_from_client_jar(&mut self, path: &Path) -> bool {
+    fn load_timeline_from_client_jar(&mut self, path: &Path) -> bool {
         let Ok(file) = std::fs::File::open(path) else {
             return false;
         };
@@ -724,10 +786,6 @@ impl EnvironmentColors {
         self.timeline = Some(timeline);
         self.source = format!("{} + day.json timeline", self.source);
         true
-    }
-
-    pub fn has_timeline(&self) -> bool {
-        self.timeline.is_some()
     }
 
     pub fn sky_state(
@@ -932,6 +990,40 @@ mod tests {
         assert_eq!(timeline.number("sun_angle", 20), Some(40.0));
         assert_eq!(timeline.number("sun_angle", 80), Some(200.0));
         assert_eq!(timeline.number("sun_angle", 50), Some(120.0));
+    }
+
+    #[test]
+    fn the_classic_day_matches_the_official_timeline() {
+        let jar = mcseedr_core::cache::default_jars_dir().join("26.3/client-26.3.jar");
+        let mut official = EnvironmentColors::default();
+        if !official.load_timeline_from_client_jar(&jar) {
+            return;
+        }
+        let classic = EnvironmentColors {
+            timeline: Some(SkyTimeline::classic()),
+            ..Default::default()
+        };
+        for hour in 0..48 {
+            let state = |from: &EnvironmentColors| {
+                let sky = from.sky_state(Dimension::Overworld, "plains", hour as f32 / 48.0, 0.0);
+                let turn = |degrees: f32| degrees.to_radians().sin_cos();
+                let mut all = vec![
+                    sky.star_brightness,
+                    turn(sky.sun_angle).0,
+                    turn(sky.sun_angle).1,
+                ];
+                all.extend([turn(sky.moon_angle).0, turn(sky.star_angle).1]);
+                all.extend(sky.sky_color);
+                all.extend(sky.fog_color);
+                all.extend(sky.cloud_color);
+                all.extend(sky.sky_light);
+                all.push(sky.sunrise_color[3]);
+                all
+            };
+            for (index, (old, new)) in state(&classic).iter().zip(state(&official)).enumerate() {
+                assert!((old - new).abs() < 0.06, "{hour} {index}: {old} {new}");
+            }
+        }
     }
 
     #[test]

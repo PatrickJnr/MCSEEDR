@@ -103,13 +103,13 @@ fn depth_target(
 }
 
 fn opaque_batches(chunks: &mut Chunks, frame: &Frame, in_view: bool) -> [Batch; 4] {
-    [
+    let layers = [
         (Layer::Solid, Some(true)),
         (Layer::Solid, Some(false)),
         (Layer::Cutout, None),
         (Layer::Actors, None),
-    ]
-    .map(|(layer, settled)| chunks.list(layer, settled, in_view, |low, high| frame.sees(low, high)))
+    ];
+    chunks.lists(layers, in_view, |low, high| frame.sees(low, high))
 }
 
 fn screen_pass(
@@ -300,7 +300,6 @@ impl VoxelRenderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        size: [u32; 2],
         view: &FrameGlobals,
         chunks: &[RenderChunk],
         atlas: Option<&AtlasImage>,
@@ -311,7 +310,7 @@ impl VoxelRenderer {
         let time_ms = (view.time.max(0.0) * 20.0) as u64 * 50;
         if self
             .textures
-            .sync(device, queue, atlas, time_ms, view.animate)
+            .sync(device, queue, encoder, atlas, time_ms, view.animate)
         {
             let layout = &self.layouts.globals;
             self.globals_groups = self
@@ -340,9 +339,9 @@ impl VoxelRenderer {
         if !self
             .targets
             .as_ref()
-            .is_some_and(|targets| targets.fits(size, reflections))
+            .is_some_and(|targets| targets.fits(view.size, reflections))
         {
-            let targets = Targets::new(device, &self.layouts, size, reflections);
+            let targets = Targets::new(device, &self.layouts, view.size, reflections);
             self.targets = Some(targets);
         }
         let Some(targets) = &self.targets else {
@@ -387,14 +386,10 @@ impl VoxelRenderer {
             Some((cascades, _)) => (0..CASCADES)
                 .filter(|index| redraw[*index])
                 .map(|index| {
-                    let batches = [Layer::Solid, Layer::Cutout, Layer::Actors].map(|layer| {
-                        let touches = |low, high| {
-                            (layer != Layer::Actors || index < 3)
-                                && cascades[index].touches(low, high)
-                        };
-                        self.chunks.list(layer, None, false, touches)
-                    });
-                    (index, batches)
+                    let layers = [Layer::Solid, Layer::Cutout, Layer::Actors];
+                    let touches = |low, high| cascades[index].touches(low, high);
+                    let layers = layers.map(|layer| (layer, None));
+                    (index, self.chunks.lists(layers, false, touches))
                 })
                 .collect(),
             None => Vec::new(),
@@ -403,7 +398,11 @@ impl VoxelRenderer {
             .as_ref()
             .map(|mirror| opaque_batches(&mut self.chunks, mirror, false));
         let opaque = opaque_batches(&mut self.chunks, &frame, true);
-        let water = self.chunks.list(Layer::Water, None, true, |_, _| true);
+        let [water] = self
+            .chunks
+            .lists([(Layer::Water, None)], true, |low, high| {
+                frame.sees(low, high)
+            });
         self.chunks.upload_commands(device, queue);
 
         self.timing.begin();

@@ -1075,22 +1075,32 @@ impl MaterialSystem {
     pub fn surface_blocks(
         &self,
         samplers: &mut SamplerContext,
+        grid: DensityVolume,
         biome_getter: &mut dyn FnMut(i32, i32, i32) -> BiomeId,
+        possible_biomes: &FxHashSet<BiomeId>,
         gen_ctx: GenerationContext,
         queries: &[SurfaceQuery],
-    ) -> Vec<Option<BlockState>> {
-        if queries.is_empty() {
-            return Vec::new();
-        }
-        let first = queries[0];
-        let volume = DensityVolume::blocks(1, 1, 1, first.x, first.y, first.z);
-        let mut ctx = RuleContext::new(self, samplers, volume, biome_getter, gen_ctx, None);
+        core_depth: i32,
+    ) -> Vec<[Option<BlockState>; 2]> {
+        let volume = DensityVolume::blocks(1, 1, 1, grid.min_x, grid.min_y, grid.min_z);
+        let mut ctx = RuleContext::new(
+            self,
+            samplers,
+            volume,
+            biome_getter,
+            gen_ctx,
+            Some(possible_biomes),
+        );
+        ctx.prelim_volume = grid;
         let rule = ctx.compile();
         let mut out = Vec::with_capacity(queries.len());
         for query in queries {
             ctx.update_xz(query.x, query.z, query.gradient_x, query.gradient_z);
-            ctx.update_y(1, 1, query.water_height, query.y);
-            out.push(ctx.try_apply(&rule, query.x, query.y, query.z));
+            out.push([0, core_depth].map(|depth| {
+                let y = query.y - depth;
+                ctx.update_y(1 + depth, 1, query.water_height, y);
+                ctx.try_apply(&rule, query.x, y, query.z)
+            }));
         }
         out
     }

@@ -4,7 +4,7 @@ use crate::light::Lightmap;
 use crate::mesh::Vertex;
 use crate::voxel::{GpuChunkMesh, GpuMesh};
 use anyhow::{Context, Result, bail};
-use mcseedr_core::{AtlasImage, AtlasMapping, DetailTexture};
+use mcseedr_core::AtlasImage;
 use rayon::prelude::*;
 use std::borrow::Cow;
 use std::fs::File;
@@ -60,45 +60,14 @@ pub struct RgbaRenderResult {
     pub translucent_triangles: usize,
 }
 
-const PORTAL_COLORS: [[f32; 3]; 16] = [
-    [0.022087, 0.098399, 0.110818],
-    [0.011892, 0.095924, 0.089485],
-    [0.027636, 0.101689, 0.100326],
-    [0.046564, 0.109883, 0.114838],
-    [0.064901, 0.117696, 0.097189],
-    [0.063761, 0.086895, 0.123646],
-    [0.084817, 0.111994, 0.166380],
-    [0.097489, 0.154120, 0.091064],
-    [0.106152, 0.131144, 0.195191],
-    [0.097721, 0.110188, 0.187229],
-    [0.133516, 0.138278, 0.148582],
-    [0.070006, 0.243332, 0.235792],
-    [0.196766, 0.142899, 0.214696],
-    [0.047281, 0.315338, 0.321970],
-    [0.204675, 0.390010, 0.302066],
-    [0.080955, 0.314821, 0.661491],
-];
-
 struct AtlasSampler<'a> {
     image: &'a AtlasImage,
-    mapping: AtlasMapping,
     pixels: Cow<'a, [u8]>,
 }
 
 fn unit_texel(pixels: &[u8], offset: usize) -> Option<[f32; 4]> {
     let texel = pixels.get(offset..offset + 4)?;
     Some(std::array::from_fn(|index| f32::from(texel[index]) / 255.0))
-}
-
-fn detail_sample(texture: Option<&DetailTexture>, u: f32, v: f32) -> [f32; 4] {
-    texture
-        .and_then(|texture| {
-            let (width, height) = (texture.width as usize, texture.height as usize);
-            let x = ((u.rem_euclid(1.0) * width as f32) as usize).min(width.checked_sub(1)?);
-            let y = ((v.rem_euclid(1.0) * height as f32) as usize).min(height.checked_sub(1)?);
-            unit_texel(&texture.rgba, (y * width + x) * 4)
-        })
-        .unwrap_or([0.0, 0.0, 0.0, 1.0])
 }
 
 impl<'a> AtlasSampler<'a> {
@@ -115,11 +84,7 @@ impl<'a> AtlasSampler<'a> {
             }
             None => Cow::Borrowed(base),
         };
-        (!pixels.is_empty()).then(|| Self {
-            image,
-            mapping: image.mapping(),
-            pixels,
-        })
+        (!pixels.is_empty()).then_some(Self { image, pixels })
     }
 
     fn texel(&self, u: f32, v: f32) -> Option<[f32; 4]> {
@@ -127,30 +92,6 @@ impl<'a> AtlasSampler<'a> {
         let x = ((u.max(0.0) * width as f32) as usize).min(width.checked_sub(1)?);
         let y = ((v.max(0.0) * height as f32) as usize).min(height.checked_sub(1)?);
         unit_texel(&self.pixels, (y * width + x) * 4)
-    }
-
-    fn portal(&self, [x, y]: [f32; 2], layers: usize, time: f32) -> [f32; 4] {
-        let day = time * 20.0 / 24000.0 % 1.0;
-        let sky = detail_sample(self.image.end_sky.as_ref(), x, y);
-        let mut color: [f32; 3] = std::array::from_fn(|index| sky[index] * PORTAL_COLORS[0][index]);
-        for (index, palette) in PORTAL_COLORS.iter().enumerate().take(layers) {
-            let layer = (index + 1) as f32;
-            let s = x * 0.5 + 0.25 + 17.0 / layer;
-            let t = y * 0.5 + 0.25 + (2.0 + layer / 1.5) * (day * 1.5);
-            let (sin, cos) = ((layer * layer * 4321.0 + layer * 9.0) * 2.0)
-                .to_radians()
-                .sin_cos();
-            let scale = (4.5 - layer / 4.0) * 2.0;
-            let texel = detail_sample(
-                self.image.end_portal.as_ref(),
-                scale * (s * cos - t * sin),
-                scale * (s * sin + t * cos),
-            );
-            for channel in 0..3 {
-                color[channel] += texel[channel] * palette[channel];
-            }
-        }
-        [color[0], color[1], color[2], 1.0]
     }
 }
 
@@ -336,7 +277,8 @@ impl Scene<'_> {
             ];
             let atlas = self.atlas.as_ref()?;
             let layers = if layer > 50.5 { 16 } else { 15 };
-            return Some(atlas.portal(screen, layers, self.options.time));
+            let [r, g, b] = atlas.image.portal_color(screen, layers, self.options.time);
+            return Some([r, g, b, 1.0]);
         }
         let texel = match &self.atlas {
             Some(atlas) => atlas.texel(u, v)?,
@@ -557,7 +499,7 @@ pub fn write_png_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Resu
 mod tests {
     use super::*;
     use crate::voxel::{GpuMeshOptions, mesh_gpu_chunk};
-    use mcseedr_core::{AtlasAnimation, VoxelBlock, VoxelFluid, VoxelSource};
+    use mcseedr_core::{AtlasAnimation, DetailTexture, VoxelBlock, VoxelFluid, VoxelSource};
     use std::io::Read;
 
     struct Cube;
@@ -689,7 +631,7 @@ mod tests {
             rgba: vec![200, 100, 50, 255],
         };
         let mut pixels = [255u8; 4].repeat(32 * 32);
-        for row in pixels.chunks_exact_mut(32 * 4).take(16) {
+        for row in pixels.as_chunks_mut::<128>().0.iter_mut().take(16) {
             row[16 * 4..].copy_from_slice(&[255, 0, 0, 255].repeat(16));
         }
         let atlas = AtlasImage {

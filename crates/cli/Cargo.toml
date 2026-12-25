@@ -18,4 +18,5 @@ mcseedr-cubiomes.workspace = true
 mcseedr-export.workspace = true
 mcseedr-java.workspace = true
 mcseedr-renderer.workspace = true
+rayon.workspace = true
 serde_json.workspace = true

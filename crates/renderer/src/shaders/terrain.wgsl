@@ -6,6 +6,7 @@ const KIND_PORTAL: u32 = 4u;
 const KIND_PLANT: u32 = 5u;
 const KIND_LEAVES: u32 = 6u;
 const KIND_GATEWAY: u32 = 7u;
+const KIND_FAR: u32 = 8u;
 
 struct BlockVertex {
     @location(0) position: vec3<f32>,
@@ -66,8 +67,23 @@ fn block_position(in: BlockVertex, kind: u32) -> vec3<f32> {
 
 @vertex
 fn vs_block(in: BlockVertex) -> Surface {
-    let kind = u32(in.light.z * 255.0 + 0.5);
-    return emit_surface(block_position(in, kind), in.uv, in.color, in.shade, in.light.xy, kind, in.place.w);
+    let code = u32(in.light.z * 255.0 + 0.5);
+    var shade = in.shade;
+    let far_wall = code >= KIND_FAR && is_wall(shade.x);
+    if (far_wall) {
+        shade.y = 1.0;
+    }
+    var out = emit_surface(block_position(in, code), in.uv, in.color, shade, in.light.xy, code, in.place.w);
+    if (far_wall) {
+        out.shade.y = 1.0 - 0.4 * in.shade.z / in.shade.y;
+        out.shade.z = in.shade.z * 255.0;
+        out.kind = code | (u32(in.light.w * 255.0 + 0.5) << 8u);
+    }
+    return out;
+}
+
+fn is_wall(face_shade: f32) -> bool {
+    return face_shade > 0.55 && face_shade < 0.9;
 }
 
 @vertex
@@ -79,6 +95,35 @@ fn vs_actor(in: ActorVertex) -> Surface {
 fn surface_normal(rel: vec3<f32>) -> vec3<f32> {
     let n = normalize(cross(dpdx(rel), dpdy(rel)));
     return n * select(1.0, -1.0, dot(n, view_ray(rel).xyz) > 0.0);
+}
+
+fn block_sprite(at: vec2<f32>, tile: u32) -> vec4<f32> {
+    let corner = vec2<f32>(vec2<u32>(tile & 127u, tile >> 7u) * 32u + 8u);
+    return sprite_texel(corner + fract(at) * 16.0, dpdx(at) * 16.0, dpdy(at) * 16.0);
+}
+
+fn far_colour(in: Surface) -> vec4<f32> {
+    var seen = in;
+    var at = in.rel.xz;
+    let tiles = vec2<u32>(round(in.uv * 65535.0));
+    var tile = tiles.x;
+    if (is_wall(in.shade.x)) {
+        at = vec2<f32>(select(in.rel.x, in.rel.z, in.shade.x < 0.7), -in.rel.y);
+        let ao = max(in.shade.y, 0.6);
+        if (EFFECTS) {
+            seen.shade.y = ao;
+        } else {
+            seen.color = vec4<f32>(in.color.rgb * ao, in.color.a);
+        }
+        if (in.shade.z > f32(in.kind >> 8u) && tiles.y != 0u) {
+            tile = tiles.y;
+            if (EFFECTS) {
+                seen.color = vec4<f32>(1.0);
+            }
+        }
+    }
+    seen.kind = in.kind & (KIND_FAR - 1u);
+    return terrain_colour(seen, block_sprite(at, tile));
 }
 
 fn terrain_colour(in: Surface, texel: vec4<f32>) -> vec4<f32> {
@@ -111,6 +156,9 @@ fn terrain_colour(in: Surface, texel: vec4<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_solid(in: Surface) -> @location(0) vec4<f32> {
+    if (in.kind >= KIND_FAR) {
+        return far_colour(in);
+    }
     return terrain_colour(in, sprite(in.uv));
 }
 
@@ -176,9 +224,13 @@ fn fs_translucent(in: Surface, @builtin(front_facing) front: bool) -> @location(
         }
         return vec4<f32>(atmosphere(to_linear(deep) * 3.2, in.rel), in.fade);
     }
-    let texel = sprite(in.uv);
+    var texel = sprite(in.uv);
+    if (in.kind >= KIND_FAR) {
+        texel = block_sprite(in.rel.xz, u32(round(in.uv.x * 65535.0)));
+    }
     let alpha = texel.a * in.color.a * in.fade;
-    let watery = in.kind == KIND_WATER_TOP || in.kind == KIND_WATER_SIDE;
+    let kind = in.kind & (KIND_FAR - 1u);
+    let watery = kind == KIND_WATER_TOP || kind == KIND_WATER_SIDE;
     if (alpha < 0.004 || !(front || watery)) {
         discard;
     }

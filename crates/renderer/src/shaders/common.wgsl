@@ -164,12 +164,14 @@ fn snap_texel(texel: vec2<f32>, width: vec2<f32>) -> vec2<f32> {
 }
 
 fn sprite(uv: vec2<f32>) -> vec4<f32> {
+    let texel = uv * vec2<f32>(textureDimensions(atlas));
+    return sprite_texel(texel, dpdx(texel), dpdy(texel));
+}
+
+fn sprite_texel(texel: vec2<f32>, raw_dx: vec2<f32>, raw_dy: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(atlas));
-    let texel = uv * size;
-    let raw_dx = dpdx(texel);
-    let raw_dy = dpdy(texel);
     let longest = max(max(length(raw_dx), length(raw_dy)), 1e-5);
-    let shrink = select(min(1.0, 14.0 / longest), min(1.0, 0.99 / longest), uv.y * size.y >= 1280.0);
+    let shrink = select(min(1.0, 14.0 / longest), min(1.0, 0.99 / longest), texel.y >= 1280.0);
     let dx = raw_dx * shrink;
     let dy = raw_dy * shrink;
     let width = max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-5));

@@ -1,4 +1,3 @@
-use crate::camera::Camera;
 use crate::entities::push_entities;
 use crate::light::LightVolume;
 use crate::mesh::Vertex;
@@ -29,61 +28,6 @@ pub struct GpuChunkMesh {
     pub opaque: GpuMesh,
     pub translucent: GpuMesh,
     pub has_entities: bool,
-}
-
-pub fn sort_translucent_indices(mesh: &GpuMesh, origin: [f64; 3], camera: &Camera) -> Vec<u32> {
-    let Some(basis) = camera.basis() else {
-        return mesh.indices.clone();
-    };
-    let mut triangles: Vec<(usize, f64)> = mesh
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .enumerate()
-        .map(|(triangle, indices)| {
-            let mut total = 0.0;
-            let mut valid = true;
-            for &index in indices {
-                let Some(vertex) = mesh.vertices.get(index as usize) else {
-                    valid = false;
-                    break;
-                };
-                let world = [
-                    origin[0] + vertex.position[0] as f64,
-                    origin[1] + vertex.position[1] as f64,
-                    origin[2] + vertex.position[2] as f64,
-                ];
-                let delta = [
-                    world[0] - camera.eye[0],
-                    world[1] - camera.eye[1],
-                    world[2] - camera.eye[2],
-                ];
-                let depth = delta[0] * basis.forward[0]
-                    + delta[1] * basis.forward[1]
-                    + delta[2] * basis.forward[2];
-                total += depth;
-            }
-            let key = if valid {
-                total / 3.0
-            } else {
-                f64::NEG_INFINITY
-            };
-            (triangle, key)
-        })
-        .collect();
-    triangles.sort_by(|left, right| {
-        right
-            .1
-            .partial_cmp(&left.1)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| left.0.cmp(&right.0))
-    });
-    let mut sorted = Vec::with_capacity(mesh.indices.len());
-    for (triangle, _) in triangles {
-        sorted.extend_from_slice(&mesh.indices[triangle * 3..triangle * 3 + 3]);
-    }
-    sorted
 }
 
 impl GpuChunkMesh {
@@ -126,13 +70,6 @@ impl GpuChunkMesh {
             [0, 1, 2, 0, 2, 3]
         };
         target.indices.extend(order.map(|index| base + index));
-    }
-
-    pub fn sort_translucent(&mut self, camera: &Camera) {
-        if self.translucent.indices.len() < 6 {
-            return;
-        }
-        self.translucent.indices = sort_translucent_indices(&self.translucent, self.origin, camera);
     }
 
     pub fn triangle_count(&self) -> usize {
@@ -476,7 +413,8 @@ mod tests {
             &around(None, &center, Some(&east)),
             &GpuMeshOptions::default(),
         );
-        assert_eq!(joined.opaque.triangle_count(), 10);
+        let rim = 2;
+        assert_eq!(joined.opaque.triangle_count(), 10 + rim);
     }
 
     #[test]
@@ -803,31 +741,5 @@ mod tests {
             assert_eq!(vertex.color[0], vertex.color[1]);
         }
         assert!(found > 0);
-    }
-
-    #[test]
-    fn translucent_triangles_sort_far_to_near() {
-        let vertex = |x: f32, z: f32| Vertex {
-            position: [x, 0.0, z],
-            ..Vertex::default()
-        };
-        let mut chunk = GpuChunkMesh {
-            translucent: GpuMesh {
-                vertices: vec![
-                    vertex(0.0, 1.0),
-                    vertex(1.0, 1.0),
-                    vertex(0.0, 2.0),
-                    vertex(0.0, 4.0),
-                    vertex(1.0, 4.0),
-                    vertex(0.0, 5.0),
-                ],
-                indices: vec![0, 1, 2, 3, 4, 5],
-            },
-            ..GpuChunkMesh::default()
-        };
-        chunk.sort_translucent(&Camera::look_at([0.0, 2.0, 0.0], [0.0, 2.0, 1.0], 60.0));
-        assert_eq!(chunk.translucent.indices, vec![3, 4, 5, 0, 1, 2]);
-        chunk.sort_translucent(&Camera::look_at([0.0, 2.0, 6.0], [0.0, 2.0, 1.0], 60.0));
-        assert_eq!(chunk.translucent.indices, vec![0, 1, 2, 3, 4, 5]);
     }
 }
