@@ -333,11 +333,13 @@ impl Chunks {
                 remaining * remaining * remaining * RISE
             };
             let offset = |i: usize| (mesh.origin[i] - frame.anchor[i]) as f32;
+            let distance = distance_to_box(view.camera.eye, bounds);
+            let within = distance <= view.far;
             self.placed.push(Placed {
                 id: *id,
                 slot: places.len() as u32,
-                distance: distance_to_box(view.camera.eye, bounds),
-                visible: fade > 0.0 && shown && frame.sees(bounds.0, bounds.1),
+                distance,
+                visible: fade > 0.0 && shown && within && frame.sees(bounds.0, bounds.1),
                 settled: fade >= 1.0,
                 hidden: chunk.hidden,
                 bounds,

@@ -208,10 +208,6 @@ impl SavedSeeds {
             None
         }
     }
-
-    pub fn get(&self, index: usize) -> Option<&SavedSeed> {
-        self.entries.get(index)
-    }
 }
 
 #[cfg(test)]

@@ -31,15 +31,6 @@ impl Theme {
             Theme::Nether => "Dark crimson panels with lava orange and soul blue accents.",
         }
     }
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Theme::Navy => "navy",
-            Theme::Minecraft => "minecraft",
-            Theme::End => "end",
-            Theme::Nether => "nether",
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -218,10 +209,6 @@ pub fn c_bg() -> egui::Color32 {
     active_palette().bg
 }
 
-pub fn c_panel() -> egui::Color32 {
-    active_palette().panel
-}
-
 pub fn c_card() -> egui::Color32 {
     active_palette().card
 }
@@ -260,10 +247,6 @@ pub fn c_accent_text() -> egui::Color32 {
 
 pub fn c_hover() -> egui::Color32 {
     active_palette().hover
-}
-
-pub fn c_warn() -> egui::Color32 {
-    active_palette().warn
 }
 
 pub fn c_error() -> egui::Color32 {
@@ -321,6 +304,16 @@ pub struct UiSettings {
     pub continuous: bool,
     pub show_fps: bool,
     pub show_player_marker: bool,
+    pub update_on_launch: bool,
+    pub minimap: bool,
+    pub markers: bool,
+    pub map_style: map::MapStyle,
+    pub map_sites: bool,
+    pub map_places: bool,
+    pub map_grid: bool,
+    pub map_contours: bool,
+    pub map_slime: bool,
+    pub map_hidden: Vec<StructureKind>,
     pub fov: f64,
     pub camera_mode: CameraMode,
     pub visual_effects: bool,
@@ -335,18 +328,13 @@ pub struct UiSettings {
     pub water_wave_intensity: f32,
     pub water_surface_detail: f32,
     pub water_foam: f32,
+    pub turntable: bool,
     pub player_slim: bool,
-    pub player_turntable: bool,
     pub player_idle: bool,
     pub player_walk: bool,
     pub player_cape_visible: bool,
     pub player_username: String,
     pub player_skin_path: String,
-    pub player_yaw: f64,
-    pub player_pitch: f64,
-    pub player_distance: f64,
-    pub player_target: [f64; 3],
-    pub player_yaw_angle: f64,
 }
 
 impl Default for UiSettings {
@@ -365,8 +353,18 @@ impl Default for UiSettings {
             time_cycle: false,
             weather: false,
             continuous: true,
-            show_fps: true,
+            show_fps: false,
             show_player_marker: false,
+            update_on_launch: true,
+            minimap: true,
+            markers: true,
+            map_style: map::MapStyle::Terrain,
+            map_sites: true,
+            map_places: true,
+            map_grid: true,
+            map_contours: false,
+            map_slime: false,
+            map_hidden: vec![StructureKind::Mineshaft],
             fov: 70.0,
             camera_mode: CameraMode::Orbit,
             visual_effects: true,
@@ -381,18 +379,13 @@ impl Default for UiSettings {
             water_wave_intensity: 1.0,
             water_surface_detail: 1.0,
             water_foam: 1.0,
+            turntable: true,
             player_slim: false,
-            player_turntable: false,
             player_idle: true,
             player_walk: false,
             player_cape_visible: true,
             player_username: String::new(),
             player_skin_path: String::new(),
-            player_yaw: 160.0,
-            player_pitch: 10.0,
-            player_distance: 7.2,
-            player_target: [0.0, 1.0, 0.0],
-            player_yaw_angle: 0.0,
         }
     }
 }
@@ -450,28 +443,6 @@ impl UiSettings {
             self.fov = 70.0;
         }
         self.fov = self.fov.clamp(30.0, 100.0);
-        if !self.player_yaw.is_finite() {
-            self.player_yaw = 160.0;
-        }
-        self.player_yaw = self.player_yaw.rem_euclid(360.0);
-        if !self.player_pitch.is_finite() {
-            self.player_pitch = 10.0;
-        }
-        self.player_pitch = self.player_pitch.clamp(-89.0, 89.0);
-        if !self.player_distance.is_finite() {
-            self.player_distance = 7.2;
-        }
-        self.player_distance = self.player_distance.clamp(1.2, 20.0);
-        if self.player_target.iter().any(|value| !value.is_finite()) {
-            self.player_target = [0.0, 1.0, 0.0];
-        }
-        for value in &mut self.player_target {
-            *value = value.clamp(-4.0, 4.0);
-        }
-        if !self.player_yaw_angle.is_finite() {
-            self.player_yaw_angle = 0.0;
-        }
-        self.player_yaw_angle = self.player_yaw_angle.rem_euclid(360.0);
     }
 }
 

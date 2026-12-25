@@ -45,56 +45,9 @@ fn compare_summary_reports_counts_nearest_and_errors() {
             status: "jar structure start",
         },
     ];
-    assert_eq!(
-        compare_summary(&Some(Ok(rows))),
-        "2 results · nearest 45 blocks"
-    );
-    assert_eq!(compare_summary(&Some(Ok(Vec::new()))), "0 results");
-    assert_eq!(compare_summary(&Some(Err("no jar".to_string()))), "no jar");
-    assert_eq!(compare_summary(&None), "No results yet");
-}
-
-#[test]
-fn goto_history_deduplicates_and_caps() {
-    let mut history = Vec::new();
-    for index in 0..12 {
-        record_goto(
-            &mut history,
-            GotoHistoryEntry {
-                dimension: Dimension::Overworld,
-                x: index as f64,
-                y: 80.0,
-                z: 0.0,
-            },
-        );
-    }
-    assert_eq!(history.len(), GOTO_HISTORY_LIMIT);
-    assert_eq!(history[0].x, 11.0);
-    assert_eq!(history[9].x, 2.0);
-    record_goto(
-        &mut history,
-        GotoHistoryEntry {
-            dimension: Dimension::Overworld,
-            x: 5.0,
-            y: 80.0,
-            z: 0.0,
-        },
-    );
-    assert_eq!(history.len(), GOTO_HISTORY_LIMIT);
-    assert_eq!(history[0].x, 5.0);
-    assert_eq!(history.iter().filter(|entry| entry.x == 5.0).count(), 1);
-    record_goto(
-        &mut history,
-        GotoHistoryEntry {
-            dimension: Dimension::Nether,
-            x: 5.0,
-            y: 80.0,
-            z: 0.0,
-        },
-    );
-    assert_eq!(history[0].dimension, Dimension::Nether);
-    assert_eq!(history[1].dimension, Dimension::Overworld);
-    assert_eq!(history.len(), GOTO_HISTORY_LIMIT);
+    assert_eq!(compare_summary(&Ok(rows)), "2 found, nearest 45 blocks");
+    assert_eq!(compare_summary(&Ok(Vec::new())), "None found");
+    assert_eq!(compare_summary(&Err("no jar".to_string())), "no jar");
 }
 
 #[test]
@@ -106,50 +59,6 @@ fn version_list_includes_every_registered_entry() {
         assert!(text.contains(entry.id), "missing {}", entry.id);
     }
     assert_eq!(text.matches(',').count(), 47);
-}
-
-#[test]
-fn bedrock_map_marks_fixed_slime_chunks() {
-    let version = find(Edition::Bedrock, "1.21").expect("Bedrock 1.21");
-    let seed = Seed::parse(Edition::Bedrock, "dasboot").expect("seed");
-    let plain = compute_cubiomes_map(
-        version,
-        seed,
-        Dimension::Overworld,
-        (0, 0),
-        false,
-        false,
-        false,
-        false,
-    )
-    .expect("plain map");
-    let marked = compute_cubiomes_map(
-        version,
-        seed,
-        Dimension::Overworld,
-        (0, 0),
-        false,
-        true,
-        false,
-        false,
-    )
-    .expect("slime map");
-    assert!(!plain.note.contains("green overlay"));
-    assert!(
-        marked
-            .note
-            .contains("green overlay marks fixed seed-independent Bedrock slime chunks")
-    );
-    assert!(plain.rgb != marked.rgb);
-    let changed = plain
-        .rgb
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .zip(marked.rgb.as_chunks::<3>().0.iter())
-        .filter(|(a, b)| a != b)
-        .count();
-    assert!(changed > 0);
 }
 
 fn sample_rows() -> Vec<StructureRow> {
@@ -212,40 +121,30 @@ fn ui_corner_radii_stay_at_most_four() {
     assert!(small <= 4);
     assert!(small < large);
     let sources = [
-        ("helpers.rs", include_str!("helpers.rs")),
-        ("main.rs", include_str!("main.rs")),
-        ("engine.rs", include_str!("engine.rs")),
-        ("panels_world.rs", include_str!("panels_world.rs")),
-        ("panels_display.rs", include_str!("panels_display.rs")),
+        ("chart.rs", include_str!("chart.rs")),
+        ("export.rs", include_str!("export.rs")),
+        ("gallery.rs", include_str!("gallery.rs")),
+        ("places.rs", include_str!("places.rs")),
         ("player.rs", include_str!("player.rs")),
+        ("search.rs", include_str!("search.rs")),
+        ("settings.rs", include_str!("settings.rs")),
+        ("shell.rs", include_str!("shell.rs")),
+        ("studio.rs", include_str!("studio.rs")),
         ("view.rs", include_str!("view.rs")),
+        ("widgets.rs", include_str!("widgets.rs")),
+        ("world.rs", include_str!("world.rs")),
     ];
-    let mut progress_bars = 0;
     for (name, source) in sources {
-        for line in source.lines() {
-            let mut rest = line;
-            while let Some(at) = rest.find("CornerRadius::same(") {
-                rest = &rest[at + "CornerRadius::same(".len()..];
-                let digits: String = rest.chars().take_while(|ch| ch.is_ascii_digit()).collect();
-                if let Ok(value) = digits.parse::<u8>() {
-                    assert!(
-                        value <= 4,
-                        "{name} uses a corner radius of {value} px: {line}"
-                    );
-                }
-            }
-            progress_bars += line.matches("ProgressBar::new").count();
+        for part in source.split("CornerRadius::same(").skip(1) {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            let value: u8 = digits.parse().unwrap_or(0);
+            assert!(value <= 4, "{name} uses a corner radius of {value} px");
         }
-        if name != "helpers.rs" {
-            assert!(
-                !source.contains("ProgressBar::new"),
-                "{name} must draw progress bars through the progress_bar helper"
-            );
-        }
+        assert!(
+            !source.contains("ProgressBar::new"),
+            "{name} must draw progress bars through the progress_bar helper"
+        );
     }
-    assert_eq!(progress_bars, 1);
-    let helpers = include_str!("helpers.rs");
-    assert!(helpers.contains(".corner_radius(egui::CornerRadius::same(RADIUS_SMALL))"));
 }
 
 #[test]
@@ -338,15 +237,10 @@ fn ui_settings_round_trip_and_sanitize() {
         light_shafts: false,
         reflections: false,
         player_slim: true,
-        player_turntable: true,
+        turntable: false,
         player_idle: false,
         player_username: "Tester".to_string(),
         player_skin_path: "C:/skin.png".to_string(),
-        player_yaw: 123.0,
-        player_pitch: -12.0,
-        player_distance: 5.5,
-        player_target: [1.0, 2.0, 3.0],
-        player_yaw_angle: 45.0,
         ..UiSettings::default()
     };
     settings.save(&path).expect("save settings");
@@ -386,7 +280,10 @@ fn ui_settings_defaults_max_graphics() {
     assert!(defaults.light_shafts);
     assert!(!defaults.weather);
     assert!(defaults.continuous);
-    assert!(defaults.show_fps);
+    assert!(!defaults.show_fps);
+    assert!(defaults.minimap);
+    assert!(defaults.markers);
+    assert!(defaults.update_on_launch);
     assert_eq!(defaults.time_of_day, 0.25);
     assert!(!defaults.time_cycle);
     assert!(!defaults.show_player_marker);

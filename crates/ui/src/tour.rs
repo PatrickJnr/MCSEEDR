@@ -1,6 +1,89 @@
 use super::*;
 
 const SETTLE_TIMEOUT_SECS: f32 = 60.0;
+const DRAG_STEPS: u32 = 10;
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Act {
+    Move([f32; 2]),
+    Click([f32; 2]),
+    Double([f32; 2]),
+    Right([f32; 2]),
+    Drag([f32; 4]),
+    Pull([f32; 4]),
+    Wheel([f32; 3]),
+    Key(String),
+    Text(String),
+    Wait(u32),
+}
+
+impl Act {
+    fn frames(&self) -> Vec<Vec<egui::Event>> {
+        use egui::Event;
+        use egui::PointerButton::{Primary, Secondary};
+        let moved = |at: [f32; 2]| Event::PointerMoved(at.into());
+        let button = |at: [f32; 2], button, pressed| Event::PointerButton {
+            pos: at.into(),
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let press = |at, with| vec![vec![button(at, with, true)], vec![button(at, with, false)]];
+        let click = |at, with| [vec![vec![moved(at)]], press(at, with)].concat();
+        let drag = |[x0, y0, x1, y1]: [f32; 4], with| {
+            let at = |step: u32| {
+                let part = step as f32 / DRAG_STEPS as f32;
+                [x0 + (x1 - x0) * part, y0 + (y1 - y0) * part]
+            };
+            let mut frames = vec![vec![moved(at(0))], vec![button(at(0), with, true)]];
+            frames.extend((1..=DRAG_STEPS).map(|step| vec![moved(at(step))]));
+            frames.push(vec![button(at(DRAG_STEPS), with, false)]);
+            frames
+        };
+        match self {
+            Self::Move(at) => vec![vec![moved(*at)]],
+            Self::Click(at) => click(*at, Primary),
+            Self::Double(at) => [click(*at, Primary), press(*at, Primary)].concat(),
+            Self::Right(at) => click(*at, Secondary),
+            Self::Drag(path) => drag(*path, Primary),
+            Self::Pull(path) => drag(*path, Secondary),
+            Self::Wheel([x, y, amount]) => vec![
+                vec![moved([*x, *y])],
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, *amount),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            ],
+            Self::Key(name) => {
+                let (modifiers, name) = match name.strip_prefix("Ctrl+") {
+                    Some(name) => (egui::Modifiers::COMMAND | egui::Modifiers::CTRL, name),
+                    None => (egui::Modifiers::NONE, name.as_str()),
+                };
+                let Some(key) = egui::Key::from_name(name) else {
+                    eprintln!("TOUR FAILED unknown key {name}");
+                    return Vec::new();
+                };
+                let event = |pressed| Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                };
+                vec![
+                    vec![Event::ModifiersChanged(modifiers), event(true)],
+                    vec![event(false), Event::ModifiersChanged(egui::Modifiers::NONE)],
+                ]
+            }
+            Self::Text(text) => vec![vec![Event::Text(text.clone())]],
+            Self::Wait(frames) => vec![Vec::new(); *frames as usize],
+        }
+    }
+}
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -8,6 +91,7 @@ struct Shot {
     name: String,
     seed: Option<String>,
     version: Option<String>,
+    edition: Option<Edition>,
     dim: Option<Dimension>,
     eye: Option<[f64; 3]>,
     orbit: Option<[f64; 4]>,
@@ -26,7 +110,13 @@ struct Shot {
     view_distance: Option<i32>,
     lod: Option<i32>,
     clean: Option<bool>,
-    panel: Option<PanelKind>,
+    panel: Option<Tool>,
+    tab: u8,
+    stage: Stage,
+    map: Option<[f64; 3]>,
+    mob: Option<String>,
+    keys: bool,
+    act: Vec<Act>,
     settle: Option<f32>,
 }
 
@@ -42,6 +132,7 @@ pub(super) struct Tour {
     current: Option<Shot>,
     applied_at: Instant,
     settled_at: Option<Instant>,
+    script: VecDeque<Vec<egui::Event>>,
     frames: Vec<f32>,
     reported: u32,
     saving: Arc<AtomicBool>,
@@ -62,6 +153,7 @@ impl Tour {
                 current: None,
                 applied_at: Instant::now(),
                 settled_at: None,
+                script: VecDeque::new(),
                 frames: Vec::new(),
                 reported: 0,
                 saving: Arc::new(AtomicBool::new(false)),
@@ -72,6 +164,10 @@ impl Tour {
             }
         }
     }
+
+    pub(super) fn feed(&mut self, raw: &mut egui::RawInput) {
+        raw.events = self.script.pop_front().unwrap_or_default();
+    }
 }
 
 impl McseedrApp {
@@ -81,8 +177,10 @@ impl McseedrApp {
         };
         ctx.request_repaint();
         if !tour.saving.load(Ordering::Acquire) {
-            if let Some(shot) = tour.current.clone() {
-                self.advance_shot(ctx, &mut tour, &shot);
+            if let Some(mut shot) = tour.current.take() {
+                if self.advance_shot(ctx, &mut tour, &mut shot) {
+                    tour.current = Some(shot);
+                }
             } else if let Some(shot) = tour.shots.pop_front() {
                 self.apply_shot(ctx, &shot);
                 tour.current = Some(shot);
@@ -97,18 +195,26 @@ impl McseedrApp {
         self.tour = Some(tour);
     }
 
-    fn advance_shot(&mut self, ctx: &egui::Context, tour: &mut Tour, shot: &Shot) {
+    fn advance_shot(&mut self, ctx: &egui::Context, tour: &mut Tour, shot: &mut Shot) -> bool {
         let waited = tour.applied_at.elapsed().as_secs_f32();
-        let needs_world = !matches!(shot.panel, Some(PanelKind::Gallery | PanelKind::Player));
         let gpu = self.gpu_stats.read();
         let queued = gpu.queued_uploads;
         let status = &self.stream_status;
-        let world_ready = self.world_active && status.settled() && gpu.ready && queued == 0;
-        let ready = waited > 0.3
-            && self.assets_ready()
-            && !self.pending_load
-            && (world_ready || !needs_world);
-        if tour.settled_at.is_none() && (ready || waited > SETTLE_TIMEOUT_SECS) {
+        let shown = if self.in_studio() {
+            gpu.ready
+        } else if self.stage() == Stage::Map {
+            self.chart.ready()
+        } else {
+            let small = !self.prefs.minimap || self.shell.clean || self.chart.ready();
+            self.world_active && status.settled() && gpu.ready && queued == 0 && small
+        };
+        let ready = waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
+        let late = waited > SETTLE_TIMEOUT_SECS;
+        if !ready && !late || !tour.script.is_empty() {
+            tour.settled_at = None;
+        } else if !shot.act.is_empty() {
+            tour.script = shot.act.drain(..).flat_map(|act| act.frames()).collect();
+        } else if tour.settled_at.is_none() {
             tour.settled_at = Some(Instant::now());
             tour.frames.clear();
         }
@@ -125,11 +231,11 @@ impl McseedrApp {
                     status.queued,
                 );
             }
-            return;
+            return true;
         };
         tour.frames.push(self.frame_ms);
         if settled_at.elapsed().as_secs_f32() < shot.settle.unwrap_or(0.6) {
-            return;
+            return true;
         }
         let passes: Vec<String> = gpu
             .passes
@@ -149,7 +255,6 @@ impl McseedrApp {
             self.load_error,
             passes.join(", "),
         );
-        tour.current = None;
         tour.saving.store(true, Ordering::Release);
         let saving = tour.saving.clone();
         let path = tour.out.join(format!("{}.png", shot.name));
@@ -161,6 +266,7 @@ impl McseedrApp {
             saving.store(false, Ordering::Release);
             repaint.request_repaint();
         });
+        false
     }
 
     fn apply_shot(&mut self, ctx: &egui::Context, shot: &Shot) {
@@ -170,20 +276,21 @@ impl McseedrApp {
             self.seed_text = seed.clone();
         }
         if let Some(version) = &shot.version {
-            reload |= *version != self.version_key;
-            self.version_key = version.clone();
+            let edition = shot.edition.unwrap_or(Edition::Java);
+            reload |= (edition, version) != (self.edition, &self.version_key);
+            (self.edition, self.version_key) = (edition, version.clone());
         }
         if let Some(dimension) = shot.dim {
             reload |= dimension != self.dimension;
             self.dimension = dimension;
         }
-        self.animations = true;
-        self.chunk_animation = false;
-        self.time_cycle = false;
-        self.continuous = true;
+        self.prefs.animations = true;
+        self.prefs.chunk_animation = false;
+        self.prefs.time_cycle = false;
+        self.prefs.continuous = true;
         self.pending_auto_y = false;
         if reload {
-            self.apply_world_change(ctx, false);
+            self.load(ctx, false);
         }
         let look = |mode: CameraMode, at: [f64; 3], away: f64| {
             let (yaw, pitch) = (shot.yaw.unwrap_or(35.0), shot.pitch.unwrap_or(30.0));
@@ -215,28 +322,42 @@ impl McseedrApp {
         self.rig.fov = shot.fov.unwrap_or(self.rig.fov);
         self.scene_clock = Some(shot.clock.unwrap_or(100.0));
         self.biomes.clear();
-        self.time_of_day = shot.time.unwrap_or(self.time_of_day);
+        self.prefs.time_of_day = shot.time.unwrap_or(self.prefs.time_of_day);
         self.day_counter = shot.day.unwrap_or(self.day_counter);
-        self.weather = shot.weather.unwrap_or(self.weather);
-        self.rain = f32::from(u8::from(self.weather));
-        self.visual_effects = shot.effects.unwrap_or(self.visual_effects);
-        self.view_distance = shot.view_distance.unwrap_or(self.view_distance);
-        self.export_clean = shot.clean.unwrap_or(self.export_clean);
-        self.smooth_lighting = shot.lighting.unwrap_or(self.smooth_lighting);
+        self.prefs.weather = shot.weather.unwrap_or(self.prefs.weather);
+        self.rain = f32::from(u8::from(self.prefs.weather));
+        self.prefs.visual_effects = shot.effects.unwrap_or(self.prefs.visual_effects);
+        self.prefs.view_distance = shot.view_distance.unwrap_or(self.prefs.view_distance);
+        self.shell.clean = shot.clean.unwrap_or(self.shell.clean);
+        self.prefs.smooth_lighting = shot.lighting.unwrap_or(self.prefs.smooth_lighting);
         if let Some(water) = &shot.water {
-            self.water_preset = water.clone();
+            self.prefs.water_preset = water.clone();
         }
         if let Some(range) = shot.lod {
-            self.lod_enabled = range > 0;
-            self.lod_range = range.max(stream::LOD_RANGE_MIN);
+            self.prefs.lod_enabled = range > 0;
+            self.prefs.lod_range = range.max(stream::LOD_RANGE_MIN);
         }
         if let Some(theme) = shot.theme {
-            self.theme = theme;
+            self.prefs.theme = theme;
             apply_theme(ctx, theme);
         }
-        self.panel_open = shot.panel.is_some();
-        if let Some(panel) = shot.panel {
-            self.show_panel(panel);
+        egui::Popup::close_all(ctx);
+        self.shell.tool = None;
+        if let Some(tool) = shot.panel {
+            self.shell.open(tool, shot.tab);
+        }
+        self.shell.stage = shot.stage;
+        self.shell.keys_open = shot.keys;
+        if let Some([x, z, scale]) = shot.map {
+            self.chart.look_at([x, z], scale);
+        }
+        if let Some(mob) = &shot.mob {
+            self.gallery.choose(mob);
+        }
+        self.prefs.turntable = false;
+        self.studio.settle();
+        if let (Some(yaw), Some(pitch), true) = (shot.yaw, shot.pitch, self.in_studio()) {
+            self.studio.aim(yaw, pitch);
         }
     }
 }

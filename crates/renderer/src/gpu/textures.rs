@@ -1,9 +1,11 @@
+use super::frame::{AtlasPatch, FrameGlobals};
 use mcseedr_core::{
     ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasImage, DetailTexture,
     atlas_source_texel,
 };
 use rayon::prelude::*;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 use wgpu::util::DeviceExt;
 
 const RIPPLE_SIZE: usize = 256;
@@ -14,6 +16,7 @@ const COPY_ALIGNMENT: usize = 512;
 pub(super) struct Textures {
     atlas: wgpu::Texture,
     atlas_id: Option<u64>,
+    patch: Option<Arc<AtlasPatch>>,
     shown: Vec<(usize, u32)>,
     details: [wgpu::TextureView; 4],
     ripples: wgpu::TextureView,
@@ -239,6 +242,7 @@ impl Textures {
                 &[[255; 4]],
             ),
             atlas_id: None,
+            patch: None,
             shown: Vec::new(),
             details: detail_views(device, queue, None),
             ripples: whole(&texture_from(
@@ -257,15 +261,52 @@ impl Textures {
         }
     }
 
+    fn lay(&mut self, queue: &wgpu::Queue, patch: &Arc<AtlasPatch>) {
+        let known = self
+            .patch
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, patch));
+        let [width, height] = patch.size;
+        let room = self.atlas.size();
+        let fits = patch.at[0] + width <= room.width && patch.at[1] + height <= room.height;
+        if known || !fits || patch.rgba.len() != (width * height * 4) as usize {
+            return;
+        }
+        self.patch = Some(patch.clone());
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.atlas,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: patch.at[0],
+                    y: patch.at[1],
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &patch.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     pub(super) fn sync(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         atlas: Option<&AtlasImage>,
-        time_ms: u64,
-        animate: bool,
+        view: &FrameGlobals,
     ) -> bool {
+        let (time_ms, animate) = ((view.time.max(0.0) * 20.0) as u64 * 50, view.animate);
         let Some(atlas) = atlas else {
             return false;
         };
@@ -277,6 +318,10 @@ impl Textures {
             self.details = detail_views(device, queue, Some(atlas));
             self.shown = vec![(0, 0); atlas.animations.len()];
             self.atlas_id = Some(atlas.id);
+            self.patch = None;
+        }
+        if let Some(patch) = &view.patch {
+            self.lay(queue, patch);
         }
         if self.atlas.size().width != ATLAS_SIZE {
             return replaced;

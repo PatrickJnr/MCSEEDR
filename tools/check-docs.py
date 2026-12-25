@@ -45,37 +45,6 @@ def ui_source():
     return "\n".join(path.read_text(encoding="utf-8") for path in sorted(src.rglob("*.rs")))
 
 
-def check_ui_duplication():
-    source = ui_source()
-    if "Terrain ready" in source:
-        failures.append("UI still contains the stray Terrain ready text")
-    top_match = re.search(r"    (?:pub\(super\) )?fn top_bar\(&mut self, ui: &mut egui::Ui, ctx: &egui::Context\) \{", source)
-    end_match = re.search(r"    (?:pub\(super\) )?fn status_bar\(&mut self, ui: &mut egui::Ui\) \{", source)
-    top_start = top_match.start() if top_match else -1
-    top_end = end_match.start() if end_match else -1
-    if top_start < 0 or top_end < 0 or top_end <= top_start:
-        failures.append("UI top bar or status bar anchors not found")
-        return
-    top = source[top_start:top_end]
-    checks = {
-        'button("Share coordinates")': "Share coordinates",
-        'button("About")': "About",
-        'button("Keys")': "Keys",
-        'secondary_button(ui, "Copy")': "seed Copy button",
-    }
-    for needle, label in checks.items():
-        if top.count(needle) != 1:
-            failures.append(f"top bar must hold exactly one {label} action")
-    if 'button("Share coords")' in top:
-        failures.append("old Share coords button is still in the top bar")
-    if source.count('"Version list -') != 1:
-        failures.append("version list text must appear once, in the About dialog")
-    if 'egui::Panel::bottom("status-bar")' not in source:
-        failures.append("status bar panel is missing")
-    if 'fn draw_info_card(' not in source or "stats: Option<&str>" not in source:
-        failures.append("info card does not own optional stats")
-
-
 def check_csv_headers():
     source = ui_source()
     headers = re.findall(r'String::from\("((?:[a-z_]+)(?:,[a-z_]+)+)\\n"\)', source)
@@ -131,7 +100,6 @@ def check_generated_icon():
 def main():
     check_links()
     check_readme_scope()
-    check_ui_duplication()
     check_csv_headers()
     check_version_matrix()
     check_generated_icon()

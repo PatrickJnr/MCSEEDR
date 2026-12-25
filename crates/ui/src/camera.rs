@@ -42,7 +42,7 @@ impl CameraMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pose {
     pub at: [f64; 3],
     pub yaw: f64,

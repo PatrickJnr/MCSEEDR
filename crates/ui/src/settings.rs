@@ -1,0 +1,553 @@
+use super::*;
+use egui::{Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, vec2};
+
+const CREDITS: [(&str, &str); 4] = [
+    (
+        "Game files",
+        "Textures, models and world data belong to Mojang and are not part of MCSEEDR. They are read from the official jars or your own Minecraft folder and stay on this computer.",
+    ),
+    (
+        "World generation",
+        "chunker-worldgen for real terrain and Cubiomes for biome maps and seed searches.",
+    ),
+    (
+        "Libraries",
+        "Rust, egui and eframe, wgpu, serde, ureq, zip, png, rayon, lz4_flex, rustc-hash, rfd and the DirectX shader compiler.",
+    ),
+    (
+        "Icons and fonts",
+        "Phosphor Icons, Ubuntu Light, Hack, Noto Emoji and emoji-icon-font.",
+    ),
+];
+
+struct Quality {
+    name: &'static str,
+    tip: &'static str,
+    view_distance: i32,
+    lod_range: i32,
+    shadows: bool,
+    occlusion: bool,
+    shafts: bool,
+    bloom: bool,
+    reflections: bool,
+    water: &'static str,
+}
+
+const QUALITIES: [Quality; 4] = [
+    Quality {
+        name: "Low",
+        tip: "For laptops and older graphics cards",
+        view_distance: 6,
+        lod_range: 4096,
+        shadows: false,
+        occlusion: false,
+        shafts: false,
+        bloom: false,
+        reflections: false,
+        water: "low",
+    },
+    Quality {
+        name: "Medium",
+        tip: "Shadows and soft corners",
+        view_distance: 8,
+        lod_range: 8192,
+        shadows: true,
+        occlusion: true,
+        shafts: false,
+        bloom: true,
+        reflections: false,
+        water: "medium",
+    },
+    Quality {
+        name: "High",
+        tip: "Every effect, water adapts to this computer",
+        view_distance: 12,
+        lod_range: 16_384,
+        shadows: true,
+        occlusion: true,
+        shafts: true,
+        bloom: true,
+        reflections: true,
+        water: "auto",
+    },
+    Quality {
+        name: "Ultra",
+        tip: "Farthest view and the best water",
+        view_distance: 18,
+        lod_range: 32_768,
+        shadows: true,
+        occlusion: true,
+        shafts: true,
+        bloom: true,
+        reflections: true,
+        water: "cinematic",
+    },
+];
+
+#[derive(Default)]
+pub(super) struct DataPage {
+    jars: Job<JarDownloadProgress, JarDownloadSummary>,
+    summary: String,
+    report: Option<Vec<cache_data::CacheEntry>>,
+    asked: Option<&'static str>,
+}
+
+impl Quality {
+    fn apply(&self, prefs: &mut UiSettings) {
+        prefs.view_distance = self.view_distance;
+        prefs.lod_enabled = true;
+        prefs.lod_range = self.lod_range;
+        prefs.visual_effects = true;
+        prefs.shadows = self.shadows;
+        prefs.ambient_occlusion = self.occlusion;
+        prefs.light_shafts = self.shafts;
+        prefs.visual_effects_bloom = self.bloom;
+        prefs.reflections = self.reflections;
+        prefs.water_preset = self.water.to_string();
+    }
+
+    fn matches(&self, prefs: &UiSettings) -> bool {
+        let mut wanted = prefs.clone();
+        self.apply(&mut wanted);
+        wanted == *prefs
+    }
+}
+
+fn size_text(bytes: u64) -> String {
+    let megabytes = bytes as f64 / 1_048_576.0;
+    if megabytes >= 1000.0 {
+        format!("{:.1} GB", megabytes / 1024.0)
+    } else if megabytes >= 1.0 {
+        format!("{megabytes:.0} MB")
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+fn contents_text(size: cache_data::CacheSize) -> String {
+    match size.files {
+        0 => "Empty".to_string(),
+        1 => format!("{}  ·  1 file", size_text(size.bytes)),
+        files => format!("{}  ·  {files} files", size_text(size.bytes)),
+    }
+}
+
+fn theme_card(ui: &mut egui::Ui, theme: Theme, on: bool, width: f32) -> egui::Response {
+    let colors = palette(theme);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, theme.label())
+    });
+    let stroke = match (on, response.hovered()) {
+        (true, _) => Stroke::new(2.0, colors.accent),
+        (_, true) => Stroke::new(1.0, colors.border_soft),
+        _ => Stroke::new(1.0, colors.border),
+    };
+    let painter = ui.painter();
+    let radius = CornerRadius::same(RADIUS);
+    painter.rect(rect, radius, colors.card, stroke, egui::StrokeKind::Inside);
+    for (index, color) in colors.swatches.iter().enumerate() {
+        let at = rect.left_bottom() + vec2(12.0 + index as f32 * 16.0, -20.0);
+        let spot = Rect::from_min_size(at, vec2(13.0, 10.0));
+        painter.rect_filled(spot, CornerRadius::same(2), *color);
+    }
+    painter.text(
+        rect.left_top() + vec2(12.0, 10.0),
+        Align2::LEFT_TOP,
+        theme.label(),
+        FontId::proportional(13.0),
+        colors.text,
+    );
+    with_focus_ring(response, RADIUS).on_hover_text(theme.description())
+}
+
+impl McseedrApp {
+    pub(super) fn graphics_panel(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width();
+        let prefs = &mut self.prefs;
+        let mut level = QUALITIES
+            .iter()
+            .position(|quality| quality.matches(prefs))
+            .unwrap_or(QUALITIES.len());
+        let options: Vec<(usize, &str, &str)> = QUALITIES
+            .iter()
+            .enumerate()
+            .map(|(index, quality)| (index, quality.name, quality.tip))
+            .collect();
+        if segments(ui, &options, &mut level, Some(width)) {
+            QUALITIES[level].apply(prefs);
+        }
+        section(ui, "Distance");
+        let range = 2..=VIEW_DISTANCE_MAX;
+        slider(
+            ui,
+            "Full detail",
+            &mut prefs.view_distance,
+            range,
+            1.0,
+            |chunks| format!("{chunks:.0} chunks"),
+        );
+        toggle(
+            ui,
+            &mut prefs.lod_enabled,
+            "Far terrain",
+            "Shows the real landscape of this seed up to the horizon.",
+        );
+        if prefs.lod_enabled {
+            let range = stream::LOD_RANGE_MIN..=LOD_RANGE_MAX;
+            slider(
+                ui,
+                "Horizon",
+                &mut prefs.lod_range,
+                range,
+                256.0,
+                |blocks| format!("{:.1} km", blocks / 1000.0),
+            );
+        }
+        section(ui, "Light");
+        ui.spacing_mut().item_spacing.y = 3.0;
+        toggle(
+            ui,
+            &mut prefs.visual_effects,
+            "Shader effects",
+            "Turn this off for the plain look of the game.",
+        );
+        ui.add_enabled_ui(prefs.visual_effects, |ui| {
+            let effects = [
+                (
+                    &mut prefs.shadows,
+                    "Shadows",
+                    "Soft shadows from the sun and the moon",
+                ),
+                (
+                    &mut prefs.ambient_occlusion,
+                    "Dark corners",
+                    "Shade in corners and under trees",
+                ),
+                (
+                    &mut prefs.light_shafts,
+                    "Light shafts",
+                    "Sunlight streaks through leaves",
+                ),
+                (
+                    &mut prefs.visual_effects_bloom,
+                    "Glow",
+                    "Lava, lamps and the sun glow",
+                ),
+                (
+                    &mut prefs.reflections,
+                    "Reflections",
+                    "Water mirrors the sky and the shore",
+                ),
+            ];
+            for (value, label, tip) in effects {
+                toggle(ui, value, label, tip);
+            }
+        });
+        toggle(
+            ui,
+            &mut prefs.smooth_lighting,
+            "Smooth lighting",
+            "Blends light between blocks, like the setting in the game.",
+        );
+        toggle(
+            ui,
+            &mut prefs.fog_enabled,
+            "Fog",
+            "Fades the distance into the sky.",
+        );
+        section(ui, "Movement");
+        toggle(
+            ui,
+            &mut prefs.animations,
+            "Moving plants and water",
+            "Leaves sway, water ripples and mobs move a little.",
+        );
+        toggle(
+            ui,
+            &mut prefs.chunk_animation,
+            "Chunks rise into place",
+            "New terrain slides in instead of popping up.",
+        );
+        ui.spacing_mut().item_spacing.y = 7.0;
+        section(ui, "Water");
+        let preset = prefs.water_preset.clone();
+        let shown = match WaterQuality::from_label(&preset) {
+            Some(quality) => quality.display_label().to_string(),
+            None if preset == "auto" => format!("Automatic ({})", prefs.water_resolved),
+            None => "Own settings".to_string(),
+        };
+        let mut chosen: Option<Option<WaterQuality>> = None;
+        select(ui, "water-quality", &shown, width, |ui| {
+            if ui.selectable_label(preset == "auto", "Automatic").clicked() {
+                chosen = Some(None);
+            }
+            for quality in WaterQuality::ALL {
+                let on = preset == quality.label();
+                if ui.selectable_label(on, quality.display_label()).clicked() {
+                    chosen = Some(Some(quality));
+                }
+            }
+        });
+        match chosen {
+            Some(Some(quality)) => {
+                let params = quality.params();
+                prefs.water_preset = quality.label().to_string();
+                prefs.water_resolved = quality.label().to_string();
+                prefs.water_reflections = params.reflections;
+                prefs.water_wave_intensity = params.wave_intensity;
+                prefs.water_surface_detail = params.surface_detail;
+                prefs.water_foam = params.foam;
+            }
+            Some(None) => {
+                prefs.water_preset = "auto".to_string();
+                prefs.water_resolved = WaterQuality::Cinematic.label().to_string();
+                self.water_auto_samples.clear();
+            }
+            None => {}
+        }
+        let mut own = false;
+        for (value, most, label) in [
+            (&mut prefs.water_reflections, 1.0, "Mirror"),
+            (&mut prefs.water_wave_intensity, 1.5, "Waves"),
+            (&mut prefs.water_surface_detail, 1.5, "Ripples"),
+            (&mut prefs.water_foam, 1.5, "Foam"),
+        ] {
+            let slide = slider(ui, label, value, 0.0..=most, 0.05, |part| {
+                format!("{:.0}%", part * 100.0)
+            });
+            own |= slide.changed();
+        }
+        if own {
+            prefs.water_preset = "custom".to_string();
+        }
+    }
+
+    pub(super) fn view_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        section(ui, "Colours");
+        let width = (ui.available_width() - 8.0) * 0.5;
+        for pair in Theme::ALL.chunks(2) {
+            ui.horizontal(|ui| {
+                for theme in pair {
+                    if theme_card(ui, *theme, self.prefs.theme == *theme, width).clicked() {
+                        self.prefs.theme = *theme;
+                        apply_theme(ctx, *theme);
+                    }
+                }
+            });
+        }
+        section(ui, "On screen");
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let prefs = &mut self.prefs;
+        let choices = [
+            (
+                &mut prefs.minimap,
+                "Small map",
+                "The map in the bottom right corner (N)",
+            ),
+            (
+                &mut prefs.markers,
+                "Structure markers",
+                "Icons for structures near the camera",
+            ),
+            (
+                &mut prefs.map_places,
+                "Saved places",
+                "Icons for your saved places",
+            ),
+            (
+                &mut prefs.show_player_marker,
+                "Centre marker",
+                "Shows what the camera turns around",
+            ),
+            (
+                &mut prefs.show_fps,
+                "Frame rate",
+                "Speed and triangles in the location card (F3)",
+            ),
+        ];
+        for (value, label, tip) in choices {
+            toggle(ui, value, label, tip);
+        }
+        section(ui, "Application");
+        toggle(
+            ui,
+            &mut prefs.continuous,
+            "Draw all the time",
+            "Keeps water and leaves moving. Turn this off to save power.",
+        );
+        toggle(
+            ui,
+            &mut prefs.update_on_launch,
+            "Look for updates at the start",
+            "Asks GitHub for the newest release and sends no personal data.",
+        );
+    }
+
+    pub(super) fn poll_data(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.data.jars.poll() else {
+            return;
+        };
+        self.data.report = None;
+        match result {
+            Ok(done) => {
+                self.data.summary = format!(
+                    "{} files downloaded, {} were already here, {} are not published by Mojang",
+                    done.downloaded,
+                    done.existing,
+                    done.skipped.len()
+                );
+                for (version, error) in &done.failed {
+                    self.data.summary.push_str(&format!("\n{version}: {error}"));
+                }
+                self.kinds_for = "";
+                if !self.world_ready() {
+                    self.load(ctx, false);
+                }
+            }
+            Err(error) => self.shell.warn(error),
+        }
+    }
+
+    pub(super) fn data_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        section(ui, "Game files");
+        note(
+            ui,
+            "Get the official jars for every version at once, so that all of them open without a connection. This takes several gigabytes.",
+        );
+        let width = ui.available_width();
+        let busy = self.data.jars.busy();
+        let text = if busy {
+            "Downloading"
+        } else {
+            "Download all versions"
+        };
+        let get = btn(text).icon(icons::DOWNLOAD_SIMPLE).width(width);
+        if get.enabled(!busy).clicked(ui) {
+            self.data.summary.clear();
+            self.data.jars.run(ctx, |report| {
+                download_all_java_jars(None, report).map_err(|err| format!("{err:#}"))
+            });
+        }
+        if let Some(progress) = &self.data.jars.progress {
+            progress_bar(
+                ui,
+                Some(progress.done as f32 / progress.total.max(1) as f32),
+                6.0,
+            );
+            note(ui, &progress.message);
+        }
+        if !self.data.summary.is_empty() {
+            note(ui, &self.data.summary);
+        }
+        let report = self
+            .data
+            .report
+            .get_or_insert_with(|| cache_data::report(&default_cache_dir()));
+        section(ui, "Stored on this computer");
+        let mut clear = None;
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for entry in report.iter() {
+            let asked = self.data.asked == Some(entry.id);
+            let detail = contents_text(entry.size);
+            let line = Row {
+                icon: icons::DATABASE.into(),
+                title: entry.label,
+                detail: if asked {
+                    "Really delete this?"
+                } else {
+                    &detail
+                },
+                on: false,
+            };
+            let (response, _) = line.show(ui, |ui| {
+                if !entry.clearable || entry.size.files == 0 {
+                    return;
+                }
+                if !asked {
+                    if icon_btn(icons::TRASH, "Delete").small().clicked(ui) {
+                        self.data.asked = Some(entry.id);
+                    }
+                    return;
+                }
+                if icon_btn(icons::X, "Keep").small().clicked(ui) {
+                    self.data.asked = None;
+                }
+                if btn("Delete").small().danger().clicked(ui) {
+                    clear = Some(entry.id);
+                }
+            });
+            let response =
+                response.on_hover_text(format!("{}\n{}", entry.note, entry.path.display()));
+            if response.clicked() {
+                open_folder(&entry.path);
+            }
+        }
+        if let Some(id) = clear {
+            self.data.asked = None;
+            self.data.report = None;
+            match cache_data::clear(id, None) {
+                Ok(size) => self.shell.say(format!("{} freed", size_text(size.bytes))),
+                Err(error) => self.shell.warn(error),
+            }
+        }
+        if btn("Measure again").small().clicked(ui) {
+            self.data.report = None;
+        }
+    }
+
+    pub(super) fn about_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(4.0);
+        ui.label(bold("MCSEEDR", 20.0).color(c_accent()));
+        note(
+            ui,
+            format!("Version {}  ·  MIT licence", env!("CARGO_PKG_VERSION")),
+        );
+        ui.label("Created by Patrick Jr.");
+        ui.horizontal(|ui| {
+            let busy = self.update.busy();
+            let text = if busy { "Checking" } else { "Look for updates" };
+            if btn(text).small().enabled(!busy).clicked(ui) {
+                self.check_updates(false, ctx);
+            }
+            if btn("GitHub")
+                .icon(icons::ARROW_SQUARE_OUT)
+                .small()
+                .clicked(ui)
+            {
+                ctx.open_url(egui::OpenUrl::new_tab(HOME_PAGE));
+            }
+        });
+        for (title, text) in CREDITS {
+            section(ui, title);
+            note(ui, text);
+        }
+        section(ui, "Versions");
+        note(ui, all_versions_text());
+        let text = RichText::new("Not an official Minecraft product.").size(11.5);
+        ui.label(text.color(c_muted()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_quality_is_recognised_after_it_was_chosen() {
+        let mut prefs = UiSettings::default();
+        for (index, quality) in QUALITIES.iter().enumerate() {
+            quality.apply(&mut prefs);
+            let found = QUALITIES.iter().position(|quality| quality.matches(&prefs));
+            assert_eq!(found, Some(index));
+        }
+        assert!(QUALITIES[2].matches(&UiSettings::default()));
+    }
+
+    #[test]
+    fn sizes_read_well() {
+        assert_eq!(size_text(1), "1 KB");
+        assert_eq!(size_text(5 * 1_048_576), "5 MB");
+        assert_eq!(size_text(3 * 1_073_741_824), "3.0 GB");
+    }
+}

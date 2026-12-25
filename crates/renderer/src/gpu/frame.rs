@@ -3,6 +3,7 @@ use crate::light::Lightmap;
 use crate::water::WaterParams;
 use bytemuck::{Pod, Zeroable};
 use mcseedr_core::Dimension;
+use std::sync::Arc;
 
 pub const CLOUD_BLOCKS_PER_SECOND: f32 = 0.6;
 pub(super) const CASCADES: usize = 4;
@@ -67,6 +68,13 @@ pub struct Motes {
     pub count: u32,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct AtlasPatch {
+    pub at: [u32; 2],
+    pub size: [u32; 2],
+    pub rgba: Vec<u8>,
+}
+
 #[derive(Clone, Debug)]
 pub struct FrameGlobals {
     pub size: [u32; 2],
@@ -101,6 +109,7 @@ pub struct FrameGlobals {
     pub end_flash: [f32; 3],
     pub motes: Option<Motes>,
     pub lines: Vec<Line>,
+    pub patch: Option<Arc<AtlasPatch>>,
 }
 
 impl Default for FrameGlobals {
@@ -138,6 +147,7 @@ impl Default for FrameGlobals {
             end_flash: [0.0; 3],
             motes: None,
             lines: Vec::new(),
+            patch: None,
         }
     }
 }

@@ -579,6 +579,31 @@ fn append_special_item_quads(
     }
 }
 
+pub struct Picture {
+    pub width: usize,
+    pub height: usize,
+    pub rgba: Vec<u8>,
+}
+
+pub fn jar_pictures(jar: &Path, wanted: &[&[&str]]) -> Vec<Option<Picture>> {
+    let root = Root::open(jar);
+    let first = |paths: &&[&str]| {
+        let root = root.as_ref()?;
+        paths.iter().find_map(|path| {
+            let bytes = root.read(&format!("assets/minecraft/textures/{path}.png"))?;
+            let (width, height, mut rgba) = decode_png_raw(&bytes)?;
+            let height = height.min(width);
+            rgba.truncate(width * height * 4);
+            Some(Picture {
+                width,
+                height,
+                rgba,
+            })
+        })
+    };
+    wanted.iter().map(first).collect()
+}
+
 enum Root {
     Zip(RefCell<ZipArchive<File>>),
     Dir(PathBuf),

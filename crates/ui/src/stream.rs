@@ -280,7 +280,6 @@ pub struct StreamStatus {
     pub far_loaded: usize,
     pub far_total: usize,
     pub queued: usize,
-    pub workers: usize,
     pub chunk_ms: f32,
     pub mesh_ms: f32,
     pub far_ms: f32,
@@ -501,7 +500,6 @@ impl Streamer {
         self.planned = None;
         self.drawn = Arc::default();
         self.status = StreamStatus {
-            workers: self.pool.size(),
             ..StreamStatus::default()
         };
         self.pool.begin(world);

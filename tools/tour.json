@@ -1,9 +1,12 @@
 [
   { "name": "orbit", "seed": "dasboot", "version": "26.3", "dim": "overworld", "orbit": [8, 75, 8, 150], "yaw": 35, "pitch": 34, "time": 0.29, "view_distance": 12, "lod": 16384, "weather": false },
   { "name": "fly", "eye": [40, 90, 40], "yaw": 215, "pitch": -12, "time": 0.03 },
-  { "name": "map", "iso": [8, 75, 8, 60], "yaw": 45, "pitch": 35, "time": 0.29 },
+  { "name": "isometric", "iso": [8, 75, 8, 60], "yaw": 45, "pitch": 35, "time": 0.29 },
   { "name": "nether", "dim": "nether", "orbit": [8, 70, 8, 40], "yaw": 35, "pitch": 14 },
   { "name": "end", "dim": "end", "orbit": [8, 66, 8, 120], "yaw": 35, "pitch": 20 },
-  { "name": "gallery", "panel": "gallery" },
-  { "name": "display", "dim": "overworld", "orbit": [8, 75, 8, 150], "panel": "display" }
+  { "name": "map", "dim": "overworld", "orbit": [8, 75, 8, 150], "stage": "map", "map": [0, 0, 4], "panel": "map" },
+  { "name": "search", "panel": "search" },
+  { "name": "mobs", "panel": "mobs", "mob": "fox" },
+  { "name": "player", "panel": "player" },
+  { "name": "settings", "panel": "settings" }
 ]

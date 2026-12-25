@@ -11,9 +11,11 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+base64 = "0.23"
 chunker-data.workspace = true
 crossbeam-channel.workspace = true
 eframe = { version = "=0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "system_fonts", "wayland", "wgpu_no_default_features", "x11"] }
+egui-phosphor = "0.15"
 mcseedr-core.workspace = true
 mcseedr-cubiomes.workspace = true
 mcseedr-export.workspace = true
@@ -21,6 +23,7 @@ mcseedr-java.workspace = true
 mcseedr-renderer.workspace = true
 rayon.workspace = true
 png.workspace = true
+rfd = "0.18"
 rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -14,7 +14,6 @@ pub(super) struct FamousSeed {
     pub famous_version: &'static str,
     pub driven_version: &'static str,
     pub version_label: &'static str,
-    pub version_note: &'static str,
     pub note: &'static str,
     pub approximate: &'static str,
     pub places: &'static [FamousPlace],
@@ -27,7 +26,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java Alpha 1.2.2",
         driven_version: "b1.7",
         version_label: "Beta 1.7",
-        version_note: "Driven version: Beta 1.7, the nearest supported profile for Alpha 1.2.2. The pack.png seed generates approximately from Alpha through Beta 1.7.3. Cubiomes biome map only; no Alpha or Beta block terrain.",
         note: "Iconic pack.png seed found by Minecraft@Home. The hill in the icon is at X 116 Z -31 in Alpha 1.2.2; the original viewpoint was near X 49 Z 0.",
         approximate: "Approximate: the Beta 1.7 Cubiomes map shows land (seasonal forest) at X 116 Z -31, with rough relief only. Alpha block terrain, the exact hill shape, grass and trees are not generated.",
         places: &[FamousPlace {
@@ -44,7 +42,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java Beta 1.7.3",
         driven_version: "b1.7",
         version_label: "Beta 1.7",
-        version_note: "Driven version: Beta 1.7, the nearest supported profile for Beta 1.7.3. Cubiomes biome map only; no block terrain.",
         note: "The long-lived original title screen panorama, found by Minecraft@Home. The camera was near X 61 Y 75 Z -69.",
         approximate: "Approximate: the Beta 1.7 profile stands in for Beta 1.7.3; biomes and rough relief come from Cubiomes, with no blocks or features.",
         places: &[FamousPlace {
@@ -61,7 +58,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java 1.18 (snapshot 21w40a)",
         driven_version: "1.18",
         version_label: "Java 1.18.2",
-        version_note: "Driven version: Java 1.18.2, the nearest supported profile for snapshot 21w40a. Chunker terrain, approximate to that snapshot.",
         note: "Title screen panorama for Caves and Cliffs, found to share the classical panorama seed. The camera was near X 4.8 Y 130.2 Z -7294.3.",
         approximate: "Approximate: Java 1.18.2 terrain stands in for snapshot 21w40a; local block, biome and height detail can differ.",
         places: &[FamousPlace {
@@ -78,7 +74,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java 1.20 (snapshot 23w14a)",
         driven_version: "1.20",
         version_label: "Java 1.20 (1.20.6)",
-        version_note: "Driven version: Java 1.20 (1.20.6), the nearest supported profile for snapshot 23w14a. Chunker terrain, approximate to that snapshot.",
         note: "Title screen panorama for Trails and Tales. The camera was near X 1839 Y 128 Z 6312.",
         approximate: "Approximate: Java 1.20.6 terrain stands in for snapshot 23w14a; cherry grove, biome and height detail can differ.",
         places: &[FamousPlace {
@@ -95,7 +90,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java 1.16 (snapshot 20w13a)",
         driven_version: "1.16",
         version_label: "Java 1.16 (1.16.5)",
-        version_note: "Driven version: Java 1.16 (1.16.5), the nearest supported profile for snapshot 20w13a. Cubiomes biome map only; no block terrain.",
         note: "Nether Update title screen panorama. The camera was in the Nether near X 482 Y 79 Z -1127.",
         approximate: "Approximate: Java 1.16.5 stands in for snapshot 20w13a; biome colours and rough relief come from Cubiomes, with no blocks or features.",
         places: &[FamousPlace {
@@ -112,7 +106,6 @@ pub(super) static FAMOUS_SEEDS: &[FamousSeed] = &[
         famous_version: "Java 1.13 (snapshot 18w22a)",
         driven_version: "1.13",
         version_label: "Java 1.13 (1.13.2)",
-        version_note: "Driven version: Java 1.13 (1.13.2), the nearest supported profile for snapshot 18w22a. Cubiomes biome map only; no block terrain.",
         note: "Update Aquatic title screen panorama. The camera was near X 1554 Y 59 Z -1163.",
         approximate: "Approximate: Java 1.13.2 stands in for snapshot 18w22a; biome colours and rough relief come from Cubiomes, with no blocks or features.",
         places: &[FamousPlace {

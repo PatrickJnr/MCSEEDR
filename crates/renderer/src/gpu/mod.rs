@@ -8,7 +8,9 @@ mod timing;
 mod weather;
 
 pub use chunks::RenderChunk;
-pub use frame::{CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, Line, Motes, RainColumn};
+pub use frame::{
+    AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, Line, Motes, RainColumn,
+};
 pub use weather::RAIN_RADIUS;
 
 use chunks::{Batch, Chunks, Layer};
@@ -307,11 +309,7 @@ impl VoxelRenderer {
         self.frame += 1;
         let enabled = view.effects.enabled;
         let mut activity = self.chunks.sync(device, queue, chunks, view);
-        let time_ms = (view.time.max(0.0) * 20.0) as u64 * 50;
-        if self
-            .textures
-            .sync(device, queue, encoder, atlas, time_ms, view.animate)
-        {
+        if self.textures.sync(device, queue, encoder, atlas, view) {
             let layout = &self.layouts.globals;
             self.globals_groups = self
                 .globals

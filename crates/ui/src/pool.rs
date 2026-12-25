@@ -134,10 +134,6 @@ impl<W: Work> Pool<W> {
         }
     }
 
-    pub fn size(&self) -> usize {
-        self.workers.len()
-    }
-
     pub fn begin(&self, work: Option<Arc<W>>) {
         let mut queue = self.shared.lock();
         queue.work = work;

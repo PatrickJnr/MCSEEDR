@@ -245,7 +245,7 @@ fn entity_camera(bounds_min: [f32; 3], bounds_max: [f32; 3], kind: &str) -> Came
     } else {
         radius * 2.95
     };
-    let yaw = 145.0_f64.to_radians();
+    let yaw = -35.0_f64.to_radians();
     let pitch = if kind == "ender_dragon" {
         28.0_f64
     } else {

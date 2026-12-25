@@ -28,7 +28,7 @@ struct Stand<'a> {
 
 impl<'a> Stand<'a> {
     fn new(entity: &'a SimpleEntity, map: &'a AtlasMapping, light: [f32; 2], nether: bool) -> Self {
-        let (sin, cos) = entity.yaw.to_radians().sin_cos();
+        let (sin, cos) = (entity.yaw + 180.0).to_radians().sin_cos();
         Self {
             entity,
             map,

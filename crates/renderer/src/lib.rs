@@ -32,14 +32,14 @@ pub use extracted_versions::{
     canonical_version as model_version_key, model_counts as extracted_model_counts,
 };
 pub use gpu::{
-    CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, FrameStats, GPU_FEATURES, Line, Motes,
-    RAIN_RADIUS, RainColumn, RenderChunk, VoxelRenderer,
+    AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, FrameStats, GPU_FEATURES, Line,
+    Motes, RAIN_RADIUS, RainColumn, RenderChunk, VoxelRenderer,
 };
 pub use light::Lightmap;
 pub use lod::mesh_lod_tile;
 pub use mesh::Vertex;
 pub use pack::{BlockVertex, PackedMesh, Section, SolidTiles, mesh_id};
-pub use player::{PlayerCape, PlayerPose, PlayerSkin, render_player};
+pub use player::{PlayerCape, PlayerPose, PlayerSheet, PlayerSkin, player_quads, render_player};
 pub use raster::{
     Fog, RenderOptions, RenderResult, RgbaRenderResult, render_gpu_meshes, render_gpu_meshes_rgba,
     write_png, write_png_rgba,

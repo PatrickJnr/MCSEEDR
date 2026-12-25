@@ -1,4 +1,5 @@
 mod disk_cache;
+mod display;
 mod environment;
 mod far;
 mod structures;
@@ -11,8 +12,9 @@ pub use disk_cache::{
 pub use environment::EnvironmentColors;
 pub use structures::ChunkArea;
 pub use textures::{
-    BlockAppearance, BlockTextures, EntityVariantTexture, StateAppearance, entity_texture_path,
-    equipment_texture_path, legacy_block_name, load_entity_variants,
+    BlockAppearance, BlockTextures, EntityVariantTexture, Picture, StateAppearance,
+    entity_texture_path, equipment_texture_path, jar_pictures, legacy_block_name,
+    load_entity_variants,
 };
 
 use textures::is_invisible;
