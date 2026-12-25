@@ -3,16 +3,17 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
 use super::spline::Spline;
 use super::{
-    Axis, BinaryKind, BlendedNoiseParams, DensityFunction as D, Df, DistanceMetric, NoiseHolder, RoundKind,
-    SimpleKind, TilingMode, UnaryKind,
+    Axis, BinaryKind, BlendedNoiseParams, Coordinate, DensityFunction as D, Df, DistanceMetric, NoiseHolder,
+    RoundKind, SimpleKind, TilingMode, UnaryKind, UpscaleAxis, UpscaleMode,
 };
 use crate::codec::{self, f32_field, f64_field, field, i32_field, str_field};
 use crate::registry::WorldgenRegistries;
+use crate::terrain::material::VerticalAnchor;
 
 const MAX_REASONABLE: f32 = 1_000_000.0;
 
@@ -62,6 +63,19 @@ fn islands_with_center() -> Value {
             },
             "right": { "type": "minecraft:end_outer_islands" }
         }
+    })
+}
+
+fn upscale_axis(obj: &Value, name: &str) -> Result<UpscaleAxis> {
+    let axis = field(obj, name)?;
+    let mode = str_field(axis, "mode")?;
+    let cell_size = i32_field(axis, "cell_size")?;
+    if !(1..=64).contains(&cell_size) {
+        bail!("cell_size {cell_size} of `{name}` is outside of [1; 64]");
+    }
+    Ok(UpscaleAxis {
+        mode: UpscaleMode::parse(mode).with_context(|| format!("unknown upscale mode {mode}"))?,
+        cell_size,
     })
 }
 
@@ -189,8 +203,8 @@ impl WorldgenRegistries {
                     Some("mirrored_repeat") => TilingMode::MirroredRepeat,
                     Some(t) => bail!("unknown tiling {t}"),
                 };
-                let from_coordinate = i32_field(obj, "from_coordinate")?;
-                let to_coordinate = i32_field(obj, "to_coordinate")?;
+                let from_coordinate = self.gradient_coordinate(obj, "from_coordinate", axis)?;
+                let to_coordinate = self.gradient_coordinate(obj, "to_coordinate", axis)?;
                 if from_coordinate == to_coordinate {
                     bail!("from_coordinate cannot be equal to to_coordinate");
                 }
@@ -223,8 +237,8 @@ impl WorldgenRegistries {
             "y_clamped_gradient" => D::Gradient {
                 axis: Axis::Y,
                 tiling: TilingMode::ClampToEdge,
-                from_coordinate: i32_field(obj, "from_y")?,
-                to_coordinate: i32_field(obj, "to_y")?,
+                from_coordinate: Coordinate::Absolute(i32_field(obj, "from_y")?),
+                to_coordinate: Coordinate::Absolute(i32_field(obj, "to_y")?),
                 from_value: noise_value_field(obj, "from_value")?,
                 to_value: noise_value_field(obj, "to_value")?,
             },
@@ -306,7 +320,27 @@ impl WorldgenRegistries {
                 D::Cache(self.unary_input(obj)?)
             }
             "blend_density" => D::BlendDensity(self.unary_input(obj)?),
-            "interpolated" => {
+            "upscale" if self.version() >= McVersion::V26_4 => D::Upscale {
+                input: self.df_field(obj, "input")?,
+                x: upscale_axis(obj, "x")?,
+                y: upscale_axis(obj, "y")?,
+                z: upscale_axis(obj, "z")?,
+            },
+            "domain_warp" if self.version() >= McVersion::V26_4 => {
+                let offsets = [
+                    self.df_field_or_zero(obj, "offset_x")?,
+                    self.df_field_or_zero(obj, "offset_y")?,
+                    self.df_field_or_zero(obj, "offset_z")?,
+                ];
+                if offsets.iter().all(|o| o.is_zero_constant()) {
+                    bail!("At least one of offset_x, offset_y, or offset_z must be specified");
+                }
+                D::DomainWarp {
+                    input: self.df_field(obj, "input")?,
+                    offsets,
+                }
+            }
+            "interpolated" if self.version() < McVersion::V26_4 => {
                 let cell_size_xz = match obj.get("cell_size_xz") {
                     Some(_) => i32_field(obj, "cell_size_xz")?,
                     None => 4,
@@ -322,31 +356,6 @@ impl WorldgenRegistries {
                     input: self.unary_input(obj)?,
                     cell_size_xz,
                     cell_size_y,
-                }
-            }
-            "upscale" => {
-                let axis_cell = |name: &str| -> Result<i32> {
-                    let axis = field(obj, name)?;
-                    let mode = str_field(axis, "mode")?;
-                    if mode != "interpolate_linear" {
-                        bail!("unsupported upscale mode {mode} on {name}");
-                    }
-                    let cell = i32_field(axis, "cell_size")?;
-                    if cell <= 0 {
-                        bail!("upscale cell size must be positive on {name}");
-                    }
-                    Ok(cell)
-                };
-                let cell_x = axis_cell("x")?;
-                let cell_y = axis_cell("y")?;
-                let cell_z = axis_cell("z")?;
-                if cell_x != cell_z {
-                    bail!("upscale with different x and z cell sizes is not supported");
-                }
-                D::Interpolated {
-                    input: self.df_field(obj, "input")?,
-                    cell_size_xz: cell_x,
-                    cell_size_y: cell_y,
                 }
             }
             "slice" => D::Slice {
@@ -414,6 +423,19 @@ impl WorldgenRegistries {
             }
         };
         Ok(Arc::new(node))
+    }
+
+    fn gradient_coordinate(&self, obj: &Value, name: &str, axis: Axis) -> Result<Coordinate> {
+        let v = field(obj, name)?;
+        if v.is_object() && self.version() >= McVersion::V26_4 {
+            if axis != Axis::Y {
+                bail!("Cannot use vertical anchor for {axis:?} axis");
+            }
+            return Ok(Coordinate::Anchor(
+                VerticalAnchor::parse(v).with_context(|| format!("in `{name}`"))?,
+            ));
+        }
+        Ok(Coordinate::Absolute(i32_field(obj, name)?))
     }
 
     fn parse_spline(&self, json: &Value) -> Result<Spline> {

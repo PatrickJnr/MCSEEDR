@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockId, BlockState};
 use serde_json::Value;
 
@@ -196,21 +197,34 @@ impl StateProvider {
                 if !blocks.has_property(state, property) {
                     return Some(state);
                 }
+                if region.env.version >= McVersion::V26_4
+                    && (values.min_inclusive()..=values.max_inclusive())
+                        .any(|v| blocks.with_property(state, property, &v.to_string()).is_none())
+                {
+                    return Some(state);
+                }
                 let v = values.sample(random);
                 blocks
                     .with_property(state, property, &v.to_string())
                     .unwrap_or(state)
             }
             StateProvider::Rotated { state, direction } => {
-                let s = state.get(region, random, pos);
+                // `RotatedBlockProvider`
+                if region.env.version < McVersion::V26_3 {
+                    let axis = ["x", "y", "z"][random.next_int_bounded(3) as usize];
+                    let s = state.get(region, random, pos);
+                    return Some(blocks.with_property(s, "axis", axis).unwrap_or(s));
+                }
                 let d = match direction {
                     Some(d) => *d,
                     None => Direction::ALL[random.next_int_bounded(6) as usize],
                 };
-                let mut s = blocks.with_property(s, "axis", d.axis().name()).unwrap_or(s);
+                let mut s = state.get(region, random, pos);
+                s = blocks.with_property(s, "axis", d.axis().name()).unwrap_or(s);
                 s = blocks.with_property(s, "facing", d.name()).unwrap_or(s);
                 if d.axis() != crate::structure::geom::Axis::Y {
-                    s = blocks.with_property(s, "horizontal_facing", d.name()).unwrap_or(s);
+                    // Directional blocks with only horizontal facings (`HORIZONTAL_FACING`).
+                    s = blocks.with_property(s, "facing", d.name()).unwrap_or(s);
                 }
                 s
             }

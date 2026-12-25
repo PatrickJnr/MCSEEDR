@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use chunker_nbt::{Compound, List};
 use serde_json::Value;
@@ -178,7 +179,9 @@ impl EndSpike {
         );
         region.set_and_update(crystal.below(), env.blocks.block(b.bedrock).default_state);
         // `FireBlock.getState`: bedrock below is sturdy, so plain fire.
-        region.set_and_update(crystal, env.blocks.block(b.fire).default_state);
+        if env.version >= McVersion::V1_20_4 {
+            region.set_and_update(crystal, env.blocks.block(b.fire).default_state);
+        }
     }
 
     /// `EndCrystal.save` of a freshly created crystal.

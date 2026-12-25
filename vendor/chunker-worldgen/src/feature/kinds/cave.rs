@@ -1,6 +1,7 @@
 //! Cave and underwater features: `Column` scans, underwater magma.
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
@@ -67,15 +68,21 @@ impl UnderwaterMagma {
         })
     }
 
+    fn water_or_air(region: &Region, pos: BlockPos) -> bool {
+        region.is(pos, region.env.b.water) || region.flags(pos).is_air()
+    }
+
     fn visible_from_outside(region: &Region, pos: BlockPos, covered: Direction) -> bool {
+        if region.env.version < McVersion::V1_21_11 {
+            return Self::water_or_air(region, pos);
+        }
         !region.flags(pos).face_occlusion_full(covered.data_3d() as usize)
     }
 
     fn valid(region: &Region, pos: BlockPos) -> bool {
-        let s = region.get(pos);
-        let water_or_air =
-            region.env.blocks.block_of(s) == region.env.b.water || region.env.blocks.flags(s).is_air();
-        if water_or_air || Self::visible_from_outside(region, pos.below(), Direction::Up) {
+        if Self::water_or_air(region, pos)
+            || Self::visible_from_outside(region, pos.below(), Direction::Up)
+        {
             return false;
         }
         !Direction::HORIZONTAL

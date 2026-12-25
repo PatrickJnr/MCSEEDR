@@ -1,3 +1,4 @@
+# Taken from the 26.3 tables by block state name. Do not edit.
 0
 707070
 976d4d

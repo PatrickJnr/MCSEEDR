@@ -1,7 +1,7 @@
 use crate::{BiomeEntry, BlockEntry, Java263Generator, describe_block};
 use anyhow::{Result, bail};
 use chunker_data::blocks::BlockState;
-use chunker_worldgen::biome::BiomeId;
+use chunker_worldgen::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 use chunker_worldgen::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
 use chunker_worldgen::density::{DensityVolume, SamplerContext};
@@ -199,9 +199,14 @@ impl Java263Generator {
         let registry = &self.data.registries.blocks;
         let mut meadow = ProtoChunk::new(self.data.env.clone(), 0, 0, self.min_y, self.height);
         meadow.status = ChunkStatus::Terrain;
-        for section in &mut meadow.sections {
-            section.biomes = [biome; 64];
-        }
+        let layers = self.height / 4;
+        meadow.biomes = ChunkBiomes::Quarts(BiomeResolver {
+            min_qx: 0,
+            min_qy: self.min_y >> 2,
+            min_qz: 0,
+            size_y: layers,
+            biomes: vec![biome; layers as usize * 16],
+        });
         for (y, name) in [
             (CANOPY_GROUND - 3, "stone"),
             (CANOPY_GROUND - 2, "dirt"),

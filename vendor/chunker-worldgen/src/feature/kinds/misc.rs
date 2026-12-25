@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockId, BlockState};
 use serde_json::Value;
 
@@ -335,18 +336,17 @@ impl HugeMushroom {
             }
         }
         let blocks = &region.env.blocks;
+        let version = region.env.version;
         let set_faces = |s: BlockState, faces: &[(&str, bool)]| -> BlockState {
-            if faces.iter().all(|(k, _)| blocks.has_property(s, k)) {
-                let mut r = s;
-                for (k, v) in faces {
-                    r = blocks
-                        .with_property(r, k, if *v { "true" } else { "false" })
-                        .unwrap();
-                }
-                r
-            } else {
-                s
+            // Up to 26.3 a block without all of the faces stays as it is.
+            if version < McVersion::V26_4 && !faces.iter().all(|(k, _)| blocks.has_property(s, k)) {
+                return s;
             }
+            faces.iter().fold(s, |s, (k, v)| {
+                blocks
+                    .with_property(s, k, if *v { "true" } else { "false" })
+                    .unwrap_or(s)
+            })
         };
         let fr = self.foliage_radius;
         if self.red {
@@ -416,6 +416,7 @@ fn desert_well_suspicious(region: &mut Region, pos: BlockPos, state: BlockState)
     }
 }
 
+/// `DesertWellFeature` (up to 26.2). Sand and archaeology below the water came with 1.20.
 pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
     let env = region.env;
     let b = &env.b;
@@ -425,7 +426,8 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
     let wall = blocks.block(b.sandstone).default_state;
     let fluid = blocks.block(b.water).default_state;
     let suspicious = blocks.block(b.suspicious_sand).default_state;
-    let mut pos = origin.below();
+    let archaeology = env.version >= McVersion::V1_20_1;
+    let mut pos = origin.above();
     while region.is_empty_block(pos) && pos.y > region.min_y() + 2 {
         pos = pos.below();
     }
@@ -441,7 +443,7 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
             }
         }
     }
-    for dy in -2..=0 {
+    for dy in if archaeology { -2 } else { -1 }..=0 {
         for dx in -2..=2 {
             for dz in -2..=2 {
                 region.set(pos.offset(dx, dy, dz), wall, 2);
@@ -452,10 +454,12 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
     for d in Direction::HORIZONTAL {
         region.set(pos.relative(d, 1), fluid, 2);
     }
-    let below = pos.below();
-    region.set(below, sand, 2);
-    for d in Direction::HORIZONTAL {
-        region.set(below.relative(d, 1), sand, 2);
+    if archaeology {
+        let below = pos.below();
+        region.set(below, sand, 2);
+        for d in Direction::HORIZONTAL {
+            region.set(below.relative(d, 1), sand, 2);
+        }
     }
     for dx in -2..=2 {
         for dz in -2..=2 {
@@ -477,6 +481,9 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
         for (dx, dz) in [(-1, -1), (-1, 1), (1, -1), (1, 1)] {
             region.set(pos.offset(dx, dy, dz), wall, 2);
         }
+    }
+    if !archaeology {
+        return true;
     }
     let choices = [
         pos,
@@ -514,7 +521,7 @@ pub fn kelp(region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos
     let b = &env.b;
     let blocks = &env.blocks;
     let mut placed = 0;
-    let top = region.height(HeightmapKind::OceanFloorWg, origin.x, origin.z);
+    let top = region.height(HeightmapKind::OceanFloor, origin.x, origin.z);
     let mut pos = BlockPos::new(origin.x, top, origin.z);
     if region.is(pos, b.water) {
         let head = blocks.block(b.kelp).default_state;
@@ -577,7 +584,7 @@ impl SeaPickle {
         for _ in 0..count {
             let dx = random.next_int_bounded(8) - random.next_int_bounded(8);
             let dz = random.next_int_bounded(8) - random.next_int_bounded(8);
-            let y = region.height(HeightmapKind::OceanFloorWg, origin.x + dx, origin.z + dz);
+            let y = region.height(HeightmapKind::OceanFloor, origin.x + dx, origin.z + dz);
             let pos = BlockPos::new(origin.x + dx, y, origin.z + dz);
             let pickles = random.next_int_bounded(4) + 1;
             let state = blocks
@@ -609,7 +616,7 @@ impl Seagrass {
         let blocks = &env.blocks;
         let dx = random.next_int_bounded(8) - random.next_int_bounded(8);
         let dz = random.next_int_bounded(8) - random.next_int_bounded(8);
-        let y = region.height(HeightmapKind::OceanFloorWg, origin.x + dx, origin.z + dz);
+        let y = region.height(HeightmapKind::OceanFloor, origin.x + dx, origin.z + dz);
         let pos = BlockPos::new(origin.x + dx, y, origin.z + dz);
         let mut placed = false;
         if region.is(pos, b.water) {
@@ -641,15 +648,17 @@ pub fn bamboo_probability(json: &Value) -> Result<f32> {
     f32_field(json, "probability")
 }
 
+/// Places one block of a coral: `placeCoralBlock`, a placed feature since 26.3.
+pub type PlaceAt<'a> = dyn Fn(&mut Region, &mut dyn RandomSource, BlockPos) -> bool + 'a;
+
 /// `CoralClawFeature`.
 pub fn coral_claw(
     region: &mut Region,
     random: &mut dyn RandomSource,
     origin: BlockPos,
-    f: &crate::feature::PlacedFeature,
+    place: &PlaceAt,
 ) -> bool {
-    use crate::feature::placement::place;
-    if !place(region, f, None, random, origin) {
+    if !place(region, random, origin) {
         return false;
     }
     let claw = Direction::random_horizontal(random);
@@ -671,14 +680,14 @@ pub fn coral_claw(
             )
         };
         let mut i = 0;
-        while i < sideway && place(region, f, None, random, pos) {
+        while i < sideway && place(region, random, pos) {
             pos = pos.relative(segment, 1);
             i += 1;
         }
         pos = pos.relative(segment.opposite(), 1).above();
         for _ in 0..inway {
             pos = pos.relative(claw, 1);
-            if !place(region, f, None, random, pos) {
+            if !place(region, random, pos) {
                 break;
             }
             if random.next_float() < 0.25 {
@@ -694,13 +703,12 @@ pub fn coral_tree(
     region: &mut Region,
     random: &mut dyn RandomSource,
     origin: BlockPos,
-    f: &crate::feature::PlacedFeature,
+    place: &PlaceAt,
 ) -> bool {
-    use crate::feature::placement::place;
     let mut pos = origin;
     let trunk = random.next_int_bounded(3) + 1;
     for _ in 0..trunk {
-        if !place(region, f, None, random, pos) {
+        if !place(region, random, pos) {
             return true;
         }
         pos = pos.above();
@@ -714,7 +722,7 @@ pub fn coral_tree(
         let height = random.next_int_bounded(5) + 2;
         let mut segment = 0;
         let mut j = 0;
-        while j < height && place(region, f, None, random, p) {
+        while j < height && place(region, random, p) {
             segment += 1;
             p = p.above();
             if j == 0 || (segment >= 2 && random.next_float() < 0.25) {
@@ -722,38 +730,6 @@ pub fn coral_tree(
                 segment = 0;
             }
             j += 1;
-        }
-    }
-    true
-}
-
-/// `CoralMushroomFeature`.
-pub fn coral_mushroom(
-    region: &mut Region,
-    random: &mut dyn RandomSource,
-    origin: BlockPos,
-    f: &crate::feature::PlacedFeature,
-) -> bool {
-    use crate::feature::placement::place;
-    let i = random.next_int_bounded(3) + 3;
-    let j = random.next_int_bounded(3) + 3;
-    let k = random.next_int_bounded(3) + 3;
-    let _l = random.next_int_bounded(3) + 1;
-    for m in 0..=j {
-        for n in 0..=i {
-            for o in 0..=k {
-                let edge = (m == 0 || m == j) as i32
-                    + (n == 0 || n == i) as i32
-                    + (o == 0 || o == k) as i32;
-                if edge < 2 {
-                    continue;
-                }
-                let p = origin.offset(n, m, o);
-                if !region.is(p, region.env.b.water) {
-                    continue;
-                }
-                place(region, f, None, random, p);
-            }
         }
     }
     true

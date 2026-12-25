@@ -39,13 +39,6 @@ impl FallenTree {
         })
     }
 
-    pub fn is_implemented(&self) -> bool {
-        self.stump_decorators
-            .iter()
-            .chain(self.log_decorators.iter())
-            .all(|d| d.is_implemented())
-    }
-
     fn valid_tree_pos(region: &Region, p: BlockPos) -> bool {
         let s = region.get(p);
         region.env.blocks.flags(s).is_air() || region.env.t.replaceable_by_trees.contains(s)

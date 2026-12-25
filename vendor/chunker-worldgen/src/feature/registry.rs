@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
 use chunker_data::blocks::{BlockId, BlockState, Fluid};
+use chunker_data::{Identifier, McVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use super::kinds::Feature;
+use super::old_json;
 use super::placement::Placement;
 use super::provider::StateProvider;
 use crate::biome::{BiomeId, BiomeRegistry};
@@ -60,396 +61,27 @@ pub fn id(s: &str) -> Result<Identifier> {
     Identifier::parse(s).with_context(|| format!("invalid identifier {s}"))
 }
 
-fn obj(entries: Vec<(&str, Value)>) -> Value {
-    let mut m = serde_json::Map::new();
-    for (k, v) in entries {
-        m.insert(k.to_owned(), v);
-    }
-    Value::Object(m)
-}
-
-fn legacy_predicate(json: &Value) -> Option<Value> {
-    let t = json.get("predicate_type")?.as_str()?;
-    let short = t.strip_prefix("minecraft:").unwrap_or(t);
-    match short {
-        "tag_match" => {
-            let tag = json.get("tag")?.clone();
-            Some(obj(vec![
-                ("type", Value::String("minecraft:matching_block_tag".to_owned())),
-                ("tag", tag),
-            ]))
-        }
-        "block_match" => {
-            let block = json.get("block")?.clone();
-            let blocks = match block {
-                Value::String(s) => Value::String(s),
-                other => Value::Array(vec![other]),
-            };
-            Some(obj(vec![
-                ("type", Value::String("minecraft:matching_blocks".to_owned())),
-                ("blocks", blocks),
-            ]))
-        }
-        "always_true" => Some(obj(vec![(
-            "type",
-            Value::String("minecraft:true".to_owned()),
-        )])),
-        "all_of" => {
-            let preds = json.get("predicates")?.as_array()?.iter().map(|v| {
-                legacy_predicate(v).unwrap_or_else(|| v.clone())
-            }).collect();
-            Some(obj(vec![
-                ("type", Value::String("minecraft:all_of".to_owned())),
-                ("predicates", Value::Array(preds)),
-            ]))
-        }
-        "any_of" => {
-            let preds = json.get("predicates")?.as_array()?.iter().map(|v| {
-                legacy_predicate(v).unwrap_or_else(|| v.clone())
-            }).collect();
-            Some(obj(vec![
-                ("type", Value::String("minecraft:any_of".to_owned())),
-                ("predicates", Value::Array(preds)),
-            ]))
-        }
-        "not" => {
-            let inner = json.get("predicate")?;
-            let pred = legacy_predicate(inner).unwrap_or_else(|| inner.clone());
-            Some(obj(vec![
-                ("type", Value::String("minecraft:not".to_owned())),
-                ("predicate", pred),
-            ]))
-        }
-        _ => None,
-    }
-}
-
-fn normalize_node(v: &Value) -> Value {
-    match v {
-        Value::Array(a) => Value::Array(a.iter().map(normalize_node).collect()),
-        Value::Object(map) => {
-            let mut o = map.clone();
-            if o.get("type").is_some_and(|t| t.is_string()) {
-                if let Some(Value::Object(cfg)) = o.remove("config") {
-                    for (k, val) in cfg {
-                        o.entry(k).or_insert(val);
-                    }
-                }
-            }
-            let keys: Vec<String> = o.keys().cloned().collect();
-            for k in keys {
-                let nv = normalize_node(o.get(&k).unwrap());
-                o.insert(k, nv);
-            }
-            if o.get("type").is_none() {
-                if let Some(pred) = legacy_predicate(&Value::Object(o.clone())) {
-                    return pred;
-                }
-                if o.contains_key("rules") && o.contains_key("fallback") {
-                    o.insert(
-                        "type".to_owned(),
-                        Value::String("minecraft:rule_based".to_owned()),
-                    );
-                }
-                return Value::Object(o);
-            }
-            let t = o
-                .get("type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .strip_prefix("minecraft:")
-                .unwrap_or_else(|| o.get("type").and_then(|v| v.as_str()).unwrap_or(""))
-                .to_owned();
-            let provider_alias = match t.as_str() {
-                "simple_state_provider" => Some("simple"),
-                "weighted_state_provider" => Some("weighted"),
-                "randomized_int_state_provider" => Some("randomized_int"),
-                "rotated_block_provider" => Some("rotated"),
-                "noise_provider" => Some("noise"),
-                "dual_noise_provider" => Some("dual_noise"),
-                "noise_threshold_provider" => Some("noise_threshold"),
-                "rule_based_state_provider" => Some("rule_based"),
-                _ => None,
-            };
-            if let Some(alias) = provider_alias {
-                o.insert(
-                    "type".to_owned(),
-                    Value::String(format!("minecraft:{alias}")),
-                );
-                return Value::Object(o);
-            }
-            match t.as_str() {
-                "random_patch" | "flower" => {
-                    o.insert(
-                        "type".to_owned(),
-                        Value::String("minecraft:random_patch".to_owned()),
-                    );
-                }
-                "dripstone_cluster" => {
-                    o.insert(
-                        "type".to_owned(),
-                        Value::String("minecraft:speleothem_cluster".to_owned()),
-                    );
-                    o.entry("base_block".to_owned()).or_insert_with(|| {
-                        obj(vec![("Name", Value::String("minecraft:dripstone_block".to_owned()))])
-                    });
-                    o.entry("pointed_block".to_owned()).or_insert_with(|| {
-                        obj(vec![("Name", Value::String("minecraft:pointed_dripstone".to_owned()))])
-                    });
-                    o.entry("replaceable_blocks".to_owned()).or_insert_with(|| {
-                        Value::String("#minecraft:dripstone_replaceable_blocks".to_owned())
-                    });
-                    for (old, new) in [
-                        (
-                            "chance_of_dripstone_column_at_max_distance_from_center",
-                            "chance_of_speleothem_at_max_distance_from_center",
-                        ),
-                        (
-                            "dripstone_block_layer_thickness",
-                            "speleothem_block_layer_thickness",
-                        ),
-                        (
-                            "max_distance_from_edge_affecting_chance_of_dripstone_column",
-                            "max_distance_from_edge_affecting_chance_of_speleothem",
-                        ),
-                    ] {
-                        if let Some(v) = o.remove(old) {
-                            o.insert(new.to_owned(), v);
-                        }
-                    }
-                }
-                "large_dripstone" | "large_speleothem" => {
-                    o.entry("replaceable_blocks".to_owned()).or_insert_with(|| {
-                        Value::String("#minecraft:dripstone_replaceable_blocks".to_owned())
-                    });
-                    o.entry("base_block".to_owned()).or_insert_with(|| {
-                        Value::String("minecraft:dripstone_block".to_owned())
-                    });
-                }
-                "ice_spike" => {
-                    o.insert(
-                        "type".to_owned(),
-                        Value::String("minecraft:spike".to_owned()),
-                    );
-                    o.entry("state".to_owned()).or_insert_with(|| {
-                        obj(vec![("Name", Value::String("minecraft:packed_ice".to_owned()))])
-                    });
-                    o.entry("can_place_on".to_owned()).or_insert_with(|| {
-                        obj(vec![
-                            ("type", Value::String("minecraft:matching_blocks".to_owned())),
-                            ("blocks", Value::String("minecraft:snow_block".to_owned())),
-                        ])
-                    });
-                    o.entry("can_replace".to_owned()).or_insert_with(|| {
-                        obj(vec![
-                            ("type", Value::String("minecraft:matching_blocks".to_owned())),
-                            ("blocks", Value::String("minecraft:snow_block".to_owned())),
-                        ])
-                    });
-                }
-                "forest_rock" => {
-                    o.insert(
-                        "type".to_owned(),
-                        Value::String("minecraft:block_blob".to_owned()),
-                    );
-                    o.entry("can_place_on".to_owned()).or_insert_with(|| {
-                        obj(vec![
-                            ("type", Value::String("minecraft:matching_block_tag".to_owned())),
-                            ("tag", Value::String("minecraft:dirt".to_owned())),
-                        ])
-                    });
-                }
-                "huge_brown_mushroom" | "huge_red_mushroom" => {
-                    o.entry("can_place_on".to_owned()).or_insert_with(|| {
-                        obj(vec![
-                            ("type", Value::String("minecraft:matching_block_tag".to_owned())),
-                            ("tag", Value::String("minecraft:dirt".to_owned())),
-                        ])
-                    });
-                }
-                "huge_fungus" => {
-                    o.entry("replaceable_blocks".to_owned()).or_insert_with(|| {
-                        obj(vec![
-                            (
-                                "type",
-                                Value::String("minecraft:matching_block_tag".to_owned()),
-                            ),
-                            (
-                                "tag",
-                                Value::String("minecraft:replaceable_plants".to_owned()),
-                            ),
-                        ])
-                    });
-                }
-                "root_system" => {
-                    o.entry("level_test_distance".to_owned())
-                        .or_insert(Value::Number(0.into()));
-                    o.entry("max_level_deviation".to_owned())
-                        .or_insert(Value::Number(0.into()));
-                }
-                "coral_tree" | "coral_claw" | "coral_mushroom" => {
-                    if !o.contains_key("feature") {
-                        let placed = obj(vec![
-                            (
-                                "feature",
-                                obj(vec![
-                                    (
-                                        "type",
-                                        Value::String("minecraft:simple_block".to_owned()),
-                                    ),
-                                    (
-                                        "to_place",
-                                        obj(vec![
-                                            (
-                                                "type",
-                                                Value::String("minecraft:random_block".to_owned()),
-                                            ),
-                                            (
-                                                "blocks",
-                                                Value::String("#minecraft:coral_blocks".to_owned()),
-                                            ),
-                                        ]),
-                                    ),
-                                ]),
-                            ),
-                            (
-                                "placement",
-                                Value::Array(vec![obj(vec![
-                                    (
-                                        "type",
-                                        Value::String(
-                                            "minecraft:block_predicate_filter".to_owned(),
-                                        ),
-                                    ),
-                                    (
-                                        "predicate",
-                                        obj(vec![
-                                            (
-                                                "type",
-                                                Value::String(
-                                                    "minecraft:matching_blocks".to_owned(),
-                                                ),
-                                            ),
-                                            (
-                                                "blocks",
-                                                Value::String("minecraft:water".to_owned()),
-                                            ),
-                                        ]),
-                                    ),
-                                ])]),
-                            ),
-                        ]);
-                        o.insert("feature".to_owned(), placed);
-                    }
-                }
-                "spring_feature" => {
-                    if let Some(Value::Object(state)) = o.get_mut("state") {
-                        if !state.contains_key("id") {
-                            if let Some(name) = state.get("Name").and_then(Value::as_str) {
-                                let fluid = match name.strip_prefix("minecraft:").unwrap_or(name) {
-                                    "water" => Some("minecraft:water"),
-                                    "lava" => Some("minecraft:lava"),
-                                    _ => None,
-                                };
-                                if let Some(f) = fluid {
-                                    state.insert(
-                                        "id".to_owned(),
-                                        Value::String(f.to_owned()),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-                "lake" => {
-                    let not_tag = |tag: &str| {
-                        obj(vec![
-                            ("type", Value::String("minecraft:not".to_owned())),
-                            (
-                                "predicate",
-                                obj(vec![
-                                    ("type", Value::String("minecraft:matching_block_tag".to_owned())),
-                                    ("tag", Value::String(format!("minecraft:{tag}"))),
-                                ]),
-                            ),
-                        ])
-                    };
-                    o.entry("can_place_feature".to_owned())
-                        .or_insert_with(|| not_tag("features_cannot_replace"));
-                    o.entry("can_replace_with_air_or_fluid".to_owned()).or_insert_with(|| {
-                        obj(vec![("type", Value::String("minecraft:true".to_owned()))])
-                    });
-                    o.entry("can_replace_with_barrier".to_owned())
-                        .or_insert_with(|| not_tag("lava_pool_stone_cannot_replace"));
-                }
-                "tree" => {
-                    if !o.contains_key("below_trunk_provider") {
-                        let dirt = o.remove("dirt_provider");
-                        let force = o
-                            .remove("force_dirt")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false);
-                        if let Some(d) = dirt {
-                            if force {
-                                o.insert("below_trunk_provider".to_owned(), d);
-                            } else {
-                                o.insert(
-                                    "below_trunk_provider".to_owned(),
-                                    obj(vec![
-                                        (
-                                            "type",
-                                            Value::String("minecraft:rule_based".to_owned()),
-                                        ),
-                                        (
-                                            "rules",
-                                            Value::Array(vec![obj(vec![
-                                                (
-                                                    "if_true",
-                                                    obj(vec![
-                                                        (
-                                                            "type",
-                                                            Value::String(
-                                                                "minecraft:matching_block_tag"
-                                                                    .to_owned(),
-                                                            ),
-                                                        ),
-                                                        (
-                                                            "tag",
-                                                            Value::String(
-                                                                "minecraft:dirt".to_owned(),
-                                                            ),
-                                                        ),
-                                                    ]),
-                                                ),
-                                                ("then", d),
-                                            ])]),
-                                        ),
-                                    ]),
-                                );
-                            }
-                        }
-                    } else {
-                        o.remove("dirt_provider");
-                        o.remove("force_dirt");
-                    }
-                }
-                _ => {}
-            }
-            Value::Object(o)
-        }
-        other => other.clone(),
-    }
-}
-
-pub fn normalize_feature_json(json: &Value) -> Value {
-    normalize_node(json)
-}
-
 fn strip_hash(s: &str) -> (bool, &str) {
     match s.strip_prefix('#') {
         Some(t) => (true, t),
         None => (false, s),
     }
+}
+
+/// The fluids a set of ids stands for: since 26.4 flowing water and lava are states of `water` and
+/// `lava`.
+pub(super) fn fluids_of(version: McVersion, mut fluids: Vec<Fluid>) -> Vec<Fluid> {
+    if version >= McVersion::V26_4 {
+        for (still, flowing) in [
+            (Fluid::Water, Fluid::FlowingWater),
+            (Fluid::Lava, Fluid::FlowingLava),
+        ] {
+            if fluids.contains(&still) {
+                fluids.push(flowing);
+            }
+        }
+    }
+    fluids
 }
 
 impl<'a> Parser<'a> {
@@ -541,9 +173,11 @@ impl<'a> Parser<'a> {
                 .collect::<Result<_>>()?,
             other => bail!("invalid fluid holder set {other}"),
         };
-        ids.iter()
+        let fluids: Vec<Fluid> = ids
+            .iter()
             .map(|i| Fluid::from_id(&i.to_string()).with_context(|| format!("unknown fluid {i}")))
-            .collect()
+            .collect::<Result<_>>()?;
+        Ok(fluids_of(self.reg.version(), fluids))
     }
 
     pub fn biome_set(&self, json: &Value) -> Result<BiomeSet> {
@@ -605,12 +239,12 @@ impl<'a> Parser<'a> {
                 .packs
                 .require_json("worldgen/feature", &id)
                 .or_else(|_| self.reg.packs.require_json("worldgen/configured_feature", &id))?;
-            let j = normalize_feature_json(&raw);
+            let j = old_json::normalize(&raw);
             let f = Arc::new(Feature::parse(self, &j).with_context(|| format!("feature {id}"))?);
             self.features.borrow_mut().insert(id, f.clone());
             return Ok(f);
         }
-        Ok(Arc::new(Feature::parse(self, &normalize_feature_json(json))?))
+        Ok(Arc::new(Feature::parse(self, &old_json::normalize(json))?))
     }
 
     /// `Holder<PlacedFeature>`.
@@ -687,6 +321,8 @@ pub struct FeatureRegistry {
     /// `BiomeGenerationSettings.featureSet` per biome.
     biome_sets: Vec<FxHashSet<usize>>,
     pub steps: Vec<StepData>,
+    /// Address of a registered feature (`worldgen/feature`) by id.
+    feature_ids: FxHashMap<Identifier, usize>,
 }
 
 impl FeatureRegistry {
@@ -716,11 +352,24 @@ impl FeatureRegistry {
         let sources: Vec<&Vec<Vec<Arc<PlacedFeature>>>> =
             possible.iter().map(|b| &biome_steps[b.0 as usize]).collect();
         let steps = sort_features(&sources)?;
+        let feature_ids = parser
+            .features
+            .borrow()
+            .iter()
+            .map(|(id, f)| (id.clone(), Arc::as_ptr(f) as usize))
+            .collect();
         Ok(Self {
+            feature_ids,
             biome_steps,
             biome_sets,
             steps,
         })
+    }
+
+    /// The address of the feature `id`, as an identity key. The placed features keep it alive; one that
+    /// no biome uses is never looked up.
+    pub(super) fn feature_address(&self, id: &Identifier) -> Option<usize> {
+        self.feature_ids.get(id).copied()
     }
 
     /// `BiomeGenerationSettings.hasFeature`.

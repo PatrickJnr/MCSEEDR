@@ -5,6 +5,7 @@ pub mod data;
 pub mod manager;
 mod overworld_builder;
 mod source;
+mod stored;
 
 use std::sync::Arc;
 
@@ -12,14 +13,9 @@ use anyhow::{Context, Result};
 use chunker_data::{DataPacks, Identifier};
 use rustc_hash::FxHashMap;
 
-pub use overworld_builder::{
-    nether_parameters, overworld_parameters, overworld_parameters_1_18_2,
-    overworld_parameters_1_19_4,
-    overworld_parameters_1_21_11,
-    overworld_parameters_1_21_3, overworld_parameters_1_21_4, overworld_parameters_26_2,
-    overworld_parameters_26_4,
-};
+pub use overworld_builder::{nether_parameters, overworld_parameters};
 pub use source::{BiomeResolver, BiomeSource, ClimateSampler, parse_biome_holder_set};
+pub use stored::{BlockBiomes, ChunkBiomes};
 
 /// Index into [`BiomeRegistry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

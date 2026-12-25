@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 use crate::codec::{self, field};
-use crate::math::{abs_f32, floor, mth_cos, mth_sin};
+use crate::math::{Trig, abs_f32, floor};
 use crate::providers::{FloatProvider, HeightProvider, IntProvider, random_between_f32};
 use crate::random::{AnyRandom, LegacyRandom, RandomSource};
 use crate::terrain::material::GenerationContext;
@@ -17,23 +17,37 @@ pub struct CarvingMask {
     pub max_y: i32,
     height: i32,
     bits: Vec<u64>,
+    /// Up to 26.2 every ellipsoid carves at once: the new positions (x, y, z) in that order, and
+    /// whether one starts a column of an ellipsoid.
+    order: Option<Vec<(u8, i16, u8, bool)>>,
 }
 
 impl CarvingMask {
-    pub fn new(min_y: i32, max_y: i32) -> Self {
+    pub fn new(min_y: i32, max_y: i32, ordered: bool) -> Self {
         let height = max_y - min_y + 1;
         Self {
             min_y,
             max_y,
             height,
             bits: vec![0; ((256 * height) as usize).div_ceil(64)],
+            order: ordered.then(Vec::new),
         }
     }
 
+    /// Returns whether the position was still uncarved.
     #[inline]
-    pub fn carve(&mut self, x: i32, y: i32, z: i32) {
+    pub fn carve(&mut self, x: i32, y: i32, z: i32, column_start: bool) -> bool {
         let i = (y - self.min_y + (z + (x << 4)) * self.height) as usize;
+        let new = !self.get(i);
         self.bits[i >> 6] |= 1 << (i & 63);
+        if new && let Some(order) = &mut self.order {
+            order.push((x as u8, y as i16, z as u8, column_start));
+        }
+        new
+    }
+
+    pub fn order(&self) -> Option<&[(u8, i16, u8, bool)]> {
+        self.order.as_deref()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -42,6 +56,14 @@ impl CarvingMask {
 
     fn get(&self, i: usize) -> bool {
         self.bits[i >> 6] & (1 << (i & 63)) != 0
+    }
+
+    /// `CarvingMask.Column.isCarved`, x and z relative to the chunk.
+    #[inline]
+    pub fn is_carved(&self, x: i32, y: i32, z: i32) -> bool {
+        y >= self.min_y
+            && y <= self.max_y
+            && self.get((y - self.min_y + (z + (x << 4)) * self.height) as usize)
     }
 
     /// `CarvingMask.visit`: contiguous runs of set bits, split per column.
@@ -139,11 +161,12 @@ fn carve_ellipsoid(
             if xd * xd + zd * zd >= 1.0 {
                 continue;
             }
+            let mut column_start = true;
             let mut wy = max_y;
             while wy > min_y {
                 let yd = (wy as f64 - 0.5 - y) / vertical_radius;
-                if !skip(xd, yd, zd, wy) {
-                    mask.carve(xi, wy, zi);
+                if !skip(xd, yd, zd, wy) && mask.carve(xi, wy, zi, column_start) {
+                    column_start = false;
                 }
                 wy -= 1;
             }
@@ -216,6 +239,7 @@ impl Carver {
     /// `carve(context, random, chunkPos, sourceChunkPos, output)`.
     pub fn carve(
         &self,
+        trig: Trig,
         ctx: &GenerationContext,
         random: &mut dyn RandomSource,
         chunk_x: i32,
@@ -258,7 +282,7 @@ impl Carver {
                     if random.next_int_bounded(4) == 0 {
                         let y_scale = room_vertical_radius_multiplier.sample(random) as f64;
                         let t = 1.0 + random.next_float() * 6.0;
-                        let hr = 1.5 + (mth_sin((PI_F / 2.0) as f64) * t) as f64;
+                        let hr = 1.5 + (trig.sin((PI_F / 2.0) as f64) * t) as f64;
                         let vr = hr * y_scale;
                         carve_ellipsoid(chunk_x, chunk_z, x + 1.0, yy, z, hr, vr, mask, &skip);
                         tunnels += random.next_int_bounded(4);
@@ -273,8 +297,8 @@ impl Carver {
                         let distance = max_distance - random.next_int_bounded(max_distance / 4);
                         let seed = random.next_long();
                         create_tunnel(
-                            chunk_x, chunk_z, seed, x, yy, z, hrm, vrm, t, hrot, vrot, 0, distance, svrm,
-                            mask, &skip,
+                            trig, chunk_x, chunk_z, seed, x, yy, z, hrm, vrm, t, hrot, vrot, 0, distance,
+                            svrm, mask, &skip,
                         );
                     }
                 }
@@ -296,8 +320,8 @@ impl Carver {
                 let distance = (max_distance as f32 * shape.distance_factor.sample(random)) as i32;
                 let seed = random.next_long();
                 canyon_carve(
-                    ctx, shape, chunk_x, chunk_z, seed, x, yy as f64, z, thickness, hrot, vrot, 0, distance,
-                    y_scale, mask,
+                    trig, ctx, shape, chunk_x, chunk_z, seed, x, yy as f64, z, thickness, hrot, vrot, 0,
+                    distance, y_scale, mask,
                 );
             }
         }
@@ -305,6 +329,7 @@ impl Carver {
 }
 
 fn create_tunnel(
+    trig: Trig,
     chunk_x: i32,
     chunk_z: i32,
     seed: i64,
@@ -328,12 +353,12 @@ fn create_tunnel(
     let mut y_rota = 0.0f32;
     let mut x_rota = 0.0f32;
     for current in step..dist {
-        let hr = 1.5 + (mth_sin((PI_F * current as f32 / dist as f32) as f64) * thickness) as f64;
+        let hr = 1.5 + (trig.sin((PI_F * current as f32 / dist as f32) as f64) * thickness) as f64;
         let vr = hr * y_scale;
-        let cos_x = mth_cos(vrot as f64);
-        x += (mth_cos(hrot as f64) * cos_x) as f64;
-        y += mth_sin(vrot as f64) as f64;
-        z += (mth_sin(hrot as f64) * cos_x) as f64;
+        let cos_x = trig.cos(vrot as f64);
+        x += (trig.cos(hrot as f64) * cos_x) as f64;
+        y += trig.sin(vrot as f64) as f64;
+        z += (trig.sin(hrot as f64) * cos_x) as f64;
         vrot *= if steep { 0.92 } else { 0.7 };
         vrot += x_rota * 0.1;
         hrot += y_rota * 0.1;
@@ -345,6 +370,7 @@ fn create_tunnel(
             let s1 = random.next_long();
             let t1 = random.next_float() * 0.5 + 0.5;
             create_tunnel(
+                trig,
                 chunk_x,
                 chunk_z,
                 s1,
@@ -365,6 +391,7 @@ fn create_tunnel(
             let s2 = random.next_long();
             let t2 = random.next_float() * 0.5 + 0.5;
             create_tunnel(
+                trig,
                 chunk_x,
                 chunk_z,
                 s2,
@@ -394,6 +421,7 @@ fn create_tunnel(
 }
 
 fn canyon_carve(
+    trig: Trig,
     ctx: &GenerationContext,
     shape: &CanyonShape,
     chunk_x: i32,
@@ -428,18 +456,18 @@ fn canyon_carve(
     let mut y_rota = 0.0f32;
     let mut x_rota = 0.0f32;
     for current in step..distance {
-        let mut hr = 1.5 + (mth_sin((current as f32 * PI_F / distance as f32) as f64) * thickness) as f64;
+        let mut hr = 1.5 + (trig.sin((current as f32 * PI_F / distance as f32) as f64) * thickness) as f64;
         let mut vr = hr * y_scale;
         hr *= shape.horizontal_radius_factor.sample(&mut random) as f64;
         // updateVerticalRadius(random, verticalRadius, (float) distance, (float) currentStep)
         let multiplier = 1.0 - abs_f32(0.5 - current as f32 / distance as f32) * 2.0;
         let factor = shape.vertical_radius_default_factor + shape.vertical_radius_center_factor * multiplier;
         vr = factor as f64 * vr * random_between_f32(&mut random, 0.75, 1.0) as f64;
-        let xc = mth_cos(vrot as f64);
-        let xs = mth_sin(vrot as f64);
-        x += (mth_cos(hrot as f64) * xc) as f64;
+        let xc = trig.cos(vrot as f64);
+        let xs = trig.sin(vrot as f64);
+        x += (trig.cos(hrot as f64) * xc) as f64;
         y += xs as f64;
-        z += (mth_sin(hrot as f64) * xc) as f64;
+        z += (trig.sin(hrot as f64) * xc) as f64;
         vrot *= 0.7;
         vrot += x_rota * 0.05;
         hrot += y_rota * 0.05;

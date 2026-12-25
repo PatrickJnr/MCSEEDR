@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
@@ -279,7 +280,9 @@ impl RootSystem {
         let mut working = pos;
         for y in 0..self.root_column_max_height {
             working = working.above();
-            if region.height(HeightmapKind::WorldSurface, working.x, working.z) < working.y {
+            if region.env.version >= McVersion::V26_2
+                && region.height(HeightmapKind::WorldSurface, working.x, working.z) < working.y
+            {
                 return None;
             }
             if self.allowed_tree_position.test(region, working) && self.space_for_tree(region, working) {

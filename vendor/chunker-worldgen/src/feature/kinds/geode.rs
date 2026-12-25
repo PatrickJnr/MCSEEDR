@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockState, Fluid};
 use serde_json::Value;
 
@@ -158,6 +159,11 @@ impl Geode {
             let (x, y, z) = ((a.x - b.x) as f64, (a.y - b.y) as f64, (a.z - b.z) as f64);
             x * x + y * y + z * z
         };
+        let inv_sqrt = if region.env.version >= McVersion::V1_19_4 {
+            |v: f64| 1.0 / v.sqrt()
+        } else {
+            crate::terrain::beardifier::fast_inv_sqrt
+        };
         let mut crystals = Vec::new();
         let (lo, hi) = (self.min_gen_offset, self.max_gen_offset);
         for z in lo..=hi {
@@ -168,7 +174,7 @@ impl Geode {
                         noise.get(p.x as f64, p.y as f64, p.z as f64) as f64 * self.noise_multiplier;
                     let mut shell = 0.0;
                     for (pp, o) in &points {
-                        shell += 1.0 / (dist_sqr(p, *pp) + *o as f64).sqrt() + noise_offset;
+                        shell += inv_sqrt(dist_sqr(p, *pp) + *o as f64) + noise_offset;
                     }
                     if shell < outer_crust {
                         continue;
@@ -180,8 +186,7 @@ impl Geode {
                     }
                     let mut crack = 0.0;
                     for cp in &crack_points {
-                        crack +=
-                            1.0 / (dist_sqr(p, *cp) + self.crack_point_offset as f64).sqrt() + noise_offset;
+                        crack += inv_sqrt(dist_sqr(p, *cp) + self.crack_point_offset as f64) + noise_offset;
                     }
                     if generate_crack && crack >= crack_size {
                         self.safe_set(region, p, BlockState::AIR);

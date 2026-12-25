@@ -1,3 +1,4 @@
+# Taken from the 26.3 tables by block state name. Do not edit.
 air=AirBlock>Block
 stone=Block
 granite=Block
@@ -325,7 +326,7 @@ brown_mushroom_block=HugeMushroomBlock>Block
 red_mushroom_block=HugeMushroomBlock>Block
 mushroom_stem=HugeMushroomBlock>Block
 iron_bars=IronBarsBlock>CrossCollisionBlock>Block
-chain=Block
+chain=ChainBlock>RotatedPillarBlock>Block
 glass_pane=IronBarsBlock>CrossCollisionBlock>Block
 pumpkin=PumpkinBlock>Block
 melon=Block

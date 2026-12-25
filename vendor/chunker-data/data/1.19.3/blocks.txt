@@ -1,3 +1,4 @@
+# Taken from the 26.3 tables by block state name. Do not edit.
 air||0
 stone||0
 granite||0
@@ -118,7 +119,7 @@ dead_bush||0
 seagrass||0
 tall_seagrass|half=upper,lower|1
 piston|extended=true,false;facing=north,east,south,west,up,down|6
-piston_head|type=normal,sticky;facing=north,east,south,west,up,down;short=true,false|2
+piston_head|facing=north,east,south,west,up,down;short=true,false;type=normal,sticky|2
 white_wool||0
 orange_wool||0
 magenta_wool||0
@@ -135,7 +136,7 @@ brown_wool||0
 green_wool||0
 red_wool||0
 black_wool||0
-moving_piston|type=normal,sticky;facing=north,east,south,west,up,down|0
+moving_piston|facing=north,east,south,west,up,down;type=normal,sticky|0
 dandelion||0
 poppy||0
 blue_orchid||0
@@ -165,7 +166,7 @@ fire|age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15;east=true,false;north=true,false;
 soul_fire||0
 spawner||0
 oak_stairs|facing=north,south,west,east;half=top,bottom;shape=straight,inner_left,inner_right,outer_left,outer_right;waterlogged=true,false|11
-chest|type=single,left,right;facing=north,south,west,east;waterlogged=true,false|1
+chest|facing=north,south,west,east;type=single,left,right;waterlogged=true,false|1
 redstone_wire|east=up,side,none;north=up,side,none;power=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15;south=up,side,none;west=up,side,none|1160
 diamond_ore||0
 deepslate_diamond_ore||0
@@ -390,7 +391,7 @@ piglin_wall_head|facing=north,south,west,east|0
 anvil|facing=north,south,west,east|0
 chipped_anvil|facing=north,south,west,east|0
 damaged_anvil|facing=north,south,west,east|0
-trapped_chest|type=single,left,right;facing=north,south,west,east;waterlogged=true,false|1
+trapped_chest|facing=north,south,west,east;type=single,left,right;waterlogged=true,false|1
 light_weighted_pressure_plate|power=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15|0
 heavy_weighted_pressure_plate|power=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15|0
 comparator|facing=north,south,west,east;mode=compare,subtract;powered=true,false|1

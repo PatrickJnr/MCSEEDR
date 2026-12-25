@@ -10,6 +10,7 @@ mod iceberg;
 mod misc;
 mod multiface;
 mod nether;
+mod old;
 mod ore;
 mod patch;
 mod sculk;
@@ -18,7 +19,7 @@ mod template;
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::Value;
 
 pub use basic::*;
@@ -31,6 +32,7 @@ pub use iceberg::*;
 pub use misc::*;
 pub use multiface::*;
 pub use nether::*;
+pub use old::*;
 pub use ore::*;
 pub use patch::*;
 pub use sculk::*;
@@ -57,6 +59,7 @@ pub enum Feature {
     ScatteredOre(Ore),
     ReplaceSingleBlock(Vec<Replacement>),
     Disk(Disk),
+    OldDisk(OldDisk),
     Spring(Spring),
     FreezeTopLayer,
     FillLayer(i32, chunker_data::blocks::BlockState),
@@ -76,10 +79,10 @@ pub enum Feature {
     SculkPatch(SculkPatch),
     CoralClaw(Arc<PlacedFeature>),
     CoralTree(Arc<PlacedFeature>),
-    CoralMushroom(Arc<PlacedFeature>),
+    OldCoral(OldCoral),
     Speleothem(Speleothem),
     SpeleothemCluster(Box<SpeleothemCluster>),
-    LargeDripstone(Box<LargeDripstone>),
+    LargeSpeleothem(Box<LargeSpeleothem>),
     Crevasse(Box<Crevasse>),
     VegetationPatch(Box<VegetationPatch>),
     RootSystem(Box<RootSystem>),
@@ -95,6 +98,8 @@ pub enum Feature {
     EndGateway(EndGateway),
     ChorusPlant,
     ReplaceBlobs(ReplaceBlobs),
+    SingleBlockPillar(Box<SingleBlockPillar>),
+    ProjectedRandomPatchySquare(Box<ProjectedRandomPatchySquare>),
     RandomNeighborSpread(Box<RandomNeighborSpread>),
     SteppedColumnCluster(Box<SteppedColumnCluster>),
     HugeFungus(Box<HugeFungus>),
@@ -109,8 +114,6 @@ pub enum Feature {
     TwistingVines(TwistingVines),
     WeepingVines,
     VoidStartPlatform,
-    /// Not ported yet: places nothing.
-    Unimplemented(String),
 }
 
 impl Feature {
@@ -146,6 +149,8 @@ impl Feature {
                 p,
                 crate::codec::field(json, "targets")?,
             )?),
+            "disk" if json.get("targets").is_some() => Feature::OldDisk(OldDisk::parse(p, json, false)?),
+            "ice_patch" => Feature::OldDisk(OldDisk::parse(p, json, true)?),
             "disk" => Feature::Disk(Disk::parse(p, json)?),
             "spring_feature" => Feature::Spring(Spring::parse(p, json)?),
             "freeze_top_layer" => Feature::FreezeTopLayer,
@@ -171,13 +176,16 @@ impl Feature {
             "root_system" => Feature::RootSystem(Box::new(RootSystem::parse(p, json)?)),
             "speleothem" => Feature::Speleothem(Speleothem::parse(p, json)?),
             "speleothem_cluster" => Feature::SpeleothemCluster(Box::new(SpeleothemCluster::parse(p, json)?)),
+            // `large_dripstone` became `large_speleothem` with its block as a field in 26.4.
             "large_dripstone" | "large_speleothem" => {
-                Feature::LargeDripstone(Box::new(LargeDripstone::parse(p, json)?))
+                Feature::LargeSpeleothem(Box::new(LargeSpeleothem::parse(p, json)?))
             }
             "crevasse" => Feature::Crevasse(Box::new(Crevasse::parse(p, json)?)),
+            "coral_claw" | "coral_tree" | "coral_mushroom" if json.get("feature").is_none() => {
+                Feature::OldCoral(OldCoral::parse(p, &t)?)
+            }
             "coral_claw" => Feature::CoralClaw(p.placed(crate::codec::field(json, "feature")?)?),
             "coral_tree" => Feature::CoralTree(p.placed(crate::codec::field(json, "feature")?)?),
-            "coral_mushroom" => Feature::CoralMushroom(p.placed(crate::codec::field(json, "feature")?)?),
             "sculk_patch" => Feature::SculkPatch(SculkPatch::parse(json)?),
             "geode" => Feature::Geode(Box::new(Geode::parse(p, json)?)),
             "underwater_magma" => Feature::UnderwaterMagma(UnderwaterMagma::parse(json)?),
@@ -192,6 +200,10 @@ impl Feature {
             "block_pile" => Feature::BlockPile(BlockPile::parse(p, json)?),
             "delta_feature" => Feature::Delta(Delta::parse(p, json)?),
             "netherrack_replace_blobs" => Feature::ReplaceBlobs(ReplaceBlobs::parse(p, json)?),
+            "single_block_pillar" => Feature::SingleBlockPillar(Box::new(SingleBlockPillar::parse(p, json)?)),
+            "projected_random_patchy_square" => Feature::ProjectedRandomPatchySquare(Box::new(
+                ProjectedRandomPatchySquare::parse(p, json)?,
+            )),
             "random_neighbor_spread" => {
                 Feature::RandomNeighborSpread(Box::new(RandomNeighborSpread::parse(p, json)?))
             }
@@ -216,7 +228,7 @@ impl Feature {
             "huge_brown_mushroom" => Feature::HugeMushroom(HugeMushroom::parse(p, json, false)?),
             "huge_red_mushroom" => Feature::HugeMushroom(HugeMushroom::parse(p, json, true)?),
             "fallen_tree" => Feature::FallenTree(Box::new(super::tree::FallenTree::parse(p, json)?)),
-            other => Feature::Unimplemented(other.to_owned()),
+            other => bail!("unknown feature type {other}"),
         })
         .with_context(|| format!("feature type {t}"))
     }
@@ -262,6 +274,7 @@ impl Feature {
                 true
             }
             Feature::Disk(f) => f.place(region, random, origin),
+            Feature::OldDisk(f) => f.place(region, random, origin),
             Feature::Spring(f) => f.place(region, origin),
             Feature::FreezeTopLayer => basic::freeze_top_layer(region, origin),
             Feature::FillLayer(height, state) => {
@@ -293,12 +306,16 @@ impl Feature {
             Feature::Geode(f) => f.place(region, random, origin),
             Feature::Iceberg(f) => f.place(region, random, origin),
             Feature::SculkPatch(f) => f.place(region, random, origin),
-            Feature::CoralClaw(f) => coral_claw(region, random, origin, f),
-            Feature::CoralTree(f) => coral_tree(region, random, origin, f),
-            Feature::CoralMushroom(f) => coral_mushroom(region, random, origin, f),
+            Feature::CoralClaw(f) => coral_claw(region, random, origin, &|region, random, pos| {
+                super::placement::place(region, f, None, random, pos)
+            }),
+            Feature::CoralTree(f) => coral_tree(region, random, origin, &|region, random, pos| {
+                super::placement::place(region, f, None, random, pos)
+            }),
+            Feature::OldCoral(f) => f.place(region, random, origin),
             Feature::Speleothem(f) => f.place(region, random, origin),
             Feature::SpeleothemCluster(f) => f.place(region, random, origin),
-            Feature::LargeDripstone(f) => f.place(region, random, origin),
+            Feature::LargeSpeleothem(f) => f.place(region, random, origin),
             Feature::Crevasse(f) => f.place(region, random, origin),
             Feature::VegetationPatch(f) => f.place(region, random, origin),
             Feature::RootSystem(f) => f.place(region, random, origin),
@@ -314,6 +331,8 @@ impl Feature {
             Feature::EndGateway(f) => f.place(region, origin),
             Feature::ChorusPlant => chorus_plant(region, random, origin),
             Feature::ReplaceBlobs(f) => f.place(region, random, origin),
+            Feature::SingleBlockPillar(f) => f.place(region, random, origin),
+            Feature::ProjectedRandomPatchySquare(f) => f.place(region, random, origin),
             Feature::RandomNeighborSpread(f) => f.place(region, random, origin),
             Feature::SteppedColumnCluster(f) => f.place(region, random, origin),
             Feature::HugeFungus(f) => f.place(region, random, origin),
@@ -330,38 +349,6 @@ impl Feature {
             Feature::VoidStartPlatform => void_start_platform(region, origin),
             Feature::Bamboo(p) => bamboo(region, random, origin, *p),
             Feature::HugeMushroom(f) => f.place(region, random, origin),
-            Feature::Unimplemented(_) => false,
-        }
-    }
-
-    pub fn is_implemented(&self) -> bool {
-        !matches!(self, Feature::Unimplemented(_))
-    }
-
-    /// Whether this feature and everything it can place are ported.
-    pub fn deep_implemented(&self) -> bool {
-        let all = |list: &[Arc<PlacedFeature>]| list.iter().all(|f| f.feature.deep_implemented());
-        match self {
-            Feature::Unimplemented(_) => false,
-            Feature::RandomSelector(f) => {
-                f.default.feature.deep_implemented()
-                    && f.features.iter().all(|(p, _)| p.feature.deep_implemented())
-            }
-            Feature::SimpleRandomSelector(list) | Feature::Sequence(list) | Feature::Overlay(list) => {
-                all(list)
-            }
-            Feature::RandomBooleanSelector(a, b) => {
-                a.feature.deep_implemented() && b.feature.deep_implemented()
-            }
-            Feature::WeightedRandomSelector(list) => {
-                list.entries.iter().all(|(p, _)| p.feature.deep_implemented())
-            }
-            Feature::Tree(t) => t.decorators.iter().all(|d| d.is_implemented()),
-            Feature::FallenTree(t) => t.is_implemented(),
-            Feature::CoralClaw(f) | Feature::CoralTree(f) | Feature::CoralMushroom(f) => {
-                f.feature.deep_implemented()
-            }
-            _ => true,
         }
     }
 }

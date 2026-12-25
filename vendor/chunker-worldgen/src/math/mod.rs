@@ -433,6 +433,90 @@ pub fn mth_cos(v: f64) -> f32 {
     sin_table()[((v * 10430.378350470453 + 16384.0) as i64 & 65535) as usize]
 }
 
+/// The `Mth.sin` table of 26.4: the quarter turns are exact.
+fn sin_table_v2() -> &'static [f32; 65536] {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Box<[f32; 65536]>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new(*sin_table());
+        t[0] = 0.0;
+        t[16384] = 1.0;
+        t[32768] = 0.0;
+        t[49152] = -1.0;
+        t
+    })
+}
+
+/// `Mth.sin(double)` since 26.4: rounds to the nearest table entry and is odd.
+#[inline]
+pub fn mth_sin_v2(v: f64) -> f32 {
+    let entry = |v: f64| sin_table_v2()[((v * 10430.378350470453 + 0.5) as i64 & 65535) as usize];
+    if v >= 0.0 { entry(v) } else { -entry(-v) }
+}
+
+/// `Mth.cos(double)` since 26.4.
+#[inline]
+pub fn mth_cos_v2(v: f64) -> f32 {
+    let v = if v >= 0.0 { v } else { -v };
+    sin_table_v2()[((v * 10430.378350470453 + 16384.0 + 0.5) as i64 & 65535) as usize]
+}
+
+/// `Mth.sin(float)` and `Mth.cos(float)` up to 1.21.10 (`shift` 0 and a quarter turn).
+#[inline]
+fn mth_sin_f32(v: f32, shift: f32) -> f32 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<Box<[f32; 65536]>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = Box::new([0f32; 65536]);
+        for (i, v) in t.iter_mut().enumerate() {
+            *v = (i as f64 * std::f64::consts::PI * 2.0 / 65536.0).sin() as f32;
+        }
+        t
+    });
+    table[((v * 10430.378f32 + shift) as i32 & 65535) as usize]
+}
+
+/// `Mth.sin` and `Mth.cos` of a version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trig {
+    /// Up to 1.21.10: in single precision.
+    Single,
+    /// Up to 26.3: truncates to a table entry.
+    Truncating,
+    /// Since 26.4: rounds to the nearest one.
+    Rounding,
+}
+
+impl Trig {
+    pub fn of(version: chunker_data::McVersion) -> Self {
+        if version >= chunker_data::McVersion::V26_4 {
+            Trig::Rounding
+        } else if version >= chunker_data::McVersion::V1_21_11 {
+            Trig::Truncating
+        } else {
+            Trig::Single
+        }
+    }
+
+    #[inline]
+    pub fn sin(self, v: f64) -> f32 {
+        match self {
+            Trig::Single => mth_sin_f32(v as f32, 0.0),
+            Trig::Truncating => mth_sin(v),
+            Trig::Rounding => mth_sin_v2(v),
+        }
+    }
+
+    #[inline]
+    pub fn cos(self, v: f64) -> f32 {
+        match self {
+            Trig::Single => mth_sin_f32(v as f32, 16384.0),
+            Trig::Truncating => mth_cos(v),
+            Trig::Rounding => mth_cos_v2(v),
+        }
+    }
+}
+
 /// `Mth.wrapDegrees(float)`.
 pub fn wrap_degrees_f32(degrees: f32) -> f32 {
     let mut r = degrees % 360.0;

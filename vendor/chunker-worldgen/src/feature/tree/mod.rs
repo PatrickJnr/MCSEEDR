@@ -9,6 +9,7 @@ mod trunk;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
@@ -234,7 +235,18 @@ impl Tree {
         let Some(bounds) = BoundingBox::encapsulating_positions(&all) else {
             return false;
         };
-        let shape = update_leaves(&mut ctx, &bounds);
+        let version = ctx.region.env.version;
+        let shape = if version >= McVersion::V26_4 {
+            let mut shape = update_leaves_by_level(&mut ctx, &bounds);
+            for p in ctx.placed.foliage.iter() {
+                shape.fill(p.x - bounds.min_x, p.y - bounds.min_y, p.z - bounds.min_z);
+            }
+            shape
+        } else if version >= McVersion::V1_20_1 {
+            update_leaves(&mut ctx, &bounds)
+        } else {
+            update_leaves_outwards(&mut ctx, &bounds)
+        };
         update_shape_at_edge(ctx.region, &shape, bounds.min_x, bounds.min_y, bounds.min_z);
         true
     }
@@ -327,7 +339,92 @@ impl Shape {
     }
 }
 
-/// `TreeFeature.updateLeaves`.
+/// `TreeFeature.updateLeaves` of 26.4: a plain breadth-first search from the logs.
+fn update_leaves_by_level(ctx: &mut TreeCtx, bounds: &BoundingBox) -> Shape {
+    let mut shape = Shape::new(bounds.x_span(), bounds.y_span(), bounds.z_span());
+    let env = ctx.region.env;
+    let placed = &ctx.placed;
+    for p in placed
+        .trunks
+        .iter()
+        .chain(placed.decorations.iter())
+        .chain(placed.roots.iter())
+    {
+        shape.fill(p.x - bounds.min_x, p.y - bounds.min_y, p.z - bounds.min_z);
+    }
+    let mut level: Vec<BlockPos> = placed.trunks.iter().collect();
+    let mut distance = 1;
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        while let Some(pos) = level.pop() {
+            for d in Direction::ALL {
+                let n = pos.relative(d, 1);
+                let (x, y, z) = (n.x - bounds.min_x, n.y - bounds.min_y, n.z - bounds.min_z);
+                if !bounds.contains(n) || shape.is_full(x, y, z) {
+                    continue;
+                }
+                let state = ctx.region.get(n);
+                if super::behaviour::leaf_distance(env, state).is_none_or(|existing| existing < distance) {
+                    continue;
+                }
+                let updated = env
+                    .blocks
+                    .with_property(state, "distance", &distance.to_string())
+                    .unwrap_or(state);
+                ctx.region.set(n, updated, TREE_FLAGS);
+                shape.fill(x, y, z);
+                if distance + 1 < 7 {
+                    next.push(n);
+                }
+            }
+        }
+        level = next;
+        distance += 1;
+    }
+    shape
+}
+
+/// `TreeFeature.updateLeaves` up to 1.19.4: from the logs outwards, also beyond the tree's bounds.
+fn update_leaves_outwards(ctx: &mut TreeCtx, bounds: &BoundingBox) -> Shape {
+    let mut shape = Shape::new(bounds.x_span(), bounds.y_span(), bounds.z_span());
+    let blocks = &ctx.region.env.blocks;
+    let placed = &ctx.placed;
+    for p in placed
+        .decorations
+        .iter()
+        .chain(placed.roots.iter())
+        .chain(placed.trunks.iter())
+    {
+        shape.fill(p.x - bounds.min_x, p.y - bounds.min_y, p.z - bounds.min_z);
+    }
+    let mut level: Vec<BlockPos> = placed.trunks.iter().collect();
+    for distance in 1..=6 {
+        let mut next = Vec::new();
+        for pos in level {
+            for d in Direction::ALL {
+                let n = pos.relative(d, 1);
+                let state = ctx.region.get(n);
+                let current = blocks.get_property(state, "distance").and_then(|v| v.parse().ok());
+                // Every leaf beside a log counts, farther away only the ones that get closer.
+                if current.is_none_or(|v: i32| distance > 1 && v <= distance) {
+                    continue;
+                }
+                let updated = blocks
+                    .with_property(state, "distance", &distance.to_string())
+                    .unwrap_or(state);
+                ctx.region.set(n, updated, TREE_FLAGS);
+                if bounds.contains(n) {
+                    shape.fill(n.x - bounds.min_x, n.y - bounds.min_y, n.z - bounds.min_z);
+                }
+                next.push(n);
+            }
+        }
+        level = next;
+    }
+    shape
+}
+
+/// `TreeFeature.updateLeaves` from 1.20 to 26.3.
 fn update_leaves(ctx: &mut TreeCtx, bounds: &BoundingBox) -> Shape {
     let mut shape = Shape::new(bounds.x_span(), bounds.y_span(), bounds.z_span());
     let env = ctx.region.env;
@@ -443,12 +540,11 @@ pub fn update_shape_at_edge_with(region: &mut Region, shape: &Shape, sx: i32, sy
         let n = pos.relative(d, 1);
         let state = region.get(pos);
         let neighbour = region.get(n);
-        let new_state = super::behaviour::update_shape(region, state, pos, d, n, neighbour);
+        let new_state = super::behaviour::update_shape(region, state, pos, d, neighbour);
         if state != new_state {
             region.set(pos, new_state, flags);
         }
-        let new_neighbour =
-            super::behaviour::update_shape(region, neighbour, n, d.opposite(), pos, new_state);
+        let new_neighbour = super::behaviour::update_shape(region, neighbour, n, d.opposite(), new_state);
         if neighbour != new_neighbour {
             region.set(n, new_neighbour, flags);
         }

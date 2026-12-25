@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use chunker_data::blocks::{BlockId, BlockRegistry, BlockState};
 use serde_json::Value;
 
@@ -28,35 +28,12 @@ pub enum RuleTest {
 
 impl RuleTest {
     pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
-        let t = json
-            .get("predicate_type")
-            .or_else(|| json.get("type"))
-            .and_then(Value::as_str)
-            .context("predicate_type")?;
+        let t = str_field(json, "predicate_type")?;
         let t = t.strip_prefix("minecraft:").unwrap_or(t);
-        let rules = |json: &Value| -> Result<Vec<RuleTest>> {
-            let list = json
-                .get("rules")
-                .or_else(|| json.get("predicates"))
-                .context("rules")?;
-            as_array(list)?.iter().map(|r| RuleTest::parse(p, r)).collect()
-        };
         Ok(match t {
-            "always_true" | "true" => RuleTest::AlwaysTrue,
-            "tag_match" | "matching_block_tag" => RuleTest::Tag(p.tag(str_field(json, "tag")?)?),
-            "block_match" | "matching_block" => RuleTest::Block(p.block(str_field(json, "block")?)?),
-            "matching_blocks" => {
-                let blocks = field(json, "blocks")?;
-                let name = match blocks {
-                    Value::String(s) => s.as_str(),
-                    Value::Array(a) => a
-                        .first()
-                        .and_then(Value::as_str)
-                        .context("blocks[0]")?,
-                    _ => bail!("invalid blocks"),
-                };
-                RuleTest::Block(p.block(name)?)
-            }
+            "always_true" => RuleTest::AlwaysTrue,
+            "tag_match" => RuleTest::Tag(p.tag(str_field(json, "tag")?)?),
+            "block_match" => RuleTest::Block(p.block(str_field(json, "block")?)?),
             "blockstate_match" => RuleTest::BlockState(p.state(field(json, "block_state")?)?),
             "random_block_match" => RuleTest::RandomBlock(
                 p.block(str_field(json, "block")?)?,
@@ -70,14 +47,19 @@ impl RuleTest {
                 min: i32_field(json, "min_inclusive")?,
                 max: i32_field(json, "max_inclusive")?,
             },
-            "all_of" => RuleTest::AllOf(rules(json)?),
-            "any_of" => RuleTest::AnyOf(rules(json)?),
-            "not" => RuleTest::Not(Box::new(RuleTest::parse(
-                p,
-                json.get("rule")
-                    .or_else(|| json.get("predicate"))
-                    .context("rule")?,
-            )?)),
+            "all_of" => RuleTest::AllOf(
+                as_array(field(json, "rules")?)?
+                    .iter()
+                    .map(|r| RuleTest::parse(p, r))
+                    .collect::<Result<_>>()?,
+            ),
+            "any_of" => RuleTest::AnyOf(
+                as_array(field(json, "rules")?)?
+                    .iter()
+                    .map(|r| RuleTest::parse(p, r))
+                    .collect::<Result<_>>()?,
+            ),
+            "not" => RuleTest::Not(Box::new(RuleTest::parse(p, field(json, "rule")?)?)),
             other => bail!("unknown rule test {other}"),
         })
     }

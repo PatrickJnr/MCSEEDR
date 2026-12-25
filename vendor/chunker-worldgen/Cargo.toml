@@ -13,7 +13,7 @@
 edition = "2024"
 rust-version = "1.90"
 name = "chunker-worldgen"
-version = "0.2.1"
+version = "0.3.3"
 build = false
 exclude = ["tests/"]
 autolib = false
@@ -38,33 +38,17 @@ repository = "https://github.com/mochensky/chunker-worldgen"
 name = "chunker_worldgen"
 path = "src/lib.rs"
 
-[[example]]
-name = "bench_terrain"
-path = "examples/bench_terrain.rs"
-
-[[example]]
-name = "pregenerate"
-path = "examples/pregenerate.rs"
-
-[[example]]
-name = "read_region"
-path = "examples/read_region.rs"
-
-[[example]]
-name = "terrain"
-path = "examples/terrain.rs"
-
 [dependencies.anyhow]
 version = "1"
 
 [dependencies.chunker-anvil]
-version = "0.2.1"
+version = "0.3.3"
 
 [dependencies.chunker-data]
-version = "0.2.1"
+version = "0.3.3"
 
 [dependencies.chunker-nbt]
-version = "0.2.1"
+version = "0.3.3"
 
 [dependencies.flate2]
 version = "1"
@@ -97,11 +81,11 @@ features = ["arbitrary_precision"]
 [dependencies.sha2]
 version = "0.10"
 
-[dependencies.thiserror]
-version = "2"
-
 [dependencies.tracing]
 version = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies.libc]
+version = "0.2"
 
 [lints.clippy]
 int_plus_one = "allow"

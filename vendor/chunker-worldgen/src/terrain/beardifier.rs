@@ -51,7 +51,7 @@ pub fn beard_kernel() -> &'static [f32; 13824] {
 }
 
 /// `Mth.fastInvSqrt(double)`.
-fn fast_inv_sqrt(x: f64) -> f64 {
+pub(crate) fn fast_inv_sqrt(x: f64) -> f64 {
     let xhalf = 0.5 * x;
     let i = 6910469410427058090i64.wrapping_sub((x.to_bits() as i64) >> 1);
     let x = f64::from_bits(i as u64);

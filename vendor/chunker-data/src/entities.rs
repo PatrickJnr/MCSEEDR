@@ -15,263 +15,48 @@ pub struct EntityTables {
     enchantable: FxHashMap<String, i32>,
 }
 
-static TABLES_1_18_2: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_19: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_19_3: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_19_4: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_20_1: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_20_4: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_20_6: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_1: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_3: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_4: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_5: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_6: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_7: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_8: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_9: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_10: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_1_21_11: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_26_1: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_26_2: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_26_3: OnceLock<Arc<EntityTables>> = OnceLock::new();
-static TABLES_26_4: OnceLock<Arc<EntityTables>> = OnceLock::new();
+macro_rules! embedded_tables {
+    ($dir:literal) => {{
+        static TABLES: OnceLock<Arc<EntityTables>> = OnceLock::new();
+        TABLES
+            .get_or_init(|| {
+                Arc::new(
+                    EntityTables::parse(
+                        include_str!(concat!("../data/", $dir, "/entity_attributes.txt")),
+                        include_str!(concat!("../data/", $dir, "/item_enchantable.txt")),
+                    )
+                    .expect("embedded entity tables"),
+                )
+            })
+            .clone()
+    }};
+}
 
 impl EntityTables {
     /// The embedded tables for a version.
     pub fn for_version(version: McVersion) -> Arc<EntityTables> {
         match version {
-            McVersion::V1_18_2 => TABLES_1_18_2
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.18.2/entity_attributes.txt"),
-                            include_str!("../data/1.18.2/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_19 => TABLES_1_19
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.19/entity_attributes.txt"),
-                            include_str!("../data/1.19/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_19_3 => TABLES_1_19_3
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.19.3/entity_attributes.txt"),
-                            include_str!("../data/1.19.3/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_19_4 => TABLES_1_19_4
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.19.4/entity_attributes.txt"),
-                            include_str!("../data/1.19.4/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_20_1 => TABLES_1_20_1
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.20.1/entity_attributes.txt"),
-                            include_str!("../data/1.20.1/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_20_4 => TABLES_1_20_4
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.20.4/entity_attributes.txt"),
-                            include_str!("../data/1.20.4/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_20_6 => TABLES_1_20_6
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.20.6/entity_attributes.txt"),
-                            include_str!("../data/1.20.6/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_1 => TABLES_1_21_1
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.1/entity_attributes.txt"),
-                            include_str!("../data/1.21.1/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_3 => TABLES_1_21_3
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.3/entity_attributes.txt"),
-                            include_str!("../data/1.21.3/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_4 => TABLES_1_21_4
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.4/entity_attributes.txt"),
-                            include_str!("../data/1.21.4/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_5 => TABLES_1_21_5
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.5/entity_attributes.txt"),
-                            include_str!("../data/1.21.5/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_6 => TABLES_1_21_6
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.6/entity_attributes.txt"),
-                            include_str!("../data/1.21.6/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_7 => TABLES_1_21_7
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.7/entity_attributes.txt"),
-                            include_str!("../data/1.21.7/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_8 => TABLES_1_21_8
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.8/entity_attributes.txt"),
-                            include_str!("../data/1.21.8/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_9 => TABLES_1_21_9
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.9/entity_attributes.txt"),
-                            include_str!("../data/1.21.9/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_10 => TABLES_1_21_10
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.10/entity_attributes.txt"),
-                            include_str!("../data/1.21.10/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V1_21_11 => TABLES_1_21_11
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/1.21.11/entity_attributes.txt"),
-                            include_str!("../data/1.21.11/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V26_1 => TABLES_26_1
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/26.1/entity_attributes.txt"),
-                            include_str!("../data/26.1/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V26_2 => TABLES_26_2
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/26.2/entity_attributes.txt"),
-                            include_str!("../data/26.2/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V26_3 => TABLES_26_3
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/26.3/entity_attributes.txt"),
-                            include_str!("../data/26.3/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
-            McVersion::V26_4 => TABLES_26_4
-                .get_or_init(|| {
-                    Arc::new(
-                        Self::parse(
-                            include_str!("../data/26.4/entity_attributes.txt"),
-                            include_str!("../data/26.4/item_enchantable.txt"),
-                        )
-                        .expect("embedded entity tables"),
-                    )
-                })
-                .clone(),
+            McVersion::V1_18_2 => embedded_tables!("1.18.2"),
+            McVersion::V1_19 => embedded_tables!("1.19"),
+            McVersion::V1_19_3 => embedded_tables!("1.19.3"),
+            McVersion::V1_19_4 => embedded_tables!("1.19.4"),
+            McVersion::V1_20_1 => embedded_tables!("1.20.1"),
+            McVersion::V1_20_4 => embedded_tables!("1.20.4"),
+            McVersion::V1_20_6 => embedded_tables!("1.20.6"),
+            McVersion::V1_21_1 => embedded_tables!("1.21.1"),
+            McVersion::V1_21_3 => embedded_tables!("1.21.3"),
+            McVersion::V1_21_4 => embedded_tables!("1.21.4"),
+            McVersion::V1_21_5 => embedded_tables!("1.21.5"),
+            McVersion::V1_21_6 => embedded_tables!("1.21.6"),
+            McVersion::V1_21_7 => embedded_tables!("1.21.7"),
+            McVersion::V1_21_8 => embedded_tables!("1.21.8"),
+            McVersion::V1_21_9 => embedded_tables!("1.21.9"),
+            McVersion::V1_21_10 => embedded_tables!("1.21.10"),
+            McVersion::V1_21_11 => embedded_tables!("1.21.11"),
+            McVersion::V26_1 => embedded_tables!("26.1"),
+            McVersion::V26_2 => embedded_tables!("26.2"),
+            McVersion::V26_3 => embedded_tables!("26.3"),
+            McVersion::V26_4 | McVersion::V26_4_1 => embedded_tables!("26.4"),
         }
     }
 

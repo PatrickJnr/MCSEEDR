@@ -3,8 +3,8 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
+use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
 use crate::codec::{self, field, i32_field};
@@ -43,6 +43,7 @@ pub struct AquiferConfig {
 pub struct NoiseGeneratorSettings {
     pub id: Identifier,
     pub noise: NoiseSettings,
+    /// The block of the bare terrain; air since 26.4, where the material rule places every block.
     pub default_block: BlockState,
     pub default_fluid: BlockState,
     pub router: NoiseRouter,
@@ -186,7 +187,11 @@ impl WorldgenRegistries {
         if noise.height % 16 != 0 || noise.min_y % 16 != 0 {
             bail!("noise min_y/height must be multiples of 16");
         }
-        let r = expand_old_router(field(json, "noise_router")?, noise_json, &noise);
+        let mut r = expand_old_router(field(json, "noise_router")?, noise_json, &noise);
+        // Up to 1.18.2 `TheEndBiomeSource` samples the islands itself and the router's erosion is 0.
+        if self.version() < McVersion::V1_19 && id == Identifier::vanilla("end") {
+            r["erosion"] = serde_json::json!({ "type": "minecraft:end_islands" });
+        }
         let r = &r;
         let df = |name: &str| -> Result<Df> {
             self.parse_density_function(field(r, name)?)
@@ -313,21 +318,14 @@ impl WorldgenRegistries {
             }
             None => None,
         };
-        let default_block = match json.get("default_block") {
-            Some(value) => self.parse_block_state(value)?,
-            None => {
-                let fallback = match id.path() {
-                    "nether" => "minecraft:netherrack",
-                    "end" => "minecraft:end_stone",
-                    _ => "minecraft:stone",
-                };
-                self.parse_block_state(&Value::String(fallback.to_owned()))?
-            }
-        };
         Ok(NoiseGeneratorSettings {
             id,
             noise,
-            default_block,
+            default_block: if self.version() < McVersion::V26_4 {
+                self.parse_block_state(field(json, "default_block")?)?
+            } else {
+                BlockState::AIR
+            },
             default_fluid: self.parse_block_state(field(json, "default_fluid")?)?,
             router,
             material_rule: match json.get("material_rule") {

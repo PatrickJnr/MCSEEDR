@@ -1,7 +1,7 @@
 //! Bit sets over block states, used for block tags and block predicates on hot paths.
 
 use anyhow::Result;
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 
 use crate::registry::WorldgenRegistries;
@@ -37,6 +37,19 @@ impl StateSet {
         }
     }
 
+    pub fn insert_all(&mut self, other: &StateSet) {
+        for (w, o) in self.bits.iter_mut().zip(&other.bits) {
+            *w |= o;
+        }
+    }
+
+    pub fn insert_where(&mut self, reg: &BlockRegistry, member: impl Fn(BlockState) -> bool) {
+        (0..reg.state_count())
+            .map(|i| BlockState(i as u16))
+            .filter(|s| member(*s))
+            .for_each(|s| self.insert_state(s));
+    }
+
     pub fn insert_state(&mut self, state: BlockState) {
         let i = state.0 as usize;
         if let Some(w) = self.bits.get_mut(i >> 6) {
@@ -52,12 +65,24 @@ impl WorldgenRegistries {
             return Ok(s.clone());
         }
         let blocks = &self.blocks;
-        let members = self
-            .packs
-            .resolve_tag("block", tag, &|id| blocks.block_by_name(id).is_some())?;
         let mut set = StateSet::empty(blocks);
-        for m in &members {
-            set.insert_block(blocks, m);
+        if tag.path() == "replaceable_by_mushrooms" && self.version() < McVersion::V1_21_5 {
+            // `!state.isSolidRender(level, pos)`
+            set.insert_where(blocks, |s| !blocks.flags(s).is_solid_render());
+        } else if let Some(members) = crate::old_tags::block(self.version(), tag.path()) {
+            for m in members {
+                match m.strip_prefix('#') {
+                    Some(inner) => set.insert_all(&*self.block_tag(&Identifier::vanilla(inner))?),
+                    None => set.insert_block(blocks, &Identifier::vanilla(m)),
+                }
+            }
+        } else {
+            let members = self
+                .packs
+                .resolve_tag("block", tag, &|id| blocks.block_by_name(id).is_some())?;
+            for m in &members {
+                set.insert_block(blocks, m);
+            }
         }
         let set = std::sync::Arc::new(set);
         self.block_tags.lock().insert(tag.clone(), set.clone());

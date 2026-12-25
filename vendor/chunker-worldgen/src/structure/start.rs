@@ -2,6 +2,7 @@
 
 use std::any::Any;
 
+use chunker_data::McVersion;
 use chunker_nbt::{Compound, List};
 
 use super::geom::{BoundingBox, Direction, Mirror, Rotation};
@@ -117,7 +118,7 @@ pub trait Piece: Send + Sync + 'static {
         let b = self.base();
         let mut tag = Compound::new();
         tag.insert("id", self.type_id());
-        tag.insert("BB", b.bbox.to_array());
+        tag.insert("BB", self.bbox().to_array());
         tag.insert("O", b.orientation.map_or(-1, Direction::data_2d));
         tag.insert("GD", b.gen_depth);
         self.save_extra(&mut tag);
@@ -248,10 +249,12 @@ impl StructureStart {
         }
     }
 
-    /// `createTag(context, chunkPos)`.
-    pub fn to_nbt(&self, id: &str) -> Compound {
+    /// `createTag(context, chunkPos)`; since 26.4 the id is only the key it is stored under.
+    pub fn to_nbt(&self, version: McVersion, id: &str) -> Compound {
         let mut tag = Compound::new();
-        tag.insert("id", id);
+        if version < McVersion::V26_4 {
+            tag.insert("id", id);
+        }
         tag.insert("ChunkX", self.chunk_x);
         tag.insert("ChunkZ", self.chunk_z);
         tag.insert("references", self.references);

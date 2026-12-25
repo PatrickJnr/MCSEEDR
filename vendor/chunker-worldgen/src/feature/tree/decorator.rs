@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
@@ -260,10 +261,11 @@ impl Decorator {
                 }
             }
             Decorator::Beehive(prob) => {
-                if c.logs.is_empty() {
+                let version = c.region.env.version;
+                if version >= McVersion::V1_21_4 && c.logs.is_empty() {
                     return;
                 }
-                if random.next_float() >= *prob {
+                if random.next_float() >= *prob || c.logs.is_empty() {
                     return;
                 }
                 let hive_y = if !c.leaves.is_empty() {
@@ -282,7 +284,10 @@ impl Decorator {
                 if placements.is_empty() {
                     return;
                 }
-                shuffle(&mut placements, random);
+                // Up to 1.21.1 vanilla shuffles with a random of its own that no seed reaches.
+                if version >= McVersion::V1_21_3 {
+                    shuffle(&mut placements, random);
+                }
                 let Some(hive) = placements
                     .into_iter()
                     .find(|p| c.is_air(*p) && c.is_air(p.relative(Direction::South, 1)))
@@ -402,9 +407,10 @@ impl Decorator {
                     let a = c.region.get(above);
                     if (env.blocks.flags(a).is_air() || env.blocks.block_of(a) == env.b.vine)
                         && c.region.flags(pos).is_solid_render()
-                        && c.region
-                            .height(HeightmapKind::MotionBlockingNoLeaves, pos.x, pos.z)
-                            <= above.y
+                        && (env.version < McVersion::V1_21_6
+                            || c.region
+                                .height(HeightmapKind::MotionBlockingNoLeaves, pos.x, pos.z)
+                                <= above.y)
                     {
                         let s = provider.get(c.region, random, above);
                         c.set(above, s);
@@ -424,12 +430,16 @@ impl Decorator {
                         .all(|d| env.t.logs.contains(c.region.get(p.relative(*d, 1))))
                 });
                 if let Some(t) = target {
-                    let s = env.blocks.block(env.b.creaking_heart).default_state;
-                    let s = env
-                        .blocks
-                        .with_property(s, "creaking_heart_state", "dormant")
-                        .unwrap_or(s);
-                    let s = env.blocks.with_property(s, "natural", "true").unwrap_or(s);
+                    let mut s = env.blocks.block(env.b.creaking_heart).default_state;
+                    // `creaking` in 1.21.3, `active` in 1.21.4, `creaking_heart_state` since 1.21.5.
+                    for (property, value) in [
+                        ("creaking", "dormant"),
+                        ("active", "true"),
+                        ("creaking_heart_state", "dormant"),
+                        ("natural", "true"),
+                    ] {
+                        s = env.blocks.with_property(s, property, value).unwrap_or(s);
+                    }
                     c.set(t, s);
                 }
             }
@@ -472,10 +482,6 @@ impl Decorator {
             }
             Decorator::ShelfMushroom(probability) => shelf_mushroom(c, random, *probability),
         }
-    }
-
-    pub fn is_implemented(&self) -> bool {
-        true
     }
 }
 

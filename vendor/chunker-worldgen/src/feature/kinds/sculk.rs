@@ -2,13 +2,15 @@
 //! and sculk veins.
 
 use anyhow::Result;
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use serde_json::Value;
 
 use super::multiface::Multiface;
-use crate::codec::i32_field;
+use crate::codec::{i32_field, opt_f32};
 use crate::feature::Region;
 use crate::feature::behaviour::{can_attach_to, is_face_sturdy};
+use crate::providers::IntProvider;
 use crate::random::RandomSource;
 use crate::structure::geom::{BlockPos, Direction};
 use crate::structure::util::shuffle;
@@ -25,6 +27,9 @@ pub struct SculkPatch {
     spread_attempts: i32,
     growth_rounds: i32,
     spread_rounds: i32,
+    /// Up to 26.2 the feature also placed a catalyst and shriekers, separate features since.
+    catalyst_chance: f32,
+    extra_rare_growths: Option<IntProvider>,
 }
 
 #[derive(Clone)]
@@ -75,6 +80,11 @@ impl SculkPatch {
             spread_attempts: i32_field(json, "spread_attempts")?,
             growth_rounds: i32_field(json, "growth_rounds")?,
             spread_rounds: i32_field(json, "spread_rounds")?,
+            catalyst_chance: opt_f32(json, "catalyst_chance", 0.0)?,
+            extra_rare_growths: json
+                .get("extra_rare_growths")
+                .map(IntProvider::parse)
+                .transpose()?,
         })
     }
 
@@ -120,6 +130,27 @@ impl SculkPatch {
                 update_cursors(region, &mut cursors, origin, random, spread_veins);
             }
             cursors.clear();
+        }
+        if let Some(growths) = &self.extra_rare_growths {
+            let env = region.env;
+            let blocks = &env.blocks;
+            if random.next_float() <= self.catalyst_chance
+                && region.flags(origin.below()).is_collision_full_block()
+            {
+                region.set_and_update(origin, blocks.block(env.b.sculk_catalyst).default_state);
+            }
+            let shrieker = blocks.block(env.b.sculk_shrieker).default_state;
+            let shrieker = blocks.with_property(shrieker, "can_summon", "true").unwrap();
+            for _ in 0..growths.sample(random) {
+                let dx = random.next_int_bounded(5) - 2;
+                let dz = random.next_int_bounded(5) - 2;
+                let p = origin.offset(dx, 0, dz);
+                if region.flags(p).is_air()
+                    && is_face_sturdy(env, region.get(p.below()), Direction::Up)
+                {
+                    region.set_and_update(p, shrieker);
+                }
+            }
         }
         true
     }
@@ -187,11 +218,18 @@ fn update_cursor(
             c.pos = to;
             state = region.get(to);
         }
-        None => {
+        None if region.env.version >= McVersion::V26_3 => {
             on_discharged(region, beh, state, c.pos, random);
             c.charge = 0;
             return;
         }
+        None => {}
+    }
+    // Up to 26.2 a cursor may leave the reach and ends there.
+    let (dx, dz) = (c.pos.x - origin.x, c.pos.z - origin.z);
+    if region.env.version < McVersion::V26_3 && dx * dx + dz * dz >= 225 {
+        c.charge = 0;
+        return;
     }
     let moved_beh = behaviour(region, state);
     if moved_beh != Behaviour::Default {
@@ -450,7 +488,7 @@ fn valid_movement_pos(
         let n = pos.offset(x, y, z);
         let dx = origin.x - n.x;
         let dz = origin.z - n.z;
-        if dx * dx + dz * dz > 144 {
+        if env.version >= McVersion::V26_3 && dx * dx + dz * dz > 144 {
             continue;
         }
         let s = region.get(n);

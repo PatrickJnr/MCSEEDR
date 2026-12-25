@@ -4,6 +4,7 @@
 pub mod behaviour;
 pub mod blocks;
 pub mod kinds;
+mod old_json;
 pub mod placement;
 pub mod predicate;
 pub mod provider;
@@ -15,12 +16,13 @@ pub mod tree;
 use std::sync::Arc;
 
 use anyhow::Result;
-use chunker_data::Identifier;
 use chunker_data::blocks::BlockRegistry;
+use chunker_data::{Identifier, McVersion};
 
 use crate::biome::manager::BiomeManager;
 use crate::biome::{BiomeId, BiomeRegistry};
 use crate::chunk::BlockEnv;
+use crate::math::Trig;
 use crate::random::{PositionalRandomFactory, RandomSource, WorldgenRandom, XoroshiroRandom};
 use crate::registry::WorldgenRegistries;
 use crate::structure::geom::BlockPos;
@@ -32,6 +34,9 @@ pub use registry::{FeatureRegistry, PlacedFeature};
 
 /// World level data shared by all decorations of a dimension.
 pub struct FeatureEnv {
+    pub version: McVersion,
+    /// `Mth.sin` / `Mth.cos` of the version.
+    pub trig: Trig,
     pub reg: Arc<WorldgenRegistries>,
     pub blocks: Arc<BlockRegistry>,
     pub chunk_env: Arc<BlockEnv>,
@@ -64,6 +69,8 @@ pub struct FeatureEnv {
     /// Difficulty and time of the world, seen by `finalizeSpawn` of structure mobs.
     pub spawn: crate::entity::SpawnSettings,
     mobs: crate::entity::MobData,
+    /// Seeds of features that don't use the world's (Paper's `feature-seeds`), by address.
+    feature_seeds: rustc_hash::FxHashMap<usize, i64>,
     mineshaft_blocking: std::sync::OnceLock<registry::BiomeSet>,
 }
 
@@ -100,6 +107,8 @@ impl FeatureEnv {
         let moon = crate::entity::MoonTimeline::load(&reg, dimension_type)?;
         let possible_biomes = terrain.biome_source.possible_biomes();
         Ok(Self {
+            version: reg.version(),
+            trig: Trig::of(reg.version()),
             b: blocks::KnownBlocks::load(&blocks)?,
             t: blocks::KnownTags::load(&reg)?,
             behaviours: behaviour::Behaviours::load(&reg)?,
@@ -126,6 +135,7 @@ impl FeatureEnv {
             moon,
             spawn: crate::entity::SpawnSettings::default(),
             mobs,
+            feature_seeds: Default::default(),
             mineshaft_blocking: std::sync::OnceLock::new(),
             reg,
         })
@@ -133,6 +143,14 @@ impl FeatureEnv {
 
     pub fn max_y(&self) -> i32 {
         self.min_y + self.height - 1
+    }
+
+    /// Paper's `feature-seeds`; features the data packs don't have are ignored.
+    pub(crate) fn set_feature_seeds(&mut self, seeds: &std::collections::BTreeMap<Identifier, i64>) {
+        self.feature_seeds = seeds
+            .iter()
+            .filter_map(|(id, seed)| Some((self.features.feature_address(id)?, *seed)))
+            .collect();
     }
 }
 
@@ -152,8 +170,8 @@ pub fn decorate(
     // Biomes present in the sections of the 3x3 chunks, restricted to the source's biomes.
     let mut present = vec![false; env.biomes.len()];
     region.for_each_chunk(|chunk| {
-        for s in &chunk.sections {
-            for b in s.biomes {
+        for section in 0..chunk.sections.len() {
+            for b in chunk.biomes.palette(section) {
                 present[b.0 as usize] = true;
             }
         }
@@ -187,7 +205,15 @@ pub fn decorate(
             {
                 continue;
             }
-            random.set_feature_seed(decoration_seed, i as i32, step as i32);
+            let own_seed = match env.feature_seeds.is_empty() {
+                true => None,
+                false => env.feature_seeds.get(&(Arc::as_ptr(&feature.feature) as usize)),
+            };
+            let seed = match own_seed {
+                Some(&seed) => random.set_decoration_seed(seed, origin.x, origin.z),
+                None => decoration_seed,
+            };
+            random.set_feature_seed(seed, i as i32, step as i32);
             placement::place_with_biome_check(region, feature, &mut random, origin);
         }
     }

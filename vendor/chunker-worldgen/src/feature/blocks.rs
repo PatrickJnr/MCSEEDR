@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_data::blocks::{BlockId, BlockRegistry, BlockState};
 
 use crate::block_set::StateSet;
@@ -20,37 +20,10 @@ macro_rules! known_blocks {
 
         impl KnownBlocks {
             pub fn load(reg: &BlockRegistry) -> Result<Self> {
-                let get = |name: &str| {
-                    let fallbacks: &[&str] = match name {
-                        "shelf_mushroom" => &["shelf_mushroom", "brown_mushroom"],
-                        "leaf_litter" => {
-                            &["leaf_litter", "pale_moss_carpet", "short_grass", "grass"]
-                        }
-                        "pale_moss_carpet" | "pale_hanging_moss" => {
-                            &[name, "short_grass", "grass"]
-                        }
-                        "short_grass" => &["short_grass", "grass"],
-                        "firefly_bush" => &["firefly_bush", "fern"],
-                        "bush" => &["bush", "short_grass", "grass"],
-                        "iron_chain" => &["iron_chain", "chain"],
-                        "resin_clump" | "creaking_heart" => &[name, "air"],
-                        "pale_oak_fence" => &["pale_oak_fence", "oak_fence"],
-                        "mud" => &["mud", "dirt"],
-                        "suspicious_sand" => &["suspicious_sand", "sand"],
-                        "mangrove_roots" | "muddy_mangrove_roots" | "mangrove_propagule" => {
-                            &[name, "dirt"]
-                        }
-                        "sculk_vein" | "sculk" | "sculk_catalyst" | "sculk_shrieker" => {
-                            &[name, "air"]
-                        }
-                        _ => &[name],
-                    };
-                    for candidate in fallbacks {
-                        if let Some(b) = reg.block_by_name(&Identifier::vanilla(candidate)) {
-                            return Ok(b);
-                        }
-                    }
-                    bail!("unknown block minecraft:{name}")
+                let get = |name: &str| match reg.block_by_name(&Identifier::vanilla(name)) {
+                    Some(block) => Ok(block),
+                    None if reg.version < McVersion::V26_4 => Ok(BlockId::MISSING),
+                    None => bail!("unknown block minecraft:{name}"),
                 };
                 Ok(Self {
                     $($field: get(stringify!($field))?,)*
@@ -87,6 +60,8 @@ known_blocks! {
     stone_brick_stairs, mossy_stone_brick_stairs, stone_slab, stone_brick_slab, mossy_stone_brick_slab,
     mossy_stone_brick_wall, torch, wall_torch, oak_fence, spruce_fence, dark_oak_fence, pale_oak_fence, acacia_fence,
     birch_fence, jungle_fence, ladder, dispenser, andesite, granite, diorite, jungle_leaves, carved_pumpkin, jack_o_lantern, iron_chain,
+    attached_pumpkin_stem, pumpkin_stem, melon_stem, hay_block, hopper, piston, sticky_piston, moving_piston,
+    nether_portal, scaffolding, tripwire_hook,
 }
 
 macro_rules! known_tags {
@@ -98,32 +73,8 @@ macro_rules! known_tags {
 
         impl KnownTags {
             pub fn load(reg: &WorldgenRegistries) -> Result<Self> {
-                let tag = |name: &str| -> Result<Arc<StateSet>> {
-                    if let Ok(s) = reg.block_tag(&Identifier::vanilla(name))
-                        && !s.is_empty()
-                    {
-                        return Ok(s);
-                    }
-                    let fallbacks: &[&str] = match name {
-                        "supports_vegetation" => &["dirt"],
-                        "supports_sugar_cane" => &["sand"],
-                        "overrides_mushroom_light_requirement" => &["mushroom_grow_block"],
-                        "cannot_support_snow_layer" => &["snow_layer_cannot_survive_on"],
-                        "support_override_snow_layer" => &["snow_layer_can_survive_on"],
-                        "beneath_bamboo_podzol_replaceable" => &["bamboo_plantable_on"],
-                        "replaceable_by_mushrooms" => &["replaceable_by_trees"],
-                        "supports_bamboo" => &["bamboo_plantable_on"],
-                        _ => &[],
-                    };
-                    for f in fallbacks {
-                        if let Ok(s) = reg.block_tag(&Identifier::vanilla(f)) {
-                            return Ok(s);
-                        }
-                    }
-                    Ok(Arc::new(StateSet::empty(&reg.blocks)))
-                };
                 Ok(Self {
-                    $($field: tag($tag)?,)*
+                    $($field: reg.block_tag(&Identifier::vanilla($tag))?,)*
                 })
             }
         }

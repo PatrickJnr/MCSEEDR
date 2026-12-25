@@ -7,13 +7,7 @@ use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
 use super::climate::{Parameter, ParameterList, ParameterPoint, TargetPoint, quantize};
-use super::{
-    BiomeId, BiomeRegistry, nether_parameters, overworld_parameters, overworld_parameters_1_18_2,
-    overworld_parameters_1_19_4,
-    overworld_parameters_1_21_11,
-    overworld_parameters_1_21_3, overworld_parameters_1_21_4, overworld_parameters_26_2,
-    overworld_parameters_26_4,
-};
+use super::{BiomeId, BiomeRegistry, nether_parameters, overworld_parameters};
 use crate::codec::{self, field, str_field};
 use crate::density::sampler::SamplerRef;
 use crate::density::{DensityVolume, SamplerContext};
@@ -101,7 +95,9 @@ impl BoxResolver {
     }
 }
 
-/// Biomes of one chunk at quart resolution, as produced by `fillBiomesFromNoise`.
+/// Biomes of one chunk at quart resolution, as produced by `fillBiomesFromNoise` (the `noise_biomes`
+/// of 26.4).
+#[derive(Clone)]
 pub struct BiomeResolver {
     pub min_qx: i32,
     pub min_qy: i32,
@@ -382,33 +378,7 @@ impl BiomeSource {
                         _ => bail!("invalid preset"),
                     };
                     let raw = match Identifier::parse(&preset_id).context("bad preset")?.as_str() {
-                        "minecraft:overworld" => {
-                            match reg.blocks.version {
-                                McVersion::V1_18_2 => overworld_parameters_1_18_2(),
-                                McVersion::V1_19
-                                | McVersion::V1_19_3
-                                | McVersion::V1_19_4 => overworld_parameters_1_19_4(),
-                                McVersion::V1_20_1
-                                | McVersion::V1_20_4
-                                | McVersion::V1_20_6
-                                | McVersion::V1_21_1
-                                | McVersion::V1_21_3 => {
-                                    overworld_parameters_1_21_3()
-                                }
-                                McVersion::V1_21_4 => overworld_parameters_1_21_4(),
-                                McVersion::V1_21_5
-                                | McVersion::V1_21_6
-                                | McVersion::V1_21_7
-                                | McVersion::V1_21_8
-                                | McVersion::V1_21_9
-                                | McVersion::V1_21_10
-                                | McVersion::V1_21_11
-                                | McVersion::V26_1 => overworld_parameters_1_21_11(),
-                                McVersion::V26_2 => overworld_parameters_26_2(),
-                                McVersion::V26_4 => overworld_parameters_26_4(),
-                                McVersion::V26_3 => overworld_parameters(),
-                            }
-                        }
+                        "minecraft:overworld" => overworld_parameters(reg.version()),
                         "minecraft:nether" => nether_parameters(),
                         other => bail!("Unknown preset: {other}"),
                     };
@@ -428,7 +398,7 @@ impl BiomeSource {
                         })
                         .collect::<Result<_>>()?
                 };
-                BiomeSource::MultiNoise(Arc::new(ParameterList::new(values)))
+                BiomeSource::MultiNoise(Arc::new(ParameterList::new(reg.version(), values)))
             }
             "the_end" => {
                 let b = |p: &str| biomes.require(&Identifier::vanilla(p));

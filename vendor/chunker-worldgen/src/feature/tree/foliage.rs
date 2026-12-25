@@ -1,6 +1,7 @@
 //! `FoliagePlacer`s.
 
 use anyhow::{Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::Fluid;
 use serde_json::Value;
 
@@ -468,7 +469,8 @@ impl FoliagePlacer {
 pub fn try_place_leaf(ctx: &mut TreeCtx, random: &mut dyn RandomSource, pos: BlockPos) -> bool {
     let env = ctx.region.env;
     let existing = ctx.region.get(pos);
-    let persistent = env.blocks.get_property(existing, "persistent") == Some("true");
+    let persistent = env.version >= McVersion::V1_21_3
+        && env.blocks.get_property(existing, "persistent") == Some("true");
     if persistent || !ctx.valid_tree_pos(pos) {
         return false;
     }
@@ -491,7 +493,7 @@ fn try_place_extension(
     log: BlockPos,
     pos: BlockPos,
 ) -> bool {
-    if pos.dist_manhattan(log) >= 7 {
+    if ctx.region.env.version >= McVersion::V1_20_1 && pos.dist_manhattan(log) >= 7 {
         return false;
     }
     if random.next_float() > chance {

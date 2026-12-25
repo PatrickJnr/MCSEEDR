@@ -73,16 +73,7 @@ impl ScatteredPiece {
         let mut live = live.unwrap_or_else(|| ScatteredLive {
             height_position: self.height_position,
             bbox: self.base.bbox,
-            flags: match self.kind {
-                ScatteredKind::SwampHut { witch, cat } => [witch, cat, false, false],
-                ScatteredKind::DesertPyramid { chests } => chests,
-                ScatteredKind::JungleTemple {
-                    main_chest,
-                    hidden_chest,
-                    trap1,
-                    trap2,
-                } => [main_chest, trap1, trap2, hidden_chest],
-            },
+            flags: self.kind.flags(),
             sand: None,
         });
         self.place(&mut live, ctx, random);

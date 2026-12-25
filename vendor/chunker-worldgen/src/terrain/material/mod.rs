@@ -1,5 +1,6 @@
 //! `MaterialSystem` (26.3 surface rules + ore veins) and per-chunk rule evaluation.
 
+mod columns;
 pub mod rules;
 
 use std::sync::Arc;
@@ -9,6 +10,7 @@ use chunker_data::Identifier;
 use chunker_data::blocks::BlockState;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+pub use columns::FillInputs;
 pub use rules::{GenerationContext, MaterialCondition, MaterialParser, MaterialRule, VerticalAnchor};
 
 use crate::biome::{BiomeId, BiomeRegistry};
@@ -40,12 +42,16 @@ pub struct MaterialSystem {
     /// `rule` with every registry lookup resolved once, so per-chunk compilation takes no locks.
     template: Template,
     biomes: Arc<BiomeRegistry>,
+    blocks: Arc<chunker_data::blocks::BlockRegistry>,
     eroded_badlands: Option<BiomeId>,
     frozen_oceans: [Option<BiomeId>; 2],
     packed_ice: BlockState,
+    /// Paper's `generate-flat-bedrock`.
+    pub(crate) flat_bedrock: bool,
     snow_block: BlockState,
     water_block: chunker_data::blocks::BlockId,
     default_block_id: chunker_data::blocks::BlockId,
+    dirt: chunker_data::blocks::BlockId,
 }
 
 fn generate_bands(
@@ -117,6 +123,7 @@ impl MaterialSystem {
         let rule = parser.rule(&settings.material_rule)?;
         let template = Template::build(&state, &rule)?;
         Ok(Self {
+            blocks: reg.clone(),
             default_block: settings.default_block,
             sea_level: settings.sea_level,
             preliminary_surface: state.sampler(&settings.router.chunk_surface_level),
@@ -139,8 +146,10 @@ impl MaterialSystem {
                 biomes.get(&Identifier::vanilla("deep_frozen_ocean")),
             ],
             packed_ice: reg.vanilla_default("packed_ice"),
+            flat_bedrock: false,
             snow_block: reg.vanilla_default("snow_block"),
             water_block: reg.block_of(reg.vanilla_default("water")),
+            dirt: reg.block_of(reg.vanilla_default("dirt")),
             default_block_id: reg.block_of(settings.default_block),
             biomes,
         })
@@ -179,6 +188,7 @@ enum TCond {
         true_at: VerticalAnchor,
         false_at: VerticalAnchor,
         random: PositionalRandomFactory,
+        bedrock: Option<Bedrock>,
     },
     YAbove {
         anchor: VerticalAnchor,
@@ -203,11 +213,19 @@ enum TCond {
     },
 }
 
+/// The bedrock rules, which Paper can make flat.
+#[derive(Clone, Copy)]
+enum Bedrock {
+    Floor,
+    Roof,
+}
+
 enum TRule {
     Block(BlockState),
     Bandlands,
     Sequence(Vec<TRule>),
-    Condition(TCond, Box<TRule>),
+    /// The flag: the inner rule has an ore vein, which samples when it is compiled.
+    Condition(TCond, Box<TRule>, bool),
     OreVein {
         density: SamplerRef,
         richness: SamplerRef,
@@ -218,6 +236,17 @@ enum TRule {
         filler: BlockState,
         chance: f32,
     },
+}
+
+impl TRule {
+    fn has_ore_vein(&self) -> bool {
+        match self {
+            TRule::Block(_) | TRule::Bandlands => false,
+            TRule::Sequence(list) => list.iter().any(Self::has_ore_vein),
+            TRule::Condition(_, _, samples) => *samples,
+            TRule::OreVein { .. } => true,
+        }
+    }
 }
 
 struct Template {
@@ -258,7 +287,9 @@ impl Template {
             }
             MaterialRule::Condition(c, r) => {
                 let c = Self::cond(state, c, index, suppliers)?;
-                TRule::Condition(c, Box::new(Self::rule(state, r, index, suppliers)?))
+                let r = Self::rule(state, r, index, suppliers)?;
+                let samples = r.has_ore_vein();
+                TRule::Condition(c, Box::new(r), samples)
             }
             MaterialRule::OreVein {
                 ore,
@@ -318,6 +349,11 @@ impl Template {
                 true_at: *true_at_and_below,
                 false_at: *false_at_and_above,
                 random: state.random_factory(random_name),
+                bedrock: match random_name.as_str() {
+                    "minecraft:bedrock_floor" => Some(Bedrock::Floor),
+                    "minecraft:bedrock_roof" => Some(Bedrock::Roof),
+                    _ => None,
+                },
             },
             MaterialCondition::YAbove {
                 anchor,
@@ -382,7 +418,7 @@ enum CondKind<'a> {
         random: PositionalRandomFactory,
     },
     YAbove {
-        anchor: VerticalAnchor,
+        anchor: i32,
         mult: i32,
         add_stone_depth: bool,
     },
@@ -618,17 +654,45 @@ impl<'a> RuleContext<'a> {
             })
             .collect();
         self.compile_rule(&template.rule)
+            .unwrap_or(Rule::Sequence(Vec::new()))
     }
 
-    fn compile_rule(&mut self, rule: &'a TRule) -> Rule<'a> {
-        match rule {
+    /// `None` for a rule that can't apply in this chunk (its biomes are not here): most of the tree,
+    /// so it is worth not walking it for every block.
+    fn compile_rule(&mut self, rule: &'a TRule) -> Option<Rule<'a>> {
+        Some(match rule {
             TRule::Block(s) => Rule::Block(*s),
             TRule::Bandlands => Rule::Bandlands,
-            TRule::Sequence(list) => Rule::Sequence(list.iter().map(|r| self.compile_rule(r)).collect()),
-            TRule::Condition(c, r) => {
+            TRule::Sequence(list) => {
+                let mut rules = Vec::with_capacity(list.len());
+                for r in list {
+                    match self.compile_rule(r) {
+                        Some(Rule::Sequence(inner)) => rules.extend(inner),
+                        Some(r) => rules.push(r),
+                        None => {}
+                    }
+                }
+                match rules.len() {
+                    0 => return None,
+                    1 => rules.pop()?,
+                    _ => Rule::Sequence(rules),
+                }
+            }
+            TRule::Condition(c, r, samples) => {
                 let c = self.compile_cond(c);
-                let r = self.compile_rule(r);
-                Rule::Condition(c, Box::new(r))
+                let known = match self.conds[c].kind {
+                    CondKind::Const(v) => Some(v),
+                    _ => None,
+                };
+                if known == Some(false) && !samples {
+                    return None;
+                }
+                let r = self.compile_rule(r)?;
+                match known {
+                    Some(true) => r,
+                    Some(false) => return None,
+                    None => Rule::Condition(c, Box::new(r)),
+                }
             }
             TRule::OreVein {
                 density,
@@ -654,7 +718,7 @@ impl<'a> RuleContext<'a> {
                     chance: *chance,
                 }
             }
-        }
+        })
     }
 
     fn push_cond(&mut self, kind: CondKind<'a>, laziness: Laziness) -> usize {
@@ -692,9 +756,18 @@ impl<'a> RuleContext<'a> {
                 true_at,
                 false_at,
                 random,
+                bedrock,
             } => {
-                let true_at = true_at.resolve(&self.gen_ctx);
-                let false_at = false_at.resolve(&self.gen_ctx);
+                let mut true_at = true_at.resolve(&self.gen_ctx);
+                let mut false_at = false_at.resolve(&self.gen_ctx);
+                if let Some(bedrock) = bedrock.filter(|_| self.system.flat_bedrock) {
+                    // Paper's `OptionallyFlatBedrockCondition`.
+                    let level = match bedrock {
+                        Bedrock::Floor => true_at.min(false_at),
+                        Bedrock::Roof => true_at.max(false_at) - 1,
+                    };
+                    (true_at, false_at) = (level, level);
+                }
                 self.push_cond(
                     CondKind::VerticalGradient {
                         true_at,
@@ -710,7 +783,7 @@ impl<'a> RuleContext<'a> {
                 add_stone_depth,
             } => self.push_cond(
                 CondKind::YAbove {
-                    anchor,
+                    anchor: anchor.resolve(&self.gen_ctx),
                     mult,
                     add_stone_depth,
                 },
@@ -732,6 +805,9 @@ impl<'a> RuleContext<'a> {
             TCond::Steep => self.push_cond(CondKind::Steep, Laziness::Xz),
             TCond::Not(target) => {
                 let t = self.compile_cond(target);
+                if let CondKind::Const(v) = self.conds[t].kind {
+                    return self.push_cond(CondKind::Const(!v), Laziness::None);
+                }
                 self.push_cond(CondKind::Not(t), Laziness::None)
             }
             TCond::Hole => self.push_cond(CondKind::Hole, Laziness::Xz),
@@ -825,7 +901,7 @@ impl<'a> RuleContext<'a> {
                 add_stone_depth,
             } => {
                 self.block_y + if add_stone_depth { self.stone_above } else { 0 }
-                    >= anchor.resolve(&self.gen_ctx) + self.surface_depth * mult
+                    >= anchor + self.surface_depth * mult
             }
             &CondKind::Water {
                 offset,
@@ -1040,7 +1116,15 @@ impl MaterialSystem {
                 }
                 if self.frozen_oceans.contains(&Some(surface_biome)) {
                     let min_surface = ctx.get_min_surface_level();
-                    self.frozen_ocean_extension(chunk, min_surface, surface_biome, bx, bz, starting_height);
+                    self.frozen_ocean_extension(
+                        chunk,
+                        min_surface,
+                        surface_biome,
+                        bx,
+                        bz,
+                        starting_height,
+                        &mut |chunk, y, state| set_column_block(chunk, bx, y, bz, state, min_y, max_y),
+                    );
                 }
             }
         }
@@ -1105,20 +1189,31 @@ impl MaterialSystem {
         out
     }
 
-    fn eroded_badlands_extension(&self, chunk: &mut ProtoChunk, x: i32, z: i32, height: i32) {
+    /// Top of the pillar of an eroded badlands column, if there is one.
+    fn eroded_badlands_top(&self, x: i32, z: i32) -> Option<f64> {
         let buffer = min_f64(
             (self.badlands_surface.get(x as f64, 0.0, z as f64) as f64 * 8.25).abs(),
             (self.badlands_pillar.get(x as f64 * 0.2, 0.0, z as f64 * 0.2) * 15.0) as f64,
         );
         if buffer <= 0.0 {
-            return;
+            return None;
         }
         let floor = (self
             .badlands_pillar_roof
             .get(x as f64 * 0.75, 0.0, z as f64 * 0.75) as f64
             * 1.5)
             .abs();
-        let top = 64.0 + min_f64(buffer * buffer * 2.5, (floor * 50.0).ceil() + 24.0);
+        Some(64.0 + min_f64(buffer * buffer * 2.5, (floor * 50.0).ceil() + 24.0))
+    }
+
+    fn is_water(&self, state: BlockState) -> bool {
+        self.blocks.block_of(state) == self.water_block
+    }
+
+    fn eroded_badlands_extension(&self, chunk: &mut ProtoChunk, x: i32, z: i32, height: i32) {
+        let Some(top) = self.eroded_badlands_top(x, z) else {
+            return;
+        };
         let start_y = crate::math::floor(top);
         if height > start_y {
             return;
@@ -1151,6 +1246,7 @@ impl MaterialSystem {
         x: i32,
         z: i32,
         height: i32,
+        set_block: &mut dyn FnMut(&mut ProtoChunk, i32, BlockState),
     ) {
         let iceberg = min_f64(
             (self.iceberg_surface.get(x as f64, 0.0, z as f64) as f64 * 8.25).abs(),
@@ -1184,7 +1280,6 @@ impl MaterialSystem {
         let min_snow_height = self.sea_level + 18 + random.next_int_bounded(10);
         let mut snow_depth = 0;
         let reg = chunk.blocks.clone();
-        let (min_y, max_y) = (chunk.min_y, chunk.max_y());
         let mut y = height.max(top as i32 + 1);
         while y >= min_surface {
             let block = chunk.get_block(x, y, z);
@@ -1199,10 +1294,10 @@ impl MaterialSystem {
             };
             if place {
                 if snow_depth <= max_snow_depth && y > min_snow_height {
-                    set_column_block(chunk, x, y, z, self.snow_block, min_y, max_y);
+                    set_block(chunk, y, self.snow_block);
                     snow_depth += 1;
                 } else {
-                    set_column_block(chunk, x, y, z, self.packed_ice, min_y, max_y);
+                    set_block(chunk, y, self.packed_ice);
                 }
             }
             y -= 1;

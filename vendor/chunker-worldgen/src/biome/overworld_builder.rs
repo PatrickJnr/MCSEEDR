@@ -4,11 +4,14 @@
 
 use super::climate::{Parameter as P, ParameterPoint, quantize};
 
+use chunker_data::McVersion;
+
 type Out = Vec<(ParameterPoint, &'static str)>;
 
 const N: Option<&str> = None;
 
 struct Builder {
+    version: McVersion,
     full: P,
     temperatures: [P; 5],
     humidities: [P; 5],
@@ -23,10 +26,6 @@ struct Builder {
     near_inland_c: P,
     mid_inland_c: P,
     far_inland_c: P,
-    ice_caves: bool,
-    dappled_forest: bool,
-    sulfur_caves: bool,
-    pale_garden_positive_only: bool,
 }
 
 const OCEANS: [[&str; 5]; 2] = [
@@ -155,16 +154,7 @@ fn point(t: P, h: P, c: P, e: P, d: P, w: P, offset: f32) -> ParameterPoint {
 }
 
 impl Builder {
-    fn new(ice_caves: bool) -> Self {
-        Self::with_legacy(ice_caves, true, true, false)
-    }
-
-    fn with_legacy(
-        ice_caves: bool,
-        dappled_forest: bool,
-        sulfur_caves: bool,
-        pale_garden_positive_only: bool,
-    ) -> Self {
+    fn new(version: McVersion) -> Self {
         let temperatures = [
             span(-1.0, -0.45),
             span(-0.45, -0.15),
@@ -173,6 +163,7 @@ impl Builder {
             span(0.55, 1.0),
         ];
         Self {
+            version,
             full: span(-1.0, 1.0),
             temperatures,
             humidities: [
@@ -201,10 +192,6 @@ impl Builder {
             near_inland_c: span(-0.11, 0.03),
             mid_inland_c: span(0.03, 0.3),
             far_inland_c: span(0.3, 1.0),
-            ice_caves,
-            dappled_forest,
-            sulfur_caves,
-            pale_garden_positive_only,
         }
     }
 
@@ -864,10 +851,13 @@ impl Builder {
 
     fn underground_biomes(&self, out: &mut Out) {
         let e = &self.erosions;
+        let new = self.version >= McVersion::V26_4;
+        // 26.4 keeps the caves without water out of the most humid places.
+        let not_lush = if new { span(-1.0, 0.7) } else { self.full };
         self.underground(
             out,
             self.full,
-            self.full,
+            not_lush,
             span(0.8, 1.0),
             self.full,
             self.full,
@@ -884,11 +874,11 @@ impl Builder {
             0.0,
             "lush_caves",
         );
-        if self.sulfur_caves {
+        if self.version >= McVersion::V26_2 {
             self.underground(
                 out,
                 self.full,
-                self.full,
+                not_lush,
                 sp(self.coast_c, self.inland_c),
                 sp(e[5], e[6]),
                 span(-1.1, -0.85),
@@ -906,26 +896,24 @@ impl Builder {
             0.0,
             "deep_dark",
         );
-        if self.ice_caves {
-            out.push((
-                point(
-                    span(-1.0, -0.8),
-                    span(-1.0, 0.7),
-                    sp(self.deep_ocean_c, self.ocean_c),
-                    self.full,
-                    span(0.2, 0.9),
-                    span(0.5, 1.1),
-                    0.0,
-                ),
+        if new {
+            self.underground(
+                out,
+                span(-1.0, -0.8),
+                not_lush,
+                sp(self.deep_ocean_c, self.ocean_c),
+                self.full,
+                span(0.5, 1.1),
+                0.0,
                 "ice_caves",
-            ));
+            );
         }
     }
 
     fn pick_middle(&self, ti: usize, hi: usize, w: P) -> &'static str {
         if w.max < 0 {
             MIDDLE[ti][hi]
-        } else if !self.dappled_forest && ti == 1 && hi == 0 {
+        } else if self.version < McVersion::V26_3 && ti == 1 && hi == 0 {
             MIDDLE[ti][hi]
         } else {
             MIDDLE_VARIANT[ti][hi].unwrap_or(MIDDLE[ti][hi])
@@ -986,7 +974,7 @@ impl Builder {
     }
 
     fn pick_plateau(&self, ti: usize, hi: usize, w: P) -> &'static str {
-        if self.pale_garden_positive_only && ti == 2 && hi == 4 && w.max < 0 {
+        if self.version <= McVersion::V1_21_4 && ti == 2 && hi == 4 && w.max < 0 {
             return "dark_forest";
         }
         if w.max >= 0
@@ -1023,82 +1011,20 @@ impl Builder {
 }
 
 /// The `minecraft:overworld` preset (biome paths without namespace).
-pub fn overworld_parameters() -> Vec<(ParameterPoint, &'static str)> {
+pub fn overworld_parameters(version: McVersion) -> Vec<(ParameterPoint, &'static str)> {
     let mut out = Vec::with_capacity(8000);
-    Builder::new(false).add_biomes(&mut out);
-    out
-}
-
-pub fn overworld_parameters_26_4() -> Vec<(ParameterPoint, &'static str)> {
-    let mut out = Vec::with_capacity(8000);
-    Builder::new(true).add_biomes(&mut out);
-    out
-}
-
-pub fn overworld_parameters_1_18_2() -> Vec<(ParameterPoint, &'static str)> {
-    overworld_parameters_1_19_4()
-        .into_iter()
-        .filter(|(_, biome)| *biome != "deep_dark")
-        .map(|(point, biome)| {
-            (
-                point,
-                if biome == "mangrove_swamp" {
-                    "swamp"
-                } else {
-                    biome
-                },
-            )
-        })
-        .collect()
-}
-
-pub fn overworld_parameters_1_19_4() -> Vec<(ParameterPoint, &'static str)> {
-    overworld_parameters_1_21_3()
-        .into_iter()
-        .map(|(point, biome)| {
-            (
-                point,
-                if biome == "cherry_grove" {
-                    "meadow"
-                } else {
-                    biome
-                },
-            )
-        })
-        .collect()
-}
-
-pub fn overworld_parameters_1_21_3() -> Vec<(ParameterPoint, &'static str)> {
-    overworld_parameters_1_21_4()
-        .into_iter()
-        .map(|(point, biome)| {
-            (
-                point,
-                if biome == "pale_garden" {
-                    "dark_forest"
-                } else {
-                    biome
-                },
-            )
-        })
-        .collect()
-}
-
-pub fn overworld_parameters_1_21_4() -> Vec<(ParameterPoint, &'static str)> {
-    let mut out = Vec::with_capacity(8000);
-    Builder::with_legacy(false, false, false, true).add_biomes(&mut out);
-    out
-}
-
-pub fn overworld_parameters_1_21_11() -> Vec<(ParameterPoint, &'static str)> {
-    let mut out = Vec::with_capacity(8000);
-    Builder::with_legacy(false, false, false, false).add_biomes(&mut out);
-    out
-}
-
-pub fn overworld_parameters_26_2() -> Vec<(ParameterPoint, &'static str)> {
-    let mut out = Vec::with_capacity(8000);
-    Builder::with_legacy(false, false, true, false).add_biomes(&mut out);
+    Builder::new(version).add_biomes(&mut out);
+    if version < McVersion::V1_19 {
+        out.retain(|(_, biome)| *biome != "deep_dark");
+    }
+    for (_, biome) in &mut out {
+        *biome = match *biome {
+            "pale_garden" if version < McVersion::V1_21_4 => "dark_forest",
+            "cherry_grove" if version < McVersion::V1_20_1 => "meadow",
+            "mangrove_swamp" if version < McVersion::V1_19 => "swamp",
+            same => same,
+        };
+    }
     out
 }
 
@@ -1108,7 +1034,7 @@ mod tests {
 
     #[test]
     fn overworld_1_21_3_matches_official_report_order() {
-        let parameters = overworld_parameters_1_21_3();
+        let parameters = overworld_parameters(McVersion::V1_21_3);
         assert_eq!(parameters.len(), 7593);
         let unique: std::collections::BTreeSet<&str> =
             parameters.iter().map(|(_, name)| *name).collect();
@@ -1126,7 +1052,7 @@ mod tests {
 
     #[test]
     fn overworld_1_21_4_matches_official_report_order() {
-        let parameters = overworld_parameters_1_21_4();
+        let parameters = overworld_parameters(McVersion::V1_21_4);
         assert_eq!(parameters.len(), 7593);
         let unique: std::collections::BTreeSet<&str> =
             parameters.iter().map(|(_, name)| *name).collect();
@@ -1143,7 +1069,7 @@ mod tests {
 
     #[test]
     fn overworld_1_21_11_and_26_2_match_official_report_order() {
-        let parameters = overworld_parameters_1_21_11();
+        let parameters = overworld_parameters(McVersion::V1_21_11);
         assert_eq!(parameters.len(), 7593);
         let unique: std::collections::BTreeSet<&str> =
             parameters.iter().map(|(_, name)| *name).collect();
@@ -1156,7 +1082,7 @@ mod tests {
             }
         }
         assert_eq!(hash, 0xd644911b50c48490);
-        let parameters = overworld_parameters_26_2();
+        let parameters = overworld_parameters(McVersion::V26_2);
         assert_eq!(parameters.len(), 7594);
         let unique: std::collections::BTreeSet<&str> =
             parameters.iter().map(|(_, name)| *name).collect();
@@ -1173,7 +1099,7 @@ mod tests {
 
     #[test]
     fn overworld_26_4_matches_official_report_order() {
-        let parameters = overworld_parameters_26_4();
+        let parameters = overworld_parameters(McVersion::V26_4);
         assert_eq!(parameters.len(), 7595);
         let unique: std::collections::BTreeSet<&str> =
             parameters.iter().map(|(_, name)| *name).collect();

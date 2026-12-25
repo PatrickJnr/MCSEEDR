@@ -7,12 +7,13 @@ use chunker_data::blocks::{BlockId, BlockState};
 use serde_json::Value;
 
 use crate::block_set::StateSet;
-use crate::codec::field;
+use crate::codec::{field, i32_field, opt_f32, str_field};
 use crate::feature::Region;
 use crate::feature::behaviour::can_survive;
 use crate::feature::predicate::BlockPredicate;
 use crate::feature::provider::StateProvider;
-use crate::feature::registry::Parser;
+use crate::feature::placement;
+use crate::feature::registry::{Parser, PlacedFeature};
 use crate::providers::{IntProvider, mth_next_int};
 use crate::random::RandomSource;
 use crate::structure::geom::{BlockPos, Direction};
@@ -196,6 +197,90 @@ impl ReplaceBlobs {
             }
         }
         any
+    }
+}
+
+/// `SingleBlockPillarFeature`.
+pub struct SingleBlockPillar {
+    block: Arc<StateProvider>,
+    can_replace: Option<BlockPredicate>,
+    direction: Direction,
+    chance_to_continue: f32,
+    cap: Option<Arc<PlacedFeature>>,
+}
+
+impl SingleBlockPillar {
+    pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
+        Ok(Self {
+            block: p.provider(field(json, "block")?)?,
+            can_replace: json
+                .get("can_replace")
+                .map(|v| BlockPredicate::parse(p, v))
+                .transpose()?,
+            direction: Direction::parse(str_field(json, "direction")?)?,
+            chance_to_continue: opt_f32(json, "chance_to_continue", 1.0)?,
+            cap: json.get("cap_feature").map(|v| p.placed(v)).transpose()?,
+        })
+    }
+
+    pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
+        let mut pos = origin;
+        while self.can_replace.as_ref().is_none_or(|c| c.test(region, pos))
+            && random.next_float() < self.chance_to_continue
+            && !region.is_outside_build_height(pos.y)
+        {
+            let s = self.block.get(region, random, pos);
+            region.set(pos, s, 2);
+            pos = pos.relative(self.direction, 1);
+        }
+        if let Some(cap) = &self.cap {
+            placement::place(region, cap, None, random, pos.relative(self.direction.opposite(), 1));
+        }
+        true
+    }
+}
+
+/// `ProjectedRandomPatchySquare`.
+pub struct ProjectedRandomPatchySquare {
+    block: Arc<StateProvider>,
+    project_through: BlockPredicate,
+    size: IntProvider,
+    max_projection_height: i32,
+}
+
+impl ProjectedRandomPatchySquare {
+    pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
+        Ok(Self {
+            block: p.provider(field(json, "block")?)?,
+            project_through: BlockPredicate::parse(p, field(json, "project_through")?)?,
+            size: IntProvider::parse(field(json, "size")?)?,
+            max_projection_height: i32_field(json, "max_projection_height")?,
+        })
+    }
+
+    pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
+        let size = self.size.sample(random);
+        let bound = size * size + 1;
+        for dx in -size..=size {
+            for dz in -size..=size {
+                if random.next_int_bounded(bound) >= bound - dx.abs() * dz.abs() {
+                    continue;
+                }
+                let mut pos = origin.offset(dx, 0, dz);
+                let mut left = self.max_projection_height;
+                while self.project_through.test(region, pos.below()) {
+                    pos = pos.below();
+                    left -= 1;
+                    if left <= 0 {
+                        break;
+                    }
+                }
+                if let Some(s) = self.block.get_optional(region, random, pos) {
+                    region.set(pos, s, 2);
+                }
+            }
+        }
+        true
     }
 }
 
@@ -612,10 +697,11 @@ impl BasaltColumns {
         let tries = if near { 50 } else { 15 };
         let mut placed = false;
         for _ in 0..tries {
-            let x = mth_next_int(random, origin.x - spread, origin.x + spread);
-            let y = mth_next_int(random, origin.y, origin.y);
-            let z = mth_next_int(random, origin.z - spread, origin.z + spread);
-            let pos = BlockPos::new(x, y, z);
+            // `BlockPos.randomBetweenClosed`
+            let dx = random.next_int_bounded(spread * 2 + 1) - spread;
+            let dy = random.next_int_bounded(1);
+            let dz = random.next_int_bounded(spread * 2 + 1) - spread;
+            let pos = origin.offset(dx, dy, dz);
             let distance = pos.dist_manhattan(origin);
             let column_height = height - distance;
             if column_height >= 0 {
@@ -813,8 +899,8 @@ pub fn glowstone_blob(region: &mut Region, random: &mut dyn RandomSource, origin
     if !region.is_empty_block(origin) {
         return false;
     }
-    let below = region.block_of(origin.below());
-    if below != b.netherrack && below != b.basalt && below != b.blackstone {
+    let above = region.block_of(origin.above());
+    if above != b.netherrack && above != b.basalt && above != b.blackstone {
         return false;
     }
     let glowstone = region.env.blocks.block(b.glowstone).default_state;

@@ -3,6 +3,7 @@
 pub mod aquifer;
 pub mod beardifier;
 pub mod carver;
+pub mod column;
 pub mod material;
 pub mod noise;
 pub mod profile;
@@ -10,23 +11,34 @@ pub mod profile;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use chunker_data::Identifier;
-use chunker_data::blocks::BlockId;
+use chunker_data::blocks::{BlockId, BlockRegistry};
+use chunker_data::{Identifier, McVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
 use crate::biome::manager::BiomeManager;
-use crate::biome::{BiomeId, BiomeRegistry, BiomeResolver, BiomeSource, ClimateSampler};
+use crate::biome::{
+    BiomeId, BiomeRegistry, BiomeResolver, BiomeSource, BlockBiomes, ChunkBiomes, ClimateSampler,
+};
 use crate::block_set::StateSet;
 use crate::chunk::{BlockEnv, HeightmapKind, ProtoChunk};
-use crate::density::SamplerContext;
+use crate::density::sampler::SamplerRef;
+use crate::density::{DensityVolume, SamplerContext};
+use crate::math::{Trig, floor_f32};
 use crate::random::{AnyRandom, LegacyRandom, WorldgenRandom};
 use crate::random_state::RandomState;
 use crate::registry::WorldgenRegistries;
 use crate::settings::NoiseGeneratorSettings;
 use carver::{Carver, CarvingMask};
-use material::{GenerationContext, MaterialParser, MaterialSystem, SurfaceInputs};
+use column::NoiseColumns;
+use material::{FillInputs, GenerationContext, MaterialParser, MaterialSystem, SurfaceInputs};
 use noise::NoiseTerrain;
+
+/// How many solid blocks below the surface the surface-only terrain has at least: more than the
+/// surface rules look at.
+const SURFACE_DEPTH: i32 = 12;
+/// How many empty blocks have to follow above it.
+const SURFACE_CLEARANCE: i32 = 8;
 
 /// Biomes of the chunks around the one being generated (`WorldGenRegion` at `BIOMES` status).
 pub struct NeighborBiomes<'a> {
@@ -51,6 +63,7 @@ impl NeighborBiomes<'_> {
 
 /// Everything needed to run the terrain step for one dimension.
 pub struct TerrainGenerator {
+    pub version: McVersion,
     pub settings: Arc<NoiseGeneratorSettings>,
     pub state: Arc<RandomState>,
     pub noise: NoiseTerrain,
@@ -61,6 +74,8 @@ pub struct TerrainGenerator {
     pub biome_manager: BiomeManager,
     carvers_by_biome: Vec<Vec<Arc<Carver>>>,
     uncarvable: StateSet,
+    /// `NetherWorldCarver` (up to 26.2): no aquifer, but lava at the bottom and cave air above.
+    old_nether_caves: bool,
     /// `ChunkAccess.carverBiome` cache shared by all threads (biome at quart y=0 of each chunk).
     carver_biomes: ShardedCache,
     grass: BlockId,
@@ -111,31 +126,24 @@ impl TerrainGenerator {
             carvers_by_biome.push(out);
         }
         let blocks = &reg.blocks;
-        let uncarvable = match reg.block_tag(&Identifier::vanilla("uncarvable")) {
-            Ok(t) => (*t).clone(),
-            Err(_) => {
-                let mut allowed = crate::block_set::StateSet::empty(&reg.blocks);
-                for name in ["overworld_carver_replaceables", "nether_carver_replaceables"] {
-                    if let Ok(t) = reg.block_tag(&Identifier::vanilla(name)) {
-                        for i in 0..reg.blocks.state_count() {
-                            let s = chunker_data::blocks::BlockState(i as u16);
-                            if t.contains(s) {
-                                allowed.insert_state(s);
-                            }
-                        }
-                    }
-                }
-                let mut set = crate::block_set::StateSet::empty(&reg.blocks);
-                for i in 0..reg.blocks.state_count() {
-                    let s = chunker_data::blocks::BlockState(i as u16);
-                    if !allowed.contains(s) {
-                        set.insert_state(s);
-                    }
-                }
-                set
-            }
+        let version = reg.version();
+        let nether = settings.default_block == blocks.vanilla_default("netherrack");
+        let uncarvable = if version >= McVersion::V26_3 {
+            (*reg.block_tag(&Identifier::vanilla("uncarvable"))?).clone()
+        } else {
+            // `CarverConfiguration.replaceable`, all others stay.
+            let carvable = reg.block_tag(&Identifier::vanilla(if nether {
+                "nether_carver_replaceables"
+            } else {
+                "overworld_carver_replaceables"
+            }))?;
+            let mut set = StateSet::empty(blocks);
+            set.insert_where(blocks, |s| !carvable.contains(s));
+            set
         };
         Ok(Self {
+            version,
+            old_nether_caves: nether && version < McVersion::V26_3,
             biome_manager: BiomeManager::new(state.seed),
             uncarvable,
             grass: blocks.block_of(blocks.vanilla_default("grass_block")),
@@ -178,16 +186,137 @@ impl TerrainGenerator {
             .resolve_chunk(&self.climate, &mut ctx, chunk_x, chunk_z, min_y, height)
     }
 
+    /// The `biomes` step: stores the chunk's own biomes, zoomed to blocks since 26.4.
+    pub fn fill_biomes(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        chunk.biomes = if self.version >= McVersion::V26_4 {
+            chunk.noise_biomes = Some(neighbors.chunks[4].clone());
+            ChunkBiomes::Blocks(BlockBiomes::zoom(&self.biome_manager, neighbors.chunks))
+        } else {
+            ChunkBiomes::Quarts(neighbors.chunks[4].clone())
+        };
+    }
+
     /// `NoiseBasedChunkGenerator.buildTerrain` + heightmap priming of `ChunkStatusTasks.buildTerrain`.
+    /// The chunk needs its biomes ([`TerrainGenerator::fill_biomes`]).
     pub fn build_terrain(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        if self.version >= McVersion::V26_4 {
+            self.build_columns(chunk, neighbors.beardifier.clone(), true);
+        } else {
+            self.build_steps(chunk, neighbors, (chunk.min_y, chunk.height));
+        }
+    }
+
+    /// The blocks around the surface only, for maps ([`crate::Detail::Surface`]). The preliminary
+    /// surface level gives the heights to fill; when the result shows that the surface left them,
+    /// or without such a level, the whole terrain is built.
+    pub fn build_surface_terrain(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
+        if let Some((min_y, height)) = self.surface_range(chunk) {
+            if self.version >= McVersion::V26_4 {
+                self.build_columns_in(chunk, None, true, (min_y, height));
+            } else {
+                self.build_steps(chunk, neighbors, (min_y, height));
+            }
+            let max_y = min_y + height - 1;
+            let inside = (0..256).all(|i| {
+                let (x, z) = (i & 15, i >> 4);
+                chunk.height_at(HeightmapKind::OceanFloor, x, z) >= min_y + SURFACE_DEPTH
+                    && (max_y >= chunk.max_y()
+                        || chunk.height_at(HeightmapKind::WorldSurface, x, z) <= max_y - SURFACE_CLEARANCE)
+            });
+            if inside {
+                return;
+            }
+            let mut fresh = ProtoChunk::new(chunk.env.clone(), chunk.x, chunk.z, chunk.min_y, chunk.height);
+            std::mem::swap(&mut fresh.biomes, &mut chunk.biomes);
+            std::mem::swap(&mut fresh.noise_biomes, &mut chunk.noise_biomes);
+            fresh.status = chunk.status;
+            *chunk = fresh;
+        }
+        self.build_terrain(chunk, neighbors);
+    }
+
+    /// Heights (lowest Y, height) that should hold the surface of a chunk and the sea above it.
+    fn surface_range(&self, chunk: &ProtoChunk) -> Option<(i32, i32)> {
+        // Settings without aquifers have no use for a surface level and give a constant.
+        self.settings.aquifers.as_ref()?;
+        let volume = DensityVolume::new(5, 1, 5, chunk.min_block_x(), 0, chunk.min_block_z(), 4, 1, 4);
+        let mut levels = vec![0.0; volume.size()];
+        self.material.preliminary_surface.sample_volume(
+            &mut SamplerContext::cached(Default::default()),
+            &mut levels,
+            &volume,
+        );
+        let lowest = levels.iter().copied().fold(f32::INFINITY, f32::min);
+        let highest = levels.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        // Whole sections, so the noise cells stay aligned.
+        let bottom = (floor_f32(lowest) - 2 * SURFACE_DEPTH) & !15;
+        let top = (floor_f32(highest).max(self.settings.sea_level) + 4 * SURFACE_CLEARANCE) | 15;
+        let (bottom, top) = (bottom.max(chunk.min_y), top.min(chunk.max_y()));
+        (bottom < top).then(|| (bottom, top - bottom + 1))
+    }
+
+    /// The terrain step of 26.4: carving mask, then `ChunkTerrainBuilder`. `carve` leaves the carvers
+    /// out when false (tests).
+    pub fn build_columns(&self, chunk: &mut ProtoChunk, beardifier: Option<SamplerRef>, carve: bool) {
+        let range = (chunk.min_y, chunk.height);
+        self.build_columns_in(chunk, beardifier, carve, range);
+    }
+
+    /// [`Self::build_columns`] of the blocks between two heights (lowest Y, height).
+    fn build_columns_in(
+        &self,
+        chunk: &mut ProtoChunk,
+        beardifier: Option<SamplerRef>,
+        carve: bool,
+        (min_y, height): (i32, i32),
+    ) {
         let t = profile::Timer::start();
-        let Some(mut nc) = self.noise.noise_chunk(
-            chunk.x,
-            chunk.z,
-            chunk.min_y,
-            chunk.height,
-            neighbors.beardifier.clone(),
-        ) else {
+        if let Some(mut nc) = self
+            .noise
+            .noise_chunk(chunk.x, chunk.z, min_y, height, beardifier)
+        {
+            let t = t.lap(profile::Phase::NoiseSetup);
+            let columns = NoiseColumns::new(&self.noise, &mut nc);
+            let t = t.lap(profile::Phase::Fill);
+            let anchors = self.state.anchors;
+            let mask = carve.then(|| {
+                let min_y = anchors.min_y.max(chunk.min_y);
+                let max_y = (anchors.min_y + anchors.height - 1).min(chunk.max_y());
+                self.carving_mask(chunk.x, chunk.z, min_y, max_y, anchors)
+            });
+            let t = t.lap(profile::Phase::Carvers);
+            self.material.fill_chunk(
+                chunk,
+                &mut nc,
+                &columns,
+                FillInputs {
+                    anchors,
+                    mask: mask.as_ref().filter(|m| !m.is_empty()),
+                    uncarvable: &self.uncarvable,
+                },
+            );
+            columns.release(&mut nc);
+            t.lap(profile::Phase::Surface);
+        }
+        let t = profile::Timer::start();
+        chunk.prime_heightmaps(&HeightmapKind::FINAL);
+        chunk
+            .heightmaps
+            .copy(HeightmapKind::WorldSurface, HeightmapKind::WorldSurfaceWg);
+        chunk
+            .heightmaps
+            .copy(HeightmapKind::OceanFloor, HeightmapKind::OceanFloorWg);
+        t.lap(profile::Phase::Heightmaps);
+    }
+
+    /// The terrain step up to 26.3: `doFill`, `buildSurface`, `generateCarvers`.
+    /// Fills only the given heights (lowest Y, height).
+    fn build_steps(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes, (min_y, height): (i32, i32)) {
+        let t = profile::Timer::start();
+        let Some(mut nc) =
+            self.noise
+                .noise_chunk(chunk.x, chunk.z, min_y, height, neighbors.beardifier.clone())
+        else {
             chunk.prime_heightmaps(&HeightmapKind::FINAL);
             chunk.prime_heightmaps(&HeightmapKind::WORLDGEN);
             return;
@@ -241,14 +370,31 @@ impl TerrainGenerator {
         nc: &mut noise::NoiseChunk,
         gen_ctx: GenerationContext,
     ) {
+        let max_y = gen_ctx.min_y + gen_ctx.height - 1;
+        let mask = self.carving_mask(chunk.x, chunk.z, gen_ctx.min_y, max_y, gen_ctx);
+        if !mask.is_empty() {
+            self.apply_carving_mask(chunk, &mask, nc, gen_ctx, &mut SamplerContext::uncached());
+        }
+    }
+
+    /// Everything the carvers of the chunks around cut out of this one, between the given heights
+    /// without the protected blocks at the bottom and the top.
+    fn carving_mask(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        min_y: i32,
+        max_y: i32,
+        gen_ctx: GenerationContext,
+    ) -> CarvingMask {
+        let trig = Trig::of(self.version);
         let mut random = WorldgenRandom::new(AnyRandom::Legacy(LegacyRandom::new(0)));
-        let max_y = gen_ctx.min_y + gen_ctx.height - 1 - 7;
-        let mut mask = CarvingMask::new(gen_ctx.min_y + 1, max_y);
+        let mut mask = CarvingMask::new(min_y + 1, max_y - 7, self.version < McVersion::V26_3);
         let mut uncached = SamplerContext::uncached();
         for dx in -8..=8 {
             for dz in -8..=8 {
-                let sx = chunk.x + dx;
-                let sz = chunk.z + dz;
+                let sx = chunk_x + dx;
+                let sz = chunk_z + dz;
                 let biome = self.carver_biomes.get_or_insert((sx, sz), || {
                     self.biome_source.noise_biome(
                         &self.climate,
@@ -261,15 +407,12 @@ impl TerrainGenerator {
                 for (index, carver) in self.carvers_by_biome[biome.0 as usize].iter().enumerate() {
                     random.set_large_feature_seed(self.state.seed.wrapping_add(index as i64), sx, sz);
                     if carver.is_start_chunk(&mut random) {
-                        carver.carve(&gen_ctx, &mut random, chunk.x, chunk.z, sx, sz, &mut mask);
+                        carver.carve(trig, &gen_ctx, &mut random, chunk_x, chunk_z, sx, sz, &mut mask);
                     }
                 }
             }
         }
-        if mask.is_empty() {
-            return;
-        }
-        self.apply_carving_mask(chunk, &mask, nc, gen_ctx, &mut uncached);
+        mask
     }
 
     fn apply_carving_mask(
@@ -280,54 +423,70 @@ impl TerrainGenerator {
         gen_ctx: GenerationContext,
         uncached: &mut SamplerContext,
     ) {
-        let reg = chunk.blocks.clone();
-        let (cmx, cmz) = (chunk.min_block_x(), chunk.min_block_z());
-        let manager = self.biome_manager;
-        let mut columns: Vec<(i32, i32, i32, i32)> = Vec::new();
-        mask.visit(|x, z, bottom, top| columns.push((x, z, bottom, top)));
-        for (x, z, bottom, top) in columns {
-            let mut has_grass = false;
-            let wx = cmx + x;
-            let wz = cmz + z;
-            let mut wy = top;
-            while wy >= bottom {
-                let state = chunk.get_block(wx, wy, wz);
-                if !self.uncarvable.contains(state) {
-                    let b = reg.block_of(state);
-                    if b == self.grass || b == self.mycelium {
-                        has_grass = true;
-                    }
-                    if let Some(new_state) = nc.aquifer.compute_substance(&mut nc.ctx, wx, wy, wz, 0.0) {
-                        chunk.set_block(wx, wy, wz, new_state);
-                        let fluid = reg.flags(new_state).has_fluid();
-                        if nc.aquifer.should_schedule_fluid_update() && fluid {
-                            chunk.mark_post_processing(wx, wy, wz);
-                        }
-                        if has_grass && reg.block_of(chunk.get_block(wx, wy - 1, wz)) == self.dirt {
-                            let mut getter = |bx: i32, by: i32, bz: i32| -> BiomeId {
-                                manager.get_biome(bx, by, bz, &mut |qx, qy, qz| {
-                                    self.biome_source.noise_biome(&self.climate, uncached, qx, qy, qz)
-                                })
-                            };
-                            if let Some(top_state) = self.material.top_material(
-                                chunk,
-                                &mut nc.ctx,
-                                &mut getter,
-                                gen_ctx,
-                                wx,
-                                wy - 1,
-                                wz,
-                                fluid,
-                            ) {
-                                chunk.set_block(wx, wy - 1, wz, top_state);
-                                if reg.flags(top_state).has_fluid() {
-                                    chunk.mark_post_processing(wx, wy - 1, wz);
-                                }
-                            }
-                        }
-                    }
+        // Usually the whole mask: the volume is shorter only for the surface alone.
+        let (lowest, highest) = (nc.volume.min_y, nc.volume.max_y());
+        let blocks = chunk.blocks.clone();
+        let mut has_grass = false;
+        let mut carve = |x: i32, y: i32, z: i32, column_start: bool| {
+            has_grass &= !column_start;
+            if (lowest..=highest).contains(&y) {
+                self.carve_block(&blocks, chunk, nc, gen_ctx, uncached, (x, y, z), &mut has_grass);
+            }
+        };
+        match mask.order() {
+            Some(order) => order
+                .iter()
+                .for_each(|&(x, y, z, column_start)| carve(x as i32, y as i32, z as i32, column_start)),
+            None => mask.visit(|x, z, bottom, top| {
+                (bottom..=top).rev().for_each(|y| carve(x, y, z, y == top));
+            }),
+        }
+    }
+
+    fn carve_block(
+        &self,
+        reg: &BlockRegistry,
+        chunk: &mut ProtoChunk,
+        nc: &mut noise::NoiseChunk,
+        gen_ctx: GenerationContext,
+        uncached: &mut SamplerContext,
+        (x, wy, z): (i32, i32, i32),
+        has_grass: &mut bool,
+    ) {
+        let (wx, wz) = (chunk.min_block_x() + x, chunk.min_block_z() + z);
+        let state = chunk.get_block(wx, wy, wz);
+        if self.uncarvable.contains(state) {
+            return;
+        }
+        if self.old_nether_caves {
+            let lava = wy <= gen_ctx.min_y + 31;
+            chunk.set_block(wx, wy, wz, reg.vanilla_default(if lava { "lava" } else { "cave_air" }));
+            return;
+        }
+        let b = reg.block_of(state);
+        *has_grass |= b == self.grass || b == self.mycelium;
+        let Some(new_state) = nc.aquifer.compute_substance(&mut nc.ctx, wx, wy, wz, 0.0) else {
+            return;
+        };
+        chunk.set_block(wx, wy, wz, new_state);
+        let fluid = reg.flags(new_state).has_fluid();
+        if nc.aquifer.should_schedule_fluid_update() && fluid {
+            chunk.mark_post_processing(wx, wy, wz);
+        }
+        if *has_grass && reg.block_of(chunk.get_block(wx, wy - 1, wz)) == self.dirt {
+            let mut getter = |bx: i32, by: i32, bz: i32| -> BiomeId {
+                self.biome_manager.get_biome(bx, by, bz, &mut |qx, qy, qz| {
+                    self.biome_source.noise_biome(&self.climate, uncached, qx, qy, qz)
+                })
+            };
+            if let Some(top_state) =
+                self.material
+                    .top_material(chunk, &mut nc.ctx, &mut getter, gen_ctx, wx, wy - 1, wz, fluid)
+            {
+                chunk.set_block(wx, wy - 1, wz, top_state);
+                if reg.flags(top_state).has_fluid() {
+                    chunk.mark_post_processing(wx, wy - 1, wz);
                 }
-                wy -= 1;
             }
         }
     }

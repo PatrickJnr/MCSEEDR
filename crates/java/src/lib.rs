@@ -1081,10 +1081,12 @@ impl Java263Data {
             .registries
             .noise_settings(&Identifier::vanilla(spec.settings))
             .with_context(|| format!("loading {} noise settings", spec.settings))?;
-        let random_state = Arc::new(RandomState::new(
+        let random_state = Arc::new(RandomState::for_dimension(
             self.registries.clone(),
             seed.signed(),
-            settings.legacy_random_source,
+            &settings,
+            spec.min_y,
+            spec.height,
         ));
         let source = Arc::new(BiomeSource::parse(
             &self.registries,
@@ -1879,8 +1881,6 @@ impl Java263Generator {
             chunk.structures_nbt = Some(structures_nbt(structures, &own, &references));
         }
         chunk.status = ChunkStatus::StructureReferences;
-        chunk.fill_biomes(neighbor(0, 0));
-        chunk.status = ChunkStatus::Biomes;
         let neighbors = NeighborBiomes {
             center_x: chunk_cx,
             center_z: chunk_cz,
@@ -1889,6 +1889,8 @@ impl Java263Generator {
             }),
             beardifier: beard,
         };
+        self.generator.fill_biomes(&mut chunk, &neighbors);
+        chunk.status = ChunkStatus::Biomes;
         self.generator.build_terrain(&mut chunk, &neighbors);
         chunk.status = ChunkStatus::Terrain;
         chunk
@@ -3241,7 +3243,7 @@ mod tests {
                 .keys()
                 .any(|k| k.contains("basalt_deltas"))
         );
-        let chunk = nether.generate(-512, -512).unwrap();
+        let chunk = nether.generate(-208, -158).unwrap();
         assert!(count(&chunk, "minecraft:glowstone") > 0);
         let chunk = nether.generate(-448, -512).unwrap();
         assert!(count(&chunk, "minecraft:crimson_roots") > 0);
@@ -3827,7 +3829,7 @@ mod tests {
             }
             hash
         };
-        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 22] = [
+        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 25] = [
             (
                 "26.3",
                 McVersion::V26_3,
@@ -3898,7 +3900,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0x64f1cb809e59dee3,
+                0x9985a950a8c004a3,
             ),
             (
                 "1.20.4",
@@ -3907,7 +3909,7 @@ mod tests {
                 Dimension::Overworld,
                 -47,
                 312,
-                0x7a871af8ccf87952,
+                0x7b97a61091e5d174,
             ),
             (
                 "1.20.4",
@@ -3916,7 +3918,7 @@ mod tests {
                 Dimension::Overworld,
                 -22,
                 -61,
-                0x304dc862971cef0c,
+                0x3a3b72c835efe122,
             ),
             (
                 "1.20.4",
@@ -3934,7 +3936,7 @@ mod tests {
                 Dimension::Overworld,
                 8,
                 83,
-                0xe8ef22081efab8e5,
+                0x1fd7335871fde326,
             ),
             (
                 "1.20.4",
@@ -3943,7 +3945,7 @@ mod tests {
                 Dimension::Overworld,
                 25,
                 188,
-                0x196ba6c307b589c7,
+                0xb14b01a8d7b31b32,
             ),
             (
                 "26.3",
@@ -3970,7 +3972,7 @@ mod tests {
                 Dimension::Nether,
                 0,
                 0,
-                0xe9bfb14d08aa53ec,
+                0xdfbee76031431a45,
             ),
             (
                 "1.20.4",
@@ -4025,6 +4027,33 @@ mod tests {
                 -1,
                 -1,
                 0x482916706a14658f,
+            ),
+            (
+                "1.18.2",
+                McVersion::V1_18_2,
+                "dasboot",
+                Dimension::End,
+                -462,
+                -459,
+                0xb3ee9057bf1b4190,
+            ),
+            (
+                "1.18.2",
+                McVersion::V1_18_2,
+                "dasboot",
+                Dimension::Overworld,
+                0,
+                0,
+                0x7f12c9ceffa540e7,
+            ),
+            (
+                "26.3",
+                McVersion::V26_3,
+                "dasboot",
+                Dimension::Nether,
+                -756,
+                -61,
+                0xd29467c5ff3154c3,
             ),
         ];
         let mut mismatches = Vec::new();

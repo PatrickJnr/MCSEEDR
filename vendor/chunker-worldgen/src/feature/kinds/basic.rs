@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockState, Fluid};
 use serde_json::Value;
 
@@ -102,41 +103,6 @@ pub fn copy_waterlogged(region: &Region, pos: BlockPos, state: BlockState) -> Bl
 pub struct RandomSelector {
     pub features: Vec<(Arc<PlacedFeature>, f32)>,
     pub default: Arc<PlacedFeature>,
-}
-
-/// `RandomPatchFeature`.
-pub struct RandomPatch {
-    tries: i32,
-    xz_spread: i32,
-    y_spread: i32,
-    feature: Arc<super::super::registry::PlacedFeature>,
-}
-
-impl RandomPatch {
-    pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
-        Ok(Self {
-            tries: i32_field(json, "tries")?,
-            xz_spread: i32_field(json, "xz_spread")?,
-            y_spread: i32_field(json, "y_spread")?,
-            feature: p.placed(field(json, "feature")?)?,
-        })
-    }
-
-    pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
-        for _ in 0..self.tries {
-            let dx = random.next_int_bounded(self.xz_spread * 2 + 1) - self.xz_spread;
-            let dy = random.next_int_bounded(self.y_spread * 2 + 1) - self.y_spread;
-            let dz = random.next_int_bounded(self.xz_spread * 2 + 1) - self.xz_spread;
-            super::super::placement::place(
-                region,
-                &self.feature,
-                None,
-                random,
-                origin.offset(dx, dy, dz),
-            );
-        }
-        true
-    }
 }
 
 impl RandomSelector {
@@ -245,38 +211,15 @@ pub struct Disk {
 
 impl Disk {
     pub fn parse(p: &Parser, json: &Value) -> Result<Self> {
-        let provider = if json.get("state_provider").is_some() {
-            p.provider(field(json, "state_provider")?)?
-        } else {
-            Arc::new(StateProvider::Simple(p.state(field(json, "state")?)?))
-        };
-        let target = if json.get("target").is_some() {
-            BlockPredicate::parse(p, field(json, "target")?)?
-        } else {
-            let names: Vec<Value> = field(json, "targets")?
-                .as_array()
-                .context("targets")?
-                .iter()
-                .filter_map(|t| t.get("Name").and_then(Value::as_str))
-                .map(|s| Value::String(s.to_owned()))
-                .collect();
-            BlockPredicate::parse(
-                p,
-                &serde_json::json!({"type": "minecraft:matching_blocks", "blocks": names}),
-            )?
-        };
         Ok(Self {
-            provider,
-            target,
+            provider: p.provider(field(json, "state_provider")?)?,
+            target: BlockPredicate::parse(p, field(json, "target")?)?,
             radius: IntProvider::parse(field(json, "radius")?)?,
             half_height: i32_field(json, "half_height")?,
         })
     }
 
     pub fn place(&self, region: &mut Region, random: &mut dyn RandomSource, origin: BlockPos) -> bool {
-        if origin.y >= region.env.sea_level {
-            return false;
-        }
         let mut placed_any = false;
         let top = origin.y + self.half_height;
         let bottom = origin.y - self.half_height - 1;
@@ -360,15 +303,27 @@ impl Spring {
             Fluid::Empty => "air",
         };
         let mut block_state = p.reg.blocks.vanilla_default(block);
-        if matches!(fluid, Fluid::FlowingWater | Fluid::FlowingLava) {
-            let props = state.get("properties");
+        let props = state.get("properties");
+        let property = |name: &str| props.and_then(|p| p.get(name)).and_then(Value::as_str);
+        if p.reg.version() >= McVersion::V26_4 {
+            // One fluid with `source` (default true) and `level`; a full flowing one is falling.
+            if property("source") == Some("false") {
+                let amount: i32 = property("level").map_or(Ok(8), str::parse)?;
+                let level = if amount >= 8 { 8 } else { 8 - amount };
+                block_state = p
+                    .reg
+                    .blocks
+                    .with_property(block_state, "level", &level.to_string())
+                    .context("liquid level")?;
+            }
+        } else if matches!(fluid, Fluid::FlowingWater | Fluid::FlowingLava) {
             let amount: i32 = props
                 .and_then(|p| p.get("level"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.parse())
                 .transpose()?
                 .unwrap_or(8);
-            let falling = props.and_then(|p| p.get("falling")).and_then(|v| v.as_str()) == Some("true");
+            let falling = property("falling") == Some("true");
             let level = 8 - amount.min(8) + if falling { 8 } else { 0 };
             block_state = p
                 .reg
@@ -456,9 +411,11 @@ pub fn should_snow(region: &Region, biome: BiomeId, pos: BlockPos) -> bool {
     }
     if !region.is_outside_build_height(pos.y) && region.block_light(pos) < 10 {
         let state = region.get(pos);
-        if (env.blocks.flags(state).is_air() || env.blocks.block_of(state) == env.b.snow)
-            && env.blocks.flags(region.get(pos.below())).is_solid_render()
-        {
+        let snow = env.blocks.block(env.b.snow).default_state;
+        // Up to 1.19 a snow layer does not count as free.
+        let free = env.blocks.flags(state).is_air()
+            || (env.version >= McVersion::V1_19_3 && env.blocks.block_of(state) == env.b.snow);
+        if free && crate::feature::behaviour::can_survive(region, snow, pos) {
             return true;
         }
     }
@@ -521,7 +478,11 @@ impl Lake {
         if origin.y <= region.min_y() + 4 {
             return false;
         }
-        let origin = origin.offset(-8, -4, -8);
+        let origin = if region.env.version >= McVersion::V26_1 {
+            origin.offset(-8, -4, -8)
+        } else {
+            origin.offset(0, -4, 0)
+        };
         let mut grid = [false; 2048];
         let spots = random.next_int_bounded(4) + 4;
         for _ in 0..spots {

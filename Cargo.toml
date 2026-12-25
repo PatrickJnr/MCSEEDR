@@ -26,10 +26,10 @@ mcseedr-renderer = { path = "crates/renderer" }
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
 cc = "1"
-chunker-data = "=0.2.1"
-chunker-nbt = "=0.2.1"
+chunker-data = "=0.3.3"
+chunker-nbt = "=0.3.3"
 clap = { version = "4", features = ["derive"] }
-chunker-worldgen = "=0.2.1"
+chunker-worldgen = "=0.3.3"
 crossbeam-channel = "0.5"
 lz4_flex = "0.11"
 png = "0.18"
