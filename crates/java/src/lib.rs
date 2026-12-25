@@ -789,7 +789,9 @@ fn block_traits(
         occlusion: REGISTRY_FACES
             .iter()
             .enumerate()
-            .filter(|(_, face)| state_flags.face_occlusion_full(**face))
+            .filter(|(_, face)| {
+                state_flags.can_occlude() && state_flags.face_occlusion_full(**face)
+            })
             .fold(0, |mask, (face, _)| mask | 1 << face),
         dampening: state_flags.light_dampening(),
         fluid_level,
@@ -4404,5 +4406,52 @@ mod tests {
     fn biome_entries_match_jar_effects_and_colormaps() {
         audit_biome_entries_against_jar("26.3");
         audit_biome_entries_against_jar("1.20.1");
+    }
+
+    #[test]
+    fn blocks_have_the_facts_of_their_own_version() {
+        let facts = |version| {
+            let blocks = BlockRegistry::for_version(version);
+            let state = |text: &str| blocks.parse_state_str(text).unwrap();
+            let turned = |text: &str, turns| blocks.rotate(state(text), turns) != state(text);
+            [
+                blocks.flags(state("minecraft:sunflower")).can_be_replaced(),
+                blocks
+                    .flags(state("minecraft:chorus_flower"))
+                    .is_sturdy_up(),
+                blocks
+                    .flags(state("minecraft:white_bed"))
+                    .has_block_entity(),
+                blocks
+                    .flags(state("minecraft:light[waterlogged=true]"))
+                    .light_dampening()
+                    == 0,
+                turned("minecraft:powered_rail[shape=north_south]", 2),
+                turned("minecraft:bell[facing=north]", 1),
+            ]
+        };
+        for (version, expected) in [
+            (McVersion::V1_18_2, [true, true, true, true, true, false]),
+            (McVersion::V1_20_1, [false, true, true, true, true, false]),
+            (McVersion::V1_21_1, [false, false, true, false, true, true]),
+            (McVersion::V26_1, [false, false, true, false, false, true]),
+            (McVersion::V26_3, [false, false, false, false, false, true]),
+        ] {
+            assert_eq!(facts(version), expected, "{version:?}");
+        }
+    }
+
+    #[test]
+    fn only_blocks_that_hide_their_neighbours_hide_faces() {
+        for version in [McVersion::V1_18_2, McVersion::V1_21_1, McVersion::V26_3] {
+            let blocks = BlockRegistry::for_version(version);
+            let hides = |path: &str| {
+                let state = blocks.vanilla_default(path);
+                block_traits(&blocks, state, path, &[]).occlusion
+            };
+            assert_eq!(hides("stone"), 0b11_1111, "{version:?}");
+            assert_eq!(hides("oak_leaves"), 0, "{version:?}");
+            assert_eq!(hides("glass"), 0, "{version:?}");
+        }
     }
 }

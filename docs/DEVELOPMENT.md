@@ -7,7 +7,7 @@
 - Rust: `rust-toolchain.toml` pins the version, rustup installs it by itself.
 - A C compiler for the Cubiomes library. On Windows the Visual Studio C++ build tools are enough.
 - Python 3 for the scripts in `tools`. `make_branding.py` also needs Pillow.
-- On Linux the usual X11 or Wayland and Vulkan packages. Java is never needed.
+- On Linux the usual X11 or Wayland and Vulkan packages. Java is not needed, except by `tools/block_tables.py`, which asks for a JDK 25.
 
 ## Everyday commands
 
@@ -55,7 +55,7 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 ## New game versions
 
 1. Add the version to `crates/core/src/version.rs`.
-2. Check that `vendor/chunker-data` knows its blocks.
+2. Check that `vendor/chunker-data` knows its blocks. `python tools/block_tables.py VERSION` writes the tables from the official classes.
 3. Run `python tools/fetch_mappings.py --all-cached` and `python tools/names.py` if the version is obfuscated (1.21.11 and older).
 4. Generate a few chunks of every dimension and add one to the hash test.
 5. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).

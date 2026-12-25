@@ -5,6 +5,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 ## What comes straight from the game
 
 - Every number and rule that Mojang keeps in data files: noise, biomes, surface rules, carvers, features, structures, templates, loot tables, tags.
+- What a block is like in each version: its shape, its light, what it can carry, how it turns, whether it burns.
 - Block states, block models, textures, animated textures, tint colours, sky, fog, water and cloud settings.
 - Models, textures and movements of mobs and of blocks such as chests, signs, banners, beds and shulker boxes. The game's own code draws them, MCSEEDR only records the result.
 
@@ -20,6 +21,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Slices of two chunks saved by official servers, in each of the 21 versions | Identical |
 | 240 random chunks per dimension against chunker 0.3.3, the Overworld in 26.3 and 26.4 | Identical, apart from the two points below |
 | Code of terrain features and trees, compared method by method across the jars of all 21 versions | The differences that change the world are built in |
+| Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
 
 The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker assumes full light while a chunk is filled, whereas official chunks show that it is usually dark, which matters for mushrooms and crops.
@@ -32,7 +34,6 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 - Up to 1.21.1 the game picks the side of a tree for a bee nest at random. The nest is on the right tree but maybe on another side.
 - A spider corridor of a mineshaft that crosses three chunks can in rare cases have two spawners.
 - Up to 26.2 the game computes the noise that thins out some plants with lower precision, so a patch can now and then have one plant more or less.
-- Properties such as "can burn" of blocks in versions before 26.3 are taken from the same block in 26.3.
 - Animals that the game adds to new chunks are not shown yet. Villagers, golems, cats, shulkers and other mobs that belong to a structure are.
 
 **Water and lava**

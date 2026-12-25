@@ -1,4 +1,4 @@
-# Taken from the 26.3 tables by block state name. Do not edit.
+# Written by tools/block_tables.py from the official block classes. Do not edit.
 22:24,22,24,22,22
 24:22,24,22,24,24
 136:138,136,138,136,136
