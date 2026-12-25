@@ -81,6 +81,14 @@ fn hash_cell(p: vec2<f32>) -> vec2<f32> {
     return fract((s.xx + s.yz) * s.zy);
 }
 
+fn soft_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let along = smoothstep(vec2<f32>(0.0), vec2<f32>(1.0), p - cell);
+    let low = mix(hash_cell(cell).x, hash_cell(cell + vec2<f32>(1.0, 0.0)).x, along.x);
+    let high = mix(hash_cell(cell + vec2<f32>(0.0, 1.0)).x, hash_cell(cell + 1.0).x, along.x);
+    return mix(low, high, along.y);
+}
+
 fn light_curve(level: f32) -> f32 {
     return level / (4.0 - 3.0 * level);
 }

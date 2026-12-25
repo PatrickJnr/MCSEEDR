@@ -70,7 +70,7 @@ fn vs_block(in: BlockVertex) -> Surface {
     let code = u32(in.light.z * 255.0 + 0.5);
     var shade = in.shade;
     let far_wall = code >= KIND_FAR && is_wall(shade.x);
-    if (far_wall) {
+    if (far_wall || (code & (KIND_FAR - 1u)) == KIND_WATER_TOP) {
         shade.y = 1.0;
     }
     var out = emit_surface(block_position(in, code), in.uv, in.color, shade, in.light.xy, code, in.place.w);

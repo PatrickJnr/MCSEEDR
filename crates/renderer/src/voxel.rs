@@ -384,7 +384,7 @@ mod tests {
         };
         let west_mesh = mesh_gpu_chunk(&around(None, &west, Some(&east)), &options);
         let east_mesh = mesh_gpu_chunk(&around(Some(&west), &east, None), &options);
-        let border = |mesh: &GpuChunkMesh, x: f32| -> Vec<([f32; 3], f32, f32, [f32; 2])> {
+        let border = |mesh: &GpuChunkMesh, x: f32| -> Vec<([f32; 3], f32, f32, [f32; 3])> {
             let mut found: Vec<_> = water_tops(mesh)
                 .into_iter()
                 .filter(|vertex| vertex.position[0] == x)
@@ -403,6 +403,34 @@ mod tests {
             left.iter()
                 .all(|(_, light, glow, _)| (*light, *glow) == (1.0, 0.0))
         );
+    }
+
+    #[test]
+    fn only_wide_water_counts_as_open() {
+        let openness = |low: i32, high: i32| {
+            let banks = (0..16).flat_map(|x| (0..16).map(move |z| (x, z)));
+            let mesh = meshed(&scene(
+                banks
+                    .map(|(x, z)| {
+                        (
+                            x,
+                            2,
+                            z,
+                            if (low..high).contains(&x) {
+                                water()
+                            } else {
+                                stone()
+                            },
+                        )
+                    })
+                    .collect(),
+            ));
+            let tops = water_tops(&mesh).into_iter();
+            let middle = tops.filter(|vertex| vertex.position[2] == 8.0);
+            middle.map(|vertex| vertex.water[2]).fold(0.0, f32::max)
+        };
+        assert_eq!(openness(7, 8), 0.0);
+        assert_eq!(openness(0, 16), 1.0);
     }
 
     #[test]

@@ -26,6 +26,7 @@ const TILE_UV: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 const FLUID_INSET: f32 = 0.001;
 pub(crate) const WATER_SWELL: f32 = 0.42;
 const SHORE_REACH: i32 = 4;
+const OPEN_STEPS: i32 = 4;
 const PLANT_SWAY: f32 = 100.0;
 const RIM_DEPTH: i32 = 4;
 
@@ -68,7 +69,7 @@ pub(crate) struct Terrain<'a> {
     mapping: Option<AtlasMapping>,
     smooth: bool,
     tints: HashMap<(u8, i32), Option<TintLayer>>,
-    shores: HashMap<[i32; 3], [f32; 2]>,
+    shores: HashMap<[i32; 3], [f32; 3]>,
 }
 
 fn step(pos: [i32; 3], face: usize) -> [i32; 3] {
@@ -560,7 +561,7 @@ impl<'a> Terrain<'a> {
         total.map(|value| if count > 0.0 { value / count } else { 0.0 })
     }
 
-    fn water_shore(&mut self, corner: [i32; 3]) -> [f32; 2] {
+    fn water_shore(&mut self, corner: [i32; 3]) -> [f32; 3] {
         if let Some(known) = self.shores.get(&corner) {
             return *known;
         }
@@ -582,7 +583,19 @@ impl<'a> Terrain<'a> {
                 }
             }
         }
-        let shore = [depth, 1.0 - nearest / SHORE_REACH as f32];
+        let clear = |at: &[i32; 2]| !self.light.loaded(at[0], at[1]) || wet([at[0], y, at[1]]);
+        let sight = |(dx, dz): (i32, i32)| {
+            let steps = (1..=OPEN_STEPS).map(|step| [x + dx * step, z + dz * step]);
+            steps.take_while(clear).count() as f32
+        };
+        let round = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx * 3, dz * 3)));
+        let seen: f32 = round.filter(|way| *way != (0, 0)).map(sight).sum();
+        let open = (seen / (8 * OPEN_STEPS) as f32 - 0.28) / 0.3;
+        let shore = [
+            depth,
+            1.0 - nearest / SHORE_REACH as f32,
+            open.clamp(0.0, 1.0),
+        ];
         self.shores.insert(corner, shore);
         shore
     }
@@ -693,10 +706,10 @@ impl<'a> Terrain<'a> {
                     let (sky_above, glow_above) = light.levels(step(pos, UP));
                     [sky.max(sky_above), glow.max(glow_above)].map(|level| f32::from(level) / 15.0)
                 };
-                let [depth, shore] = if water && face == UP {
+                let shore = if water && face == UP {
                     self.water_shore(foot)
                 } else {
-                    [0.0; 2]
+                    [0.0; 3]
                 };
                 Vertex {
                     position: [x as f32 + cx, y as f32 + cy, z as f32 + cz],
@@ -710,7 +723,7 @@ impl<'a> Terrain<'a> {
                     light: sky,
                     glow: glow.max(f32::from(cell.emission) / 15.0),
                     shade: [unit_byte(shade), 255, 0, 0],
-                    water: [depth, shore],
+                    water: shore,
                     flow,
                 }
             });

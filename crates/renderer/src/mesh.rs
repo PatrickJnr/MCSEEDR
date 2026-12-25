@@ -7,7 +7,7 @@ pub struct Vertex {
     pub light: f32,
     pub glow: f32,
     pub kind: u8,
-    pub water: [f32; 2],
+    pub water: [f32; 3],
     pub flow: [f32; 2],
 }
 
@@ -21,7 +21,7 @@ impl Default for Vertex {
             light: 1.0,
             glow: 0.0,
             kind: 0,
-            water: [0.0; 2],
+            water: [0.0; 3],
             flow: [0.0; 2],
         }
     }

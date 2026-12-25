@@ -34,8 +34,8 @@ fn swell(p: vec2<f32>) -> vec3<f32> {
     return sum;
 }
 
-fn swell_scale(depth: f32, shore: f32, rel: vec3<f32>) -> f32 {
-    let calm = mix(0.4, 1.0, clamp(depth / 4.0, 0.0, 1.0)) * mix(1.0, 0.45, shore);
+fn swell_scale(info: vec4<f32>, rel: vec3<f32>) -> f32 {
+    let calm = mix(0.4, 1.0, clamp(info.z / 4.0, 0.0, 1.0)) * mix(1.0, 0.45, info.w) * mix(0.4, 1.0, info.y);
     let far_fade = 1.0 - smoothstep(72.0, 150.0, length(rel.xz - globals.camera.xz));
     return calm * globals.water.x * (1.0 + 0.8 * globals.weather.x) * far_fade;
 }
@@ -45,15 +45,15 @@ fn vs_water(in: BlockVertex) -> WaterSurface {
     var out: WaterSurface;
     let kind = u32(in.light.z * 255.0 + 0.5);
     var rel = in.position + in.place.xyz;
-    let depth = in.shade.z * 16.0;
+    let info = in.shade * vec4<f32>(1.0, 1.0, 16.0, 1.0);
     if ((kind & (KIND_FAR - 1u)) == KIND_WATER_TOP) {
-        rel.y = rel.y + swell(world_xz(rel)).x * swell_scale(depth, in.shade.w, rel);
+        rel.y = rel.y + swell(world_xz(rel)).x * swell_scale(info, rel);
     }
     out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
     out.rel = rel;
     out.uv = in.uv;
     out.color = in.color.rgb;
-    out.info = vec4<f32>(in.shade.x, in.shade.y, depth, in.shade.w);
+    out.info = info;
     out.light = in.light.xy;
     out.kind = kind;
     out.fade = in.place.w;
@@ -146,11 +146,21 @@ fn exit_fresnel(cosine: f32) -> f32 {
     return (across * across + along * along) * 0.5;
 }
 
-fn foam_web(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+fn wash(p: vec2<f32>, away: f32, open: f32) -> f32 {
     let t = globals.time.x;
-    let a = textureSampleGrad(ripples, repeat_linear, p / 5.3 + vec2<f32>(t * 0.011, -t * 0.007), dx / 5.3, dy / 5.3).rg;
-    let b = textureSampleGrad(ripples, repeat_linear, p.yx / 3.7 - vec2<f32>(t * 0.009, t * 0.013), dx.yx / 3.7, dy.yx / 3.7).rg;
-    return pow(1.0 - clamp(length(a - b) * 3.4, 0.0, 1.0), 2.0);
+    let bubbles = soft_noise(p * 4.3 + vec2<f32>(t * 0.13, -t * 0.09));
+    let bend = soft_noise(p * 0.55 + vec2<f32>(-t * 0.03, t * 0.04));
+    let edge = 0.16 + 0.34 * bend + 0.10 * sin(t * 0.9 + bend * 9.0);
+    let rim = smoothstep(-0.12, 0.12, edge - away + (bubbles - 0.5) * 0.5);
+    let beat = fract((away + t * 0.28) / 1.9 + bend * 1.1);
+    let line = smoothstep(0.0, 0.05, beat) * (1.0 - smoothstep(0.08, 0.22, beat));
+    let torn = smoothstep(0.42, 0.62, bubbles * 0.55 + bend * 0.45);
+    return max(rim * (0.35 + 0.4 * bubbles), line * torn * 0.55 * clamp(1.0 - away / 3.4, 0.0, 1.0)) * open;
+}
+
+fn rapids(p: vec2<f32>, flow: vec2<f32>) -> f32 {
+    let along = vec2<f32>(dot(p, flow) - globals.time.x * 1.6, dot(p, vec2<f32>(-flow.y, flow.x)));
+    return smoothstep(0.55, 0.85, soft_noise(along * vec2<f32>(0.9, 3.7))) * 0.4;
 }
 
 @fragment
@@ -166,7 +176,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let view = view_ray(in.rel);
     let ray = view.xyz;
     let top = (in.kind & (KIND_FAR - 1u)) == KIND_WATER_TOP;
-    let from_below = top && ray.y > 0.0;
+    let from_below = top && slab.y < 0.0;
     let current = clamp(length(in.flow), 0.0, 1.0);
     let drift = p - in.flow * globals.time.x * 1.1;
     let patches = textureSampleLevel(ripples, repeat_linear, p / 230.0 + vec2<f32>(0.0011, 0.0017) * globals.time.x, 2.0).rg;
@@ -183,10 +193,14 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     }
     var normal = slab;
     var level = slab;
+    var rush = 1.0;
     if (top) {
-        slope = slope + swell(p).yz * swell_scale(in.info.z, in.info.w, in.rel);
-        normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
-        level = vec3<f32>(0.0, 1.0, 0.0);
+        let up = slab * select(1.0, -1.0, from_below);
+        let steep = smoothstep(0.03, 0.3, 1.0 - up.y);
+        rush = current * mix(0.3, 1.0, steep);
+        slope = slope + swell(p).yz * swell_scale(in.info, in.rel);
+        level = normalize(mix(vec3<f32>(0.0, 1.0, 0.0), up, steep));
+        normal = normalize(level + vec3<f32>(-slope.x, 0.0, -slope.y));
     } else {
         let streak = (texel.r - 0.7) * 0.5;
         normal = normalize(slab + vec3<f32>(slope.x + streak, slope.y * 0.5, slope.y + streak) * 0.6);
@@ -231,7 +245,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let dome = globals.ambient_up.rgb * sky_gate;
     let torch = torch_light(in.light.y);
     let faint = floor_light(dome);
-    var under = scene * exp(-sigma * (path + drop * 0.7 + select(0.0, 0.9, top)));
+    var under = scene * exp(-sigma * (path + drop * 0.7 + select(0.0, 1.7, top)));
     if (raw > 0.0 && top) {
         let web = caustics(bed) - 0.12;
         under = under * (1.0 + web * 0.9 * sun_seen * clamp(globals.light_dir.y * 1.6, 0.0, 1.0) * exp(-drop * 0.16) * smoothstep(0.0, 0.8, drop) * min(globals.water.y, 1.0) * (1.0 - globals.weather.x));
@@ -240,12 +254,18 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let body = water_body(tint);
     let toward = clamp(dot(ray, globals.light_dir.xyz), 0.0, 1.0);
     let scatter_light = dome * 0.85 + beam * (0.24 + 0.4 * pow(toward, 4.0)) + torch * 0.6 + faint;
-    let murk = 1.0 - exp(-path * (0.13 + 0.10 * (1.0 - luma(tint))));
+    let near = 1.0 - smoothstep(24.0, 96.0, view.w);
+    let deep = max(body * 0.5, vec3<f32>(0.01));
+    let grain = 1.0 + (texel.r - 0.72) * 3.6 * near;
+    let veil = deep * (1.0 - exp(-(path + 0.4) * 0.135 * grain / deep));
     let crest = clamp(slope.x * globals.light_dir.x + slope.y * globals.light_dir.z + 0.04, 0.0, 0.25);
-    under = under + body * scatter_light * (0.06 + murk * 0.44 + crest * 0.45);
+    under = under + scatter_light * (veil + body * crest * 0.45);
+    let white = (dome + beam * 0.7 + torch + faint) * vec3<f32>(0.86, 0.94, 0.98);
+    let streaks = smoothstep(0.5, 0.95, texel.r);
+    under = mix(under, white * mix(body * 1.4 + 0.05, vec3<f32>(0.8), 0.12 + 0.6 * streaks), rush * 0.72);
     let facing = clamp(-dot(ray, normal), 0.0, 1.0);
-    let roughness = sqrt(clamp(variance * 2.0 + 0.0004, 0.0, 0.25));
-    let fresnel = 0.02 + (max(1.0 - roughness, 0.02) - 0.02) * pow(1.0 - facing, 5.0);
+    let roughness = sqrt(clamp(variance * 2.0 + 0.0004 + rush * 0.12, 0.0, 0.25));
+    let fresnel = (0.02 + (max(1.0 - roughness, 0.02) - 0.02) * pow(1.0 - facing, 5.0)) * (1.0 - 0.6 * rush);
     var mirrored = reflect(ray, normal);
     if (top) {
         mirrored = normalize(vec3<f32>(mirrored.x, max(abs(mirrored.y), abs(ray.y) * 0.8) + 0.004, mirrored.z));
@@ -263,20 +283,21 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     if (sun_seen > 0.0) {
         let sparkle = ripple_layer(drift, dx, dy, vec2<f32>(0.5, 0.866), 1.7, vec2<f32>(0.06, -0.05));
         let facet = normalize(normal + vec3<f32>(-sparkle.x, 0.0, -sparkle.y) * detail);
-        let polish = sqrt((variance + sparkle.z * detail * detail) * 2.0 + 0.0009);
+        let polish = sqrt((variance + sparkle.z * detail * detail) * 2.0 + 0.0009 + rush * 0.08);
         colour = colour + beam * glint(facet, ray, polish);
     }
     var foam = 0.0;
     if (top) {
-        let web = foam_web(drift, dx, dy);
-        let lap = 0.09 * sin(globals.time.x * 0.8 + p.x * 0.45 + p.y * 0.37) + (web - 0.4) * 0.22;
-        let band = smoothstep(0.84, 1.0, in.info.w + lap);
-        foam = band * (0.08 + 0.45 * web) + current * web * 0.3;
-    } else {
-        foam = smoothstep(0.62, 0.95, texel.r) * 0.32 + 0.05;
+        let width = clamp(sqrt(dx * dx + dy * dy) * 16.0, vec2<f32>(1e-5), vec2<f32>(1.0));
+        let at = snap_texel(p * 16.0, width) / 16.0;
+        if (in.info.w * in.info.y > 0.0) {
+            foam = wash(at, (1.0 - in.info.w) * 4.0, in.info.y);
+        }
+        if (current > 0.0) {
+            foam = max(foam, rapids(at, in.flow) * current);
+        }
     }
-    colour = colour * (1.0 + (texel.r - 0.72) * 0.30 * (1.0 - smoothstep(16.0, 64.0, view.w)));
-    let white = (dome + beam * 0.7 + torch + faint) * vec3<f32>(0.86, 0.94, 0.98);
+    colour = colour * (1.0 + (texel.r - 0.72) * 0.30 * near);
     colour = mix(colour, white, clamp(foam * globals.water.z, 0.0, 0.8));
     return vec4<f32>(atmosphere(colour, in.rel), 0.0);
 }

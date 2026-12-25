@@ -123,8 +123,10 @@ fn pack_vertex(vertex: &Vertex, kind: u8) -> BlockVertex {
     let mut shade = vertex.shade;
     let mut flow = 0;
     if kind == KIND_WATER_TOP {
-        shade[2] = unit_byte(vertex.water[0] / WATER_DEPTH_SPAN);
-        shade[3] = unit_byte(vertex.water[1]);
+        let [depth, shore, open] = vertex.water;
+        shade[1] = unit_byte(open);
+        shade[2] = unit_byte(depth / WATER_DEPTH_SPAN);
+        shade[3] = unit_byte(shore);
         let [x, z] = vertex.flow;
         if x != 0.0 || z != 0.0 {
             flow = 1 + (z.atan2(x).rem_euclid(TAU) / TAU * 254.0).round() as u8;
@@ -290,7 +292,7 @@ mod tests {
         mesh.push(true, square(9.0, solid_uv, KIND_PLAIN), false);
         let mut water = square(8.0, solid_uv, KIND_WATER_TOP);
         for vertex in &mut water {
-            vertex.water = [8.0, 1.0];
+            vertex.water = [8.0, 1.0, 1.0];
             vertex.flow = [0.0, 1.0];
         }
         mesh.push(true, water, false);

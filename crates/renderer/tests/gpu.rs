@@ -7,20 +7,19 @@ use mcseedr_renderer::{
     PackedMesh, RainColumn, RenderChunk, RenderOptions, SolidTiles, VoxelRenderer, mesh_gpu_chunk,
     render_gpu_meshes_rgba,
 };
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 const SIZE: [u32; 2] = [320, 200];
-static TURN: Mutex<()> = Mutex::new(());
+static GPU: LazyLock<Option<Mutex<Gpu>>> = LazyLock::new(open);
 
 struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: VoxelRenderer,
-    _turn: MutexGuard<'static, ()>,
 }
 
-fn gpu(effects: bool) -> Option<Gpu> {
-    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
+fn open() -> Option<Mutex<Gpu>> {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let options = wgpu::RequestAdapterOptions::default();
     let Ok(adapter) = pollster::block_on(instance.request_adapter(&options)) else {
@@ -33,15 +32,19 @@ fn gpu(effects: bool) -> Option<Gpu> {
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).unwrap();
     let renderer = VoxelRenderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm);
-    while !renderer.ready(effects) {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    Some(Gpu {
+    Some(Mutex::new(Gpu {
         device,
         queue,
         renderer,
-        _turn: turn,
-    })
+    }))
+}
+
+fn gpu(effects: bool) -> Option<MutexGuard<'static, Gpu>> {
+    let gpu = GPU.as_ref()?.lock().unwrap_or_else(PoisonError::into_inner);
+    while !gpu.renderer.ready(effects) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Some(gpu)
 }
 
 impl Gpu {
@@ -180,8 +183,9 @@ fn yard() -> GpuChunkMesh {
 }
 
 fn chunk(mesh: &GpuChunkMesh) -> RenderChunk {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
     RenderChunk {
-        id: 7,
+        id: NEXT.fetch_add(1, Ordering::Relaxed),
         mesh: Arc::new(PackedMesh::new(mesh, &SolidTiles::default())),
         fade_in: false,
     }
@@ -340,6 +344,7 @@ fn photos_show_the_view_at_any_size() {
     let Some(mut gpu) = gpu(true) else {
         return;
     };
+    let gpu = &mut *gpu;
     let mesh = yard();
     let chunks = [chunk(&mesh)];
     let view = overview();

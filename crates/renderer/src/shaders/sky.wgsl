@@ -156,7 +156,7 @@ fn water_body(tint: vec3<f32>) -> vec3<f32> {
 
 fn water_absorption() -> vec3<f32> {
     let tint = clamp(to_linear(globals.water_tint.rgb), vec3<f32>(0.02), vec3<f32>(0.98));
-    return -log(tint) * 0.07 + vec3<f32>(0.030, 0.012, 0.010);
+    return -log(tint) * 0.085 + vec3<f32>(0.030, 0.012, 0.010);
 }
 
 struct Air {

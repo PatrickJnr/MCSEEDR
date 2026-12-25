@@ -2,6 +2,7 @@ mod disk_cache;
 mod display;
 mod environment;
 mod far;
+mod fluids;
 mod jvm;
 mod mobs;
 mod structures;
@@ -20,6 +21,7 @@ pub use textures::{
 };
 pub use zoo::{Motion, read_look};
 
+use fluids::Fluids;
 use mobs::{banner_look, mobs_of, spawner_look};
 use textures::is_invisible;
 
@@ -1090,6 +1092,7 @@ impl Java263Data {
             generator,
             features,
             structures,
+            fluids: Fluids::new(&self.registries.blocks, dimension == Dimension::Nether),
             starts: StartCache::new(spec.min_y, spec.height),
             terrain: TerrainCache::default(),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
@@ -1705,6 +1708,7 @@ pub struct Java263Generator {
     generator: TerrainGenerator,
     features: FeatureEnv,
     structures: Option<StructureGenerator>,
+    fluids: Fluids,
     starts: StartCache,
     terrain: TerrainCache,
     canopies: Vec<OnceLock<Option<far::Canopy>>>,
@@ -2204,6 +2208,9 @@ impl Java263Generator {
         self.decorate_chunks(&mut chunks, cx0, cz0, size, |region| {
             self.decorate_region(region)
         });
+        let blocks = &self.data.registries.blocks;
+        self.fluids
+            .settle(blocks, &mut chunks, [cx0 - 2, cz0 - 2], size + 4);
         chunks
     }
 
@@ -3775,7 +3782,7 @@ mod tests {
                 Dimension::Overworld,
                 -47,
                 312,
-                0xdfbbf8d8d644c8b9,
+                0x74de85bdad9c6085,
             ),
             (
                 "26.3",
@@ -3802,7 +3809,7 @@ mod tests {
                 Dimension::Overworld,
                 8,
                 83,
-                0x6ce43cd51a1cea87,
+                0xd04c52d1da51ebe1,
             ),
             (
                 "26.3",
@@ -3838,7 +3845,7 @@ mod tests {
                 Dimension::Overworld,
                 -47,
                 312,
-                0x73ffb1d251d2a0a6,
+                0x7a871af8ccf87952,
             ),
             (
                 "1.20.4",
@@ -3865,7 +3872,7 @@ mod tests {
                 Dimension::Overworld,
                 8,
                 83,
-                0xd66e9077a96dbf27,
+                0xe8ef22081efab8e5,
             ),
             (
                 "1.20.4",
@@ -3919,7 +3926,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0x8e01286a1f53820f,
+                0xdb895d900414a5f9,
             ),
             (
                 "26.3",
@@ -3946,7 +3953,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0xaaa0d2afeb897be1,
+                0xe6b6ab0ef58c6b3f,
             ),
             (
                 "1.20.4",
