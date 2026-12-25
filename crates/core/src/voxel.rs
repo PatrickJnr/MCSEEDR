@@ -1,4 +1,6 @@
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+use std::borrow::Cow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VoxelFluid {
     None,
     Water,
@@ -53,16 +55,37 @@ impl LodTile {
     }
 }
 
+pub const NO_FACE: u8 = 6;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModelQuad {
     pub corners: [[f32; 3]; 4],
     pub tile: u16,
     pub uv: [[f32; 2]; 4],
     pub shade: f32,
-    pub anim: u8,
+    pub dir: u8,
+    pub cull: u8,
+    pub emission: u8,
     pub tint_index: i8,
     pub translucent: bool,
     pub entity_slot: i16,
+}
+
+impl Default for ModelQuad {
+    fn default() -> Self {
+        Self {
+            corners: [[0.0; 3]; 4],
+            tile: 0,
+            uv: [[0.0; 2]; 4],
+            shade: 1.0,
+            dir: 2,
+            cull: NO_FACE,
+            emission: 0,
+            tint_index: -1,
+            translucent: false,
+            entity_slot: -1,
+        }
+    }
 }
 
 struct ItemRegistry {
@@ -252,14 +275,192 @@ pub struct ItemModel {
     pub ground: ItemTransform,
 }
 
+pub type ModelOption = (u32, Vec<ModelQuad>);
+
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BlockModel {
     pub quads: Vec<ModelQuad>,
+    pub parts: Vec<Vec<ModelOption>>,
+    pub multipart: bool,
+    pub ambient_occlusion: bool,
 }
 
 impl BlockModel {
     pub fn is_empty(&self) -> bool {
         self.quads.is_empty()
+    }
+
+    pub fn for_each_at(&self, position: [i32; 3], mut visit: impl FnMut(&ModelQuad)) {
+        if self.parts.is_empty() {
+            self.quads.iter().for_each(visit);
+            return;
+        }
+        let mut random = JavaRandom::new(position_seed(position));
+        let part_seed = self.multipart.then(|| random.next_long());
+        for options in &self.parts {
+            if let Some(seed) = part_seed {
+                random = JavaRandom::new(seed);
+            }
+            let total: u32 = options.iter().map(|(weight, _)| weight).sum();
+            let mut pick = if options.len() > 1 && total > 0 {
+                random.next_int(total as i32) as u32
+            } else {
+                0
+            };
+            for (weight, quads) in options {
+                if pick < *weight || options.len() == 1 {
+                    quads.iter().for_each(&mut visit);
+                    break;
+                }
+                pick -= weight;
+            }
+        }
+    }
+}
+
+pub fn position_seed([x, y, z]: [i32; 3]) -> i64 {
+    let mixed = i64::from(x.wrapping_mul(3_129_871))
+        ^ i64::from(z).wrapping_mul(116_129_781)
+        ^ i64::from(y);
+    mixed
+        .wrapping_mul(mixed)
+        .wrapping_mul(42_317_861)
+        .wrapping_add(mixed.wrapping_mul(11))
+        >> 16
+}
+
+struct JavaRandom(u64);
+
+impl JavaRandom {
+    const MASK: u64 = (1 << 48) - 1;
+
+    fn new(seed: i64) -> Self {
+        Self((seed as u64 ^ 0x5_DEEC_E66D) & Self::MASK)
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.0 = self.0.wrapping_mul(0x5_DEEC_E66D).wrapping_add(11) & Self::MASK;
+        (self.0 >> (48 - bits)) as i32
+    }
+
+    fn next_long(&mut self) -> i64 {
+        (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
+    }
+
+    fn next_int(&mut self, bound: i32) -> i32 {
+        if bound & (bound - 1) == 0 {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+        loop {
+            let bits = self.next(31);
+            let value = bits % bound;
+            if bits.wrapping_sub(value).wrapping_add(bound - 1) >= 0 {
+                return value;
+            }
+        }
+    }
+}
+
+pub const TRAIT_SHADES: u8 = 1;
+pub const TRAIT_SOLID: u8 = 2;
+pub const TRAIT_FULL_BRIGHT: u8 = 4;
+pub const TRAIT_FULL_COLLISION: u8 = 8;
+pub const TRAIT_LEAVES: u8 = 16;
+pub const TRAIT_SHEER: u8 = 32;
+pub const TRAIT_SWAY: u8 = 64;
+pub const TRAIT_SWAY_TOP: u8 = 128;
+pub const SKIP_VERTICAL_ONLY: u16 = 0x8000;
+pub const FLUID_FALLING: u8 = 0x10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ModelOffset {
+    #[default]
+    None,
+    Flat,
+    FlatHalf,
+    Tall,
+    TallHalf,
+}
+
+impl ModelOffset {
+    pub fn at(self, x: i32, z: i32) -> [f32; 3] {
+        let (width, height) = match self {
+            Self::None => return [0.0; 3],
+            Self::Flat => (0.25, 0.0),
+            Self::FlatHalf => (0.125, 0.0),
+            Self::Tall => (0.25, 0.2),
+            Self::TallHalf => (0.25, 0.1),
+        };
+        let seed = position_seed([x, 0, z]);
+        let part = |shift: u32| ((seed >> shift) & 15) as f32 / 15.0;
+        [
+            ((part(0) - 0.5) * 0.5).clamp(-width, width),
+            (part(4) - 1.0) * height,
+            ((part(8) - 0.5) * 0.5).clamp(-width, width),
+        ]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct BlockTraits {
+    pub occlusion: u8,
+    pub dampening: u8,
+    pub fluid_level: u8,
+    pub flags: u8,
+    pub skip: u16,
+    pub offset: ModelOffset,
+}
+
+impl BlockTraits {
+    pub const fn cube(opaque: bool) -> Self {
+        Self {
+            occlusion: if opaque { 0x3f } else { 0 },
+            dampening: if opaque { 15 } else { 0 },
+            fluid_level: 0,
+            flags: if opaque {
+                TRAIT_SHADES | TRAIT_SOLID | TRAIT_FULL_COLLISION
+            } else {
+                0
+            },
+            skip: 0,
+            offset: ModelOffset::None,
+        }
+    }
+
+    pub const fn source_fluid() -> Self {
+        Self {
+            occlusion: 0,
+            dampening: 1,
+            fluid_level: 8,
+            flags: 0,
+            skip: 0,
+            offset: ModelOffset::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cell {
+    pub traits: BlockTraits,
+    pub emission: u8,
+    pub fluid: VoxelFluid,
+    pub air: bool,
+}
+
+impl Cell {
+    pub const AIR: Self = Self {
+        traits: BlockTraits::cube(false),
+        emission: 0,
+        fluid: VoxelFluid::None,
+        air: true,
+    };
+
+    pub fn has(&self, flag: u8) -> bool {
+        self.traits.flags & flag != 0
+    }
+
+    pub fn hides(&self, face: usize) -> bool {
+        self.traits.occlusion & (1 << (face ^ 1)) != 0
     }
 }
 
@@ -273,7 +474,8 @@ pub struct VoxelBlock {
     pub face_tiles: [u16; 6],
     pub plant_tile: u16,
     pub tint: [u8; 3],
-    pub top_tint: [u8; 3],
+    pub tinted: u8,
+    pub overlay_tile: u16,
     pub cactus: bool,
     pub model_id: u16,
     pub waterlogged: bool,
@@ -281,9 +483,35 @@ pub struct VoxelBlock {
     pub fluid_tile: u16,
     pub layer: u8,
     pub tint_kind: u8,
+    pub traits: BlockTraits,
 }
 
 impl VoxelBlock {
+    pub fn cell(&self) -> Cell {
+        Cell {
+            traits: self.traits,
+            emission: if self.fluid == VoxelFluid::Lava {
+                15
+            } else {
+                self.emission
+            },
+            fluid: if self.waterlogged {
+                VoxelFluid::Water
+            } else {
+                self.fluid
+            },
+            air: self.air,
+        }
+    }
+
+    pub fn face_tint(&self, face: usize) -> [u8; 3] {
+        if self.tinted & 1 << face != 0 {
+            self.tint
+        } else {
+            [255; 3]
+        }
+    }
+
     pub const fn untextured(
         color: [u8; 3],
         opaque: bool,
@@ -299,7 +527,8 @@ impl VoxelBlock {
             face_tiles: [0; 6],
             plant_tile: 0,
             tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
+            tinted: 0x3f,
+            overlay_tile: 0,
             cactus: false,
             model_id: 0,
             waterlogged: false,
@@ -307,6 +536,10 @@ impl VoxelBlock {
             fluid_tile: 0,
             layer: 0,
             tint_kind: 0,
+            traits: match fluid {
+                VoxelFluid::None => BlockTraits::cube(opaque),
+                _ => BlockTraits::source_fluid(),
+            },
         }
     }
 
@@ -320,7 +553,8 @@ impl VoxelBlock {
             face_tiles: [0; 6],
             plant_tile: 0,
             tint: [255, 255, 255],
-            top_tint: [255, 255, 255],
+            tinted: 0x3f,
+            overlay_tile: 0,
             cactus: false,
             model_id: 0,
             waterlogged: false,
@@ -328,6 +562,7 @@ impl VoxelBlock {
             fluid_tile: 0,
             layer: 0,
             tint_kind: 0,
+            traits: BlockTraits::cube(false),
         }
     }
 }
@@ -412,6 +647,18 @@ pub trait VoxelSource {
     fn min_y(&self) -> i32;
     fn height(&self) -> i32;
     fn voxel(&self, local_x: i32, y: i32, local_z: i32) -> Option<VoxelBlock>;
+    fn cell(&self, local_x: i32, y: i32, local_z: i32) -> Option<Cell> {
+        self.voxel(local_x, y, local_z).map(|block| block.cell())
+    }
+    fn top_y(&self) -> i32 {
+        self.min_y() + self.height() - 1
+    }
+    fn cell_palette(&self) -> Option<(&[u16], Vec<Cell>)> {
+        None
+    }
+    fn even_vertical_shade(&self) -> bool {
+        false
+    }
     fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
         let _ = (local_x, y, local_z, kind);
         None
@@ -432,6 +679,7 @@ pub trait VoxelSource {
 #[derive(Debug, Clone)]
 pub struct AtlasAnimation {
     pub tile: u16,
+    pub size: [u32; 2],
     pub frames: Vec<Vec<u8>>,
     pub frame_ms: Vec<u32>,
     pub interpolate: bool,
@@ -461,6 +709,24 @@ impl AtlasAnimation {
         }
         (0, 0)
     }
+
+    pub fn blended(&self, frame: usize, blend: u32) -> Cow<'_, [u8]> {
+        let current = &self.frames[frame];
+        if blend == 0 {
+            return Cow::Borrowed(current);
+        }
+        let next = &self.frames[(frame + 1) % self.frames.len()];
+        let mix = |(a, b): (&u8, &u8)| {
+            ((u32::from(*a) * (16 - blend) + u32::from(*b) * blend + 8) / 16) as u8
+        };
+        Cow::Owned(current.iter().zip(next).map(mix).collect())
+    }
+}
+
+pub fn atlas_source_texel(level: u32, pixel: usize, side: usize) -> usize {
+    let unit = 1i32 << level;
+    let base = (pixel as i32 * 2 + 1) * unit / 2 - ATLAS_PAD as i32;
+    base.div_euclid(unit).clamp(0, side as i32 - 1) as usize
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -538,7 +804,7 @@ pub struct DetailTexture {
     pub rgba: Vec<u8>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct AtlasImage {
     pub id: u64,
     pub width: u32,
@@ -556,11 +822,11 @@ pub struct AtlasImage {
     pub entity_tall_mask: [u128; 4],
     pub equipment_mask: u128,
     pub animations: Vec<AtlasAnimation>,
-    pub layer_tiles: [u16; 4],
+    pub flow_tiles: [u16; 3],
     pub end_sky: Option<DetailTexture>,
-    pub fx: Option<DetailTexture>,
+    pub end_portal: Option<DetailTexture>,
     pub clouds: Option<DetailTexture>,
-    pub celestial: Option<DetailTexture>,
+    pub environment: Option<DetailTexture>,
 }
 
 impl AtlasImage {
@@ -570,8 +836,7 @@ impl AtlasImage {
             return pixels;
         }
         let time_ms = (time.max(0.0) as f64 * 1000.0) as u64;
-        let cell = self.cell_size.max(1);
-        let cols = self.tile_cols.max(1);
+        let mapping = self.mapping();
         for animation in &self.animations {
             if animation.frames.is_empty()
                 || animation.frame_ms.len() != animation.frames.len()
@@ -580,40 +845,31 @@ impl AtlasImage {
                 continue;
             }
             let (frame_index, blend) = animation.sample(time_ms, animate);
-            let frame = &animation.frames[frame_index];
-            let blended;
-            let data = if blend == 0 {
-                frame.as_slice()
-            } else {
-                let next = &animation.frames[(frame_index + 1) % animation.frames.len()];
-                let len = frame.len().min(next.len());
-                blended = (0..len)
-                    .map(|i| {
-                        ((frame[i] as u32 * (16 - blend) + next[i] as u32 * blend + 8) / 16) as u8
-                    })
-                    .collect::<Vec<u8>>();
-                blended.as_slice()
-            };
-            if data.len() < 16 * 16 * 4 {
+            let data = animation.blended(frame_index, blend);
+            let [width, height] = animation.size.map(|side| side as usize);
+            let (x, y) = mapping.tile_origin(animation.tile);
+            let (x, y) = (x as usize, y as usize);
+            if data.len() < width * height * 4
+                || x + width > self.width as usize
+                || y + height > self.height as usize
+            {
                 continue;
             }
-            let x = ((animation.tile as u32 % cols) * cell + self.pad) as usize;
-            let y = ((animation.tile as u32 / cols) * cell + self.pad) as usize;
-            if x + 16 > self.width as usize || y + 16 > self.height as usize {
-                continue;
-            }
-            for row in 0..16 {
-                let src = row * 16 * 4;
+            for row in 0..height {
+                let src = row * width * 4;
                 let dst = ((y + row) * self.width as usize + x) * 4;
-                if dst + 16 * 4 <= pixels.len() {
-                    pixels[dst..dst + 16 * 4].copy_from_slice(&data[src..src + 16 * 4]);
-                }
+                pixels[dst..dst + width * 4].copy_from_slice(&data[src..src + width * 4]);
             }
         }
         pixels
     }
 }
 
+pub const ATLAS_SIZE: u32 = 4096;
+pub const ATLAS_CELL: u32 = 32;
+pub const ATLAS_PAD: u32 = 8;
+pub const ATLAS_TILE_COLS: u32 = ATLAS_SIZE / ATLAS_CELL;
+pub const ATLAS_MIP_LEVELS: u32 = 5;
 pub const ENTITY_ATLAS_SIZE: u32 = 64;
 pub const ENTITY_ATLAS_ROWS: u32 = 24;
 pub const ENTITY_ATLAS_BASE_Y: u32 = 1536;
@@ -622,6 +878,13 @@ pub const EQUIPMENT_ATLAS_SIZE: u32 = 64;
 pub const EQUIPMENT_ATLAS_ROWS: u32 = 4;
 pub const EQUIPMENT_ATLAS_BASE_Y: u32 =
     ENTITY_ATLAS_BASE_Y - EQUIPMENT_ATLAS_SIZE * EQUIPMENT_ATLAS_ROWS;
+const _: () = {
+    assert!(EQUIPMENT_ATLAS_BASE_Y.is_multiple_of(ATLAS_CELL));
+    assert!(ATLAS_CELL >= 16 + 2 * ATLAS_PAD);
+    assert!(ATLAS_PAD.is_multiple_of(1 << (ATLAS_MIP_LEVELS - 2)));
+    assert!(ENTITY_ATLAS_EXTRA_BASE_Y >= ENTITY_ATLAS_BASE_Y + 8 * ENTITY_ATLAS_SIZE);
+    assert!(ENTITY_ATLAS_EXTRA_BASE_Y + (ENTITY_ATLAS_ROWS - 4) * ENTITY_ATLAS_SIZE <= ATLAS_SIZE);
+};
 pub const ENTITY_KINDS: [&str; 110] = [
     "cow",
     "pig",
@@ -742,7 +1005,7 @@ pub fn entity_slot(kind: &str) -> Option<u32> {
         .map(|index| index as u32)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AtlasMapping {
     pub width: u32,
     pub height: u32,
@@ -754,41 +1017,30 @@ pub struct AtlasMapping {
     pub entity_mask: [u128; 4],
     pub entity_tall_mask: [u128; 4],
     pub equipment_mask: u128,
+    pub flow_tiles: [u16; 3],
 }
 
 impl AtlasMapping {
-    pub fn tile_uv(&self, tile: u16) -> [[f32; 2]; 4] {
-        let cell = self.cell_size.max(1);
-        let pad = self.pad;
-        let size = self.tile_size as f32;
+    pub fn tile_origin(&self, tile: u16) -> (u32, u32) {
         let cols = self.tile_cols.max(1);
-        let index = tile as u32;
-        let col = index % cols;
-        let row = index / cols;
-        let x0 = col * cell + pad;
-        let y0 = row * cell + pad;
-        let inv_w = 1.0 / self.width as f32;
-        let inv_h = 1.0 / self.height as f32;
-        let u0 = x0 as f32 * inv_w;
-        let v0 = y0 as f32 * inv_h;
-        let u1 = (x0 as f32 + size) * inv_w;
-        let v1 = (y0 as f32 + size) * inv_h;
-        [[u0, v1], [u1, v1], [u1, v0], [u0, v0]]
+        let tile = u32::from(tile);
+        (
+            tile % cols * self.cell_size + self.pad,
+            tile / cols * self.cell_size + self.pad,
+        )
+    }
+
+    pub fn tile_uv(&self, tile: u16) -> [[f32; 2]; 4] {
+        [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].map(|[u, v]| self.tile_uv_at(tile, u, v))
     }
 
     pub fn tile_uv_at(&self, tile: u16, u: f32, v: f32) -> [f32; 2] {
-        let cell = self.cell_size.max(1);
-        let pad = self.pad;
+        let (x, y) = self.tile_origin(tile);
         let size = self.tile_size as f32;
-        let cols = self.tile_cols.max(1);
-        let index = tile as u32;
-        let col = index % cols;
-        let row = index / cols;
-        let x0 = col * cell + pad;
-        let y0 = row * cell + pad;
-        let px = x0 as f32 + u.clamp(0.0, 1.0) * size;
-        let py = y0 as f32 + v.clamp(0.0, 1.0) * size;
-        [px / self.width as f32, py / self.height as f32]
+        [
+            (x as f32 + u * size) / self.width as f32,
+            (y as f32 + v * size) / self.height as f32,
+        ]
     }
 
     pub fn white_quad(&self) -> [[f32; 2]; 4] {
@@ -863,40 +1115,65 @@ impl AtlasImage {
             entity_mask: self.entity_mask,
             entity_tall_mask: self.entity_tall_mask,
             equipment_mask: self.equipment_mask,
+            flow_tiles: self.flow_tiles,
         }
     }
 }
 
 #[cfg(test)]
-mod atlas_layout_tests {
+mod model_tests {
+    use super::*;
 
     #[test]
-    fn atlas_tile_regions_do_not_overlap() {
-        let regions = [
-            ("blocks", 0, 0, 2048, 1280),
-            ("equipment", 0, 1280, 2048, 1536),
-            ("entities", 0, 1536, 2048, 2048),
-            ("extra_entities", 0, 2048, 2048, 3072),
-        ];
-        for (i, a) in regions.iter().enumerate() {
-            for b in regions.iter().skip(i + 1) {
-                let overlap = a.1 < b.3 && b.1 < a.3 && a.2 < b.4 && b.2 < a.4;
-                assert!(!overlap, "{} overlaps {}", a.0, b.0);
-            }
-        }
+    fn tiles_map_to_padded_cells() {
+        let mapping = AtlasMapping {
+            width: ATLAS_SIZE,
+            height: ATLAS_SIZE,
+            tile_size: 16,
+            cell_size: ATLAS_CELL,
+            tile_cols: ATLAS_TILE_COLS,
+            pad: ATLAS_PAD,
+            ..AtlasMapping::default()
+        };
+        assert_eq!(mapping.tile_origin(129), (40, 40));
+        assert_eq!(
+            mapping.tile_uv(129)[2],
+            [56.0 / ATLAS_SIZE as f32, 40.0 / ATLAS_SIZE as f32]
+        );
+        assert_eq!(mapping.tile_uv_at(0, 2.0, 0.0)[0] * ATLAS_SIZE as f32, 40.0);
     }
 
     #[test]
-    fn atlas_tile_regions_stay_inside_image() {
-        let regions = [
-            ("blocks", 0, 0, 2048, 1280),
-            ("equipment", 0, 1280, 2048, 1536),
-            ("entities", 0, 1536, 2048, 2048),
-            ("extra_entities", 0, 2048, 2048, 3072),
-        ];
-        for (name, x0, y0, x1, y1) in regions {
-            assert!(x0 < x1 && y0 < y1, "{name} empty");
-            assert!(x1 <= 4096 && y1 <= 4096, "{name} outside 4096 atlas");
+    fn java_random_matches_reference_values() {
+        let mut random = JavaRandom::new(42);
+        assert_eq!(random.next_int(10), 0);
+        assert_eq!(random.next_int(10), 3);
+        assert_eq!(random.next_int(16), 10);
+        assert_eq!(JavaRandom::new(0).next_long(), -4962768465676381896);
+    }
+
+    #[test]
+    fn weighted_options_follow_position_and_keep_single_options() {
+        let quad = |tile| ModelQuad {
+            tile,
+            ..ModelQuad::default()
+        };
+        let model = BlockModel {
+            quads: vec![quad(1), quad(9)],
+            parts: vec![
+                vec![(1, vec![quad(1)]), (3, vec![quad(2)])],
+                vec![(1, vec![quad(9)])],
+            ],
+            ..BlockModel::default()
+        };
+        let mut counts = [0usize; 10];
+        for x in 0..64 {
+            for z in 0..64 {
+                model.for_each_at([x, 70, z], |quad| counts[quad.tile as usize] += 1);
+            }
         }
+        assert_eq!(counts[9], 64 * 64);
+        assert_eq!(counts[1] + counts[2], 64 * 64);
+        assert!((900..1150).contains(&counts[1]), "{}", counts[1]);
     }
 }

@@ -1,15 +1,68 @@
-use mcseedr_core::{VoxelFluid, VoxelSource};
-use std::collections::VecDeque;
+use mcseedr_core::{Cell, TRAIT_FULL_BRIGHT, VoxelSource};
+use std::collections::HashMap;
 
-pub(crate) const GRID: i32 = 48;
-const CELLS: usize = (GRID * GRID) as usize;
+const BLOCK_FACTOR: f32 = 1.4;
+const GAMMA: f32 = 0.5;
+const GRID: usize = 48;
+const LAYER: usize = GRID * GRID;
+
+pub(crate) const FACE_STEPS: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Lightmap {
+    pub ambient: [f32; 3],
+    pub sky: [f32; 3],
+    pub block_tint: [f32; 3],
+}
+
+impl Default for Lightmap {
+    fn default() -> Self {
+        Self {
+            ambient: [10.0 / 255.0; 3],
+            sky: [1.0; 3],
+            block_tint: [1.0, 216.0 / 255.0, 140.0 / 255.0],
+        }
+    }
+}
+
+impl Lightmap {
+    pub fn color(&self, sky: f32, block: f32) -> [f32; 3] {
+        let curve = |level: f32| level / (4.0 - 3.0 * level);
+        let warmth = 0.9 * (2.0 * block - 1.0).powi(2);
+        let (sky, lamp) = (curve(sky), curve(block) * BLOCK_FACTOR);
+        let raw: [f32; 3] = std::array::from_fn(|channel| {
+            let tint = self.block_tint[channel];
+            (self.ambient[channel]
+                + self.sky[channel] * sky
+                + (tint + (1.0 - tint) * warmth) * lamp)
+                .clamp(0.0, 1.0)
+        });
+        let peak = raw.into_iter().fold(1e-4, f32::max);
+        let lifted = (1.0 - (1.0 - peak).powi(4)) / peak;
+        raw.map(|value| value * (1.0 + (lifted - 1.0) * GAMMA))
+    }
+}
 
 pub(crate) struct LightVolume {
     min_y: i32,
-    height: i32,
-    opaque: Vec<bool>,
+    height: usize,
+    loaded: [bool; 9],
+    palette: Vec<Cell>,
+    cells: Vec<u16>,
     sky: Vec<u8>,
     block: Vec<u8>,
+}
+
+struct Medium {
+    loss: Vec<u8>,
+    walls: Vec<u8>,
 }
 
 impl LightVolume {
@@ -17,235 +70,297 @@ impl LightVolume {
         sources: &[Option<&dyn VoxelSource>; 9],
         min_y: i32,
         max_y: i32,
-        max_y_limit: Option<i32>,
+        limit: Option<i32>,
     ) -> Self {
-        let height = max_y.saturating_sub(min_y).max(0);
-        let total = height as usize * CELLS;
-        let mut opaque = vec![false; total];
-        let mut emission = vec![0u8; total];
-        let limit = max_y_limit.map(|value| value.min(max_y.saturating_sub(1)));
-        for dz in -1..=1i32 {
-            for dx in -1..=1i32 {
-                let Some(source) = sources[((dz + 1) * 3 + (dx + 1)) as usize] else {
-                    continue;
-                };
-                let base_x = (dx + 1) * 16;
-                let base_z = (dz + 1) * 16;
-                for y in min_y..max_y {
-                    if limit.is_some_and(|value| y > value) {
-                        break;
+        let top = sources
+            .iter()
+            .flatten()
+            .map(|source| source.top_y())
+            .max()
+            .unwrap_or(min_y)
+            .min(limit.unwrap_or(i32::MAX))
+            .min(max_y - 1);
+        let height = (top - min_y + 2).max(1) as usize;
+        let mut volume = Self {
+            min_y,
+            height,
+            loaded: sources.map(|source| source.is_some()),
+            palette: vec![Cell::AIR],
+            cells: vec![0; height * LAYER],
+            sky: vec![0; height * LAYER],
+            block: vec![0; height * LAYER],
+        };
+        volume.fill(sources, height - 1);
+        let medium = Medium {
+            loss: volume
+                .palette
+                .iter()
+                .map(|cell| cell.traits.dampening.max(1))
+                .collect(),
+            walls: volume
+                .palette
+                .iter()
+                .map(|cell| {
+                    if cell.traits.dampening < 15 {
+                        cell.traits.occlusion
+                    } else {
+                        0
                     }
-                    let y_offset = (y - min_y) as usize * CELLS;
-                    for lz in 0..16 {
-                        for lx in 0..16 {
-                            let Some(block) = source.voxel(lx, y, lz) else {
-                                continue;
-                            };
-                            if block.air {
-                                continue;
-                            }
-                            let bx = base_x + lx;
-                            let bz = base_z + lz;
-                            let index = y_offset + (bz as usize) * 48 + bx as usize;
-                            let lava = block.fluid == VoxelFluid::Lava;
-                            let light_block = block.opaque || lava;
-                            opaque[index] = light_block;
-                            let value = block.emission.max(if lava { 15 } else { 0 });
-                            emission[index] = value;
+                })
+                .collect(),
+        };
+        volume.spread_sky(&medium);
+        volume.spread_block(&medium);
+        volume
+    }
+
+    fn fill(&mut self, sources: &[Option<&dyn VoxelSource>; 9], rows: usize) {
+        let mut known = HashMap::from([(Cell::AIR, 0u16)]);
+        let palette = &mut self.palette;
+        let mut index_of = |cell: Cell| {
+            *known.entry(cell).or_insert_with(|| {
+                palette.push(cell);
+                (palette.len() - 1) as u16
+            })
+        };
+        for (slot, source) in sources.iter().enumerate() {
+            let Some(source) = source else {
+                continue;
+            };
+            let base = slot / 3 * 16 * GRID + slot % 3 * 16;
+            if let Some((blocks, cells)) = source.cell_palette() {
+                let remap: Vec<u16> = cells.into_iter().map(&mut index_of).collect();
+                for (row, layer) in blocks.chunks_exact(256).take(rows).enumerate() {
+                    for (z, line) in layer.chunks_exact(16).enumerate() {
+                        let start = row * LAYER + base + z * GRID;
+                        for (target, block) in self.cells[start..start + 16].iter_mut().zip(line) {
+                            *target = remap.get(*block as usize).copied().unwrap_or(0);
+                        }
+                    }
+                }
+                continue;
+            }
+            for row in 0..rows {
+                for z in 0..16 {
+                    for x in 0..16 {
+                        let y = self.min_y + row as i32;
+                        if let Some(cell) = source.cell(x as i32, y, z as i32) {
+                            self.cells[row * LAYER + base + z * GRID + x] = index_of(cell);
                         }
                     }
                 }
             }
         }
-        let mut sky = vec![0u8; total];
-        let mut block = vec![0u8; total];
-        let mut queue: VecDeque<u32> = VecDeque::new();
-        for bz in 0..GRID {
-            for bx in 0..GRID {
-                for y in (min_y..max_y).rev() {
-                    let index = ((y - min_y) as usize) * CELLS + (bz as usize) * 48 + bx as usize;
-                    if opaque[index] {
-                        break;
-                    }
-                    sky[index] = 15;
-                    queue.push_back(index as u32);
-                }
-            }
-        }
-        while let Some(packed) = queue.pop_front() {
-            let index = packed as usize;
-            let level = sky[index];
-            if level <= 1 {
-                continue;
-            }
-            let next = level - 1;
-            let y_offset = index / CELLS;
-            let rem = index % CELLS;
-            let bz = rem / 48;
-            let bx = rem % 48;
-            let mut visit = |nx: usize, ny: usize, nz: usize| {
-                if ny >= height as usize {
-                    return false;
-                }
-                let neighbor = ny * CELLS + nz * 48 + nx;
-                if opaque[neighbor] || sky[neighbor] >= next {
-                    return false;
-                }
-                sky[neighbor] = next;
-                true
-            };
-            let mut pushed = false;
-            if bx > 0 {
-                pushed |= visit(bx - 1, y_offset, bz);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + bz * 48 + bx - 1) as u32);
-                    pushed = false;
-                }
-            }
-            if bx + 1 < GRID as usize {
-                pushed |= visit(bx + 1, y_offset, bz);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + bz * 48 + bx + 1) as u32);
-                    pushed = false;
-                }
-            }
-            if bz > 0 {
-                pushed |= visit(bx, y_offset, bz - 1);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + (bz - 1) * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if bz + 1 < GRID as usize {
-                pushed |= visit(bx, y_offset, bz + 1);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + (bz + 1) * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if y_offset > 0 {
-                pushed |= visit(bx, y_offset - 1, bz);
-                if pushed {
-                    queue.push_back(((y_offset - 1) * CELLS + bz * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if y_offset + 1 < height as usize {
-                pushed |= visit(bx, y_offset + 1, bz);
-                if pushed {
-                    queue.push_back(((y_offset + 1) * CELLS + bz * 48 + bx) as u32);
-                }
-            }
-        }
-        queue.clear();
-        for (index, &value) in emission.iter().enumerate() {
-            if value > 0 {
-                block[index] = value;
-                queue.push_back(index as u32);
-            }
-        }
-        while let Some(packed) = queue.pop_front() {
-            let index = packed as usize;
-            let level = block[index];
-            if level <= 1 {
-                continue;
-            }
-            let next = level - 1;
-            let y_offset = index / CELLS;
-            let rem = index % CELLS;
-            let bz = rem / 48;
-            let bx = rem % 48;
-            let mut visit = |nx: usize, ny: usize, nz: usize| {
-                if ny >= height as usize {
-                    return false;
-                }
-                let neighbor = ny * CELLS + nz * 48 + nx;
-                if opaque[neighbor] || block[neighbor] >= next {
-                    return false;
-                }
-                block[neighbor] = next;
-                true
-            };
-            let mut pushed = false;
-            if bx > 0 {
-                pushed |= visit(bx - 1, y_offset, bz);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + bz * 48 + bx - 1) as u32);
-                    pushed = false;
-                }
-            }
-            if bx + 1 < GRID as usize {
-                pushed |= visit(bx + 1, y_offset, bz);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + bz * 48 + bx + 1) as u32);
-                    pushed = false;
-                }
-            }
-            if bz > 0 {
-                pushed |= visit(bx, y_offset, bz - 1);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + (bz - 1) * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if bz + 1 < GRID as usize {
-                pushed |= visit(bx, y_offset, bz + 1);
-                if pushed {
-                    queue.push_back((y_offset * CELLS + (bz + 1) * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if y_offset > 0 {
-                pushed |= visit(bx, y_offset - 1, bz);
-                if pushed {
-                    queue.push_back(((y_offset - 1) * CELLS + bz * 48 + bx) as u32);
-                    pushed = false;
-                }
-            }
-            if y_offset + 1 < height as usize {
-                pushed |= visit(bx, y_offset + 1, bz);
-                if pushed {
-                    queue.push_back(((y_offset + 1) * CELLS + bz * 48 + bx) as u32);
-                }
-            }
-        }
-        Self {
-            min_y,
-            height,
-            opaque,
-            sky,
-            block,
-        }
     }
 
-    #[inline]
-    fn index(&self, x: i32, y: i32, z: i32) -> usize {
-        ((y - self.min_y) as usize) * CELLS + ((z + 16) as usize) * 48 + (x + 16) as usize
+    fn spread_sky(&mut self, medium: &Medium) {
+        let mut open = vec![0usize; LAYER];
+        for (column, open) in open.iter_mut().enumerate() {
+            let mut row = self.height;
+            let mut wall_above = false;
+            while row > 0 {
+                let index = (row - 1) * LAYER + column;
+                let cell = self.cells[index] as usize;
+                if self.palette[cell].traits.dampening != 0
+                    || wall_above
+                    || medium.walls[cell] & 1 << 2 != 0
+                {
+                    break;
+                }
+                self.sky[index] = 15;
+                wall_above = medium.walls[cell] & 1 << 3 != 0;
+                row -= 1;
+            }
+            *open = row;
+        }
+        let mut buckets: [Vec<u32>; 16] = Default::default();
+        for column in 0..LAYER {
+            let (x, z) = (column % GRID, column / GRID);
+            let bottom = open[column];
+            let mut end = bottom + 1;
+            for (inside, neighbor) in [
+                (x > 0, column.wrapping_sub(1)),
+                (x + 1 < GRID, column + 1),
+                (z > 0, column.wrapping_sub(GRID)),
+                (z + 1 < GRID, column + GRID),
+            ] {
+                if inside {
+                    end = end.max(open[neighbor]);
+                }
+            }
+            for row in bottom..end.min(self.height) {
+                buckets[15].push((row * LAYER + column) as u32);
+            }
+        }
+        flood(&mut self.sky, &self.cells, medium, buckets);
     }
 
-    #[inline]
-    fn inside(&self, x: i32, y: i32, z: i32) -> bool {
+    fn spread_block(&mut self, medium: &Medium) {
+        if self.palette.iter().all(|cell| cell.emission == 0) {
+            return;
+        }
+        let mut buckets: [Vec<u32>; 16] = Default::default();
+        for (index, cell) in self.cells.iter().enumerate() {
+            let emission = self.palette[*cell as usize].emission.min(15);
+            if emission > 0 {
+                self.block[index] = emission;
+                buckets[emission as usize].push(index as u32);
+            }
+        }
+        flood(&mut self.block, &self.cells, medium, buckets);
+    }
+
+    fn index(&self, x: i32, y: i32, z: i32) -> Option<usize> {
+        let row = y - self.min_y;
+        ((-16..32).contains(&x) && (-16..32).contains(&z) && (0..self.height as i32).contains(&row))
+            .then(|| row as usize * LAYER + (z + 16) as usize * GRID + (x + 16) as usize)
+    }
+
+    pub(crate) fn top(&self) -> i32 {
+        self.min_y + self.height as i32 - 1
+    }
+
+    pub(crate) fn loaded(&self, x: i32, z: i32) -> bool {
         (-16..32).contains(&x)
             && (-16..32).contains(&z)
-            && y >= self.min_y
-            && y < self.min_y + self.height
+            && self.loaded[((z + 16) / 16 * 3 + (x + 16) / 16) as usize]
     }
 
-    pub(crate) fn opaque_at(&self, x: i32, y: i32, z: i32) -> bool {
-        if !self.inside(x, y, z) {
-            return false;
-        }
-        self.opaque[self.index(x, y, z)]
+    pub(crate) fn cell(&self, [x, y, z]: [i32; 3]) -> &Cell {
+        self.index(x, y, z).map_or(&Cell::AIR, |index| {
+            &self.palette[self.cells[index] as usize]
+        })
     }
 
-    pub(crate) fn levels(&self, x: i32, y: i32, z: i32) -> (u8, u8) {
-        if y >= self.min_y + self.height {
-            return (15, 0);
+    pub(crate) fn levels(&self, [x, y, z]: [i32; 3]) -> (u8, u8) {
+        match self.index(x, y, z) {
+            Some(index) if self.palette[self.cells[index] as usize].has(TRAIT_FULL_BRIGHT) => {
+                (15, 15)
+            }
+            Some(index) => (self.sky[index], self.block[index]),
+            None if y > self.top() => (15, 0),
+            None => (0, 0),
         }
-        if y < self.min_y || !self.inside(x, y, z) {
-            return (0, 0);
+    }
+}
+
+fn flood(levels: &mut [u8], cells: &[u16], medium: &Medium, mut buckets: [Vec<u32>; 16]) {
+    for level in (2..16u8).rev() {
+        for index in std::mem::take(&mut buckets[level as usize]) {
+            let index = index as usize;
+            if levels[index] != level {
+                continue;
+            }
+            let walls = medium.walls[cells[index] as usize];
+            let (x, z) = (index % GRID, index / GRID % GRID);
+            for (face, inside, neighbor) in [
+                (0, x + 1 < GRID, index + 1),
+                (1, x > 0, index.wrapping_sub(1)),
+                (2, index + LAYER < levels.len(), index + LAYER),
+                (3, index >= LAYER, index.wrapping_sub(LAYER)),
+                (4, z + 1 < GRID, index + GRID),
+                (5, z > 0, index.wrapping_sub(GRID)),
+            ] {
+                if !inside {
+                    continue;
+                }
+                let cell = cells[neighbor] as usize;
+                let next = level.saturating_sub(medium.loss[cell]);
+                if next <= levels[neighbor]
+                    || walls & 1 << face != 0
+                    || medium.walls[cell] & 1 << (face ^ 1) != 0
+                {
+                    continue;
+                }
+                levels[neighbor] = next;
+                if next > 1 {
+                    buckets[next as usize].push(neighbor as u32);
+                }
+            }
         }
-        let index = self.index(x, y, z);
-        (self.sky[index], self.block[index])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mcseedr_core::{BlockTraits, VoxelBlock, VoxelFluid};
+
+    struct Room(HashMap<[i32; 3], VoxelBlock>);
+
+    impl VoxelSource for Room {
+        fn chunk_origin(&self) -> (i64, i64) {
+            (0, 0)
+        }
+        fn min_y(&self) -> i32 {
+            0
+        }
+        fn height(&self) -> i32 {
+            24
+        }
+        fn voxel(&self, x: i32, y: i32, z: i32) -> Option<VoxelBlock> {
+            Some(self.0.get(&[x, y, z]).copied().unwrap_or(VoxelBlock::air()))
+        }
+    }
+
+    fn volume(blocks: HashMap<[i32; 3], VoxelBlock>) -> LightVolume {
+        let room = Room(blocks);
+        LightVolume::build(
+            &[None, None, None, None, Some(&room), None, None, None, None],
+            0,
+            24,
+            None,
+        )
+    }
+
+    #[test]
+    fn lightmap_follows_the_jar_curve() {
+        let day = Lightmap::default();
+        assert_eq!(day.color(1.0, 0.0), [1.0; 3]);
+        let cave = day.color(0.0, 0.0);
+        assert!(cave.iter().all(|value| (0.09..0.1).contains(value)));
+        let torch = day.color(0.0, 12.0 / 15.0);
+        assert!(torch[0] > torch[1] && torch[1] > torch[2]);
+        assert!(day.color(0.0, 1.0)[2] > 0.95);
+    }
+
+    #[test]
+    fn damping_and_half_walls_shape_the_light() {
+        let stone = VoxelBlock::untextured([128; 3], true, true, VoxelFluid::None);
+        let water = VoxelBlock::untextured([0, 0, 255], false, false, VoxelFluid::Water);
+        let slab = VoxelBlock {
+            traits: BlockTraits {
+                occlusion: 1 << 3,
+                ..BlockTraits::cube(false)
+            },
+            ..VoxelBlock::untextured([128; 3], false, false, VoxelFluid::None)
+        };
+        let mut lamp = stone;
+        lamp.emission = 15;
+        let mut blocks = HashMap::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                blocks.insert([x, 0, z], stone);
+                blocks.insert([x, 9, z], slab);
+                if x != 0 && x != 15 && z != 0 && z != 15 {
+                    for y in 12..16 {
+                        blocks.insert([x, y, z], water);
+                    }
+                }
+            }
+        }
+        blocks.insert([8, 4, 8], lamp);
+        let light = volume(blocks);
+        assert_eq!(light.levels([8, 20, 8]), (15, 0));
+        assert_eq!(light.levels([8, 15, 8]).0, 14);
+        assert_eq!(light.levels([8, 13, 8]).0, 12);
+        assert_eq!(light.levels([8, 9, 8]).0, 8);
+        assert_eq!(light.levels([8, 8, 8]).0, 7);
+        assert_eq!(light.levels([8, 4, 8]).1, 15);
+        assert_eq!(light.levels([8, 6, 8]).1, 13);
+        assert_eq!(light.levels([8, 8, 8]).1, 11);
+        assert_eq!(light.levels([8, 9, 8]).1, 0);
+        assert_eq!(light.levels([8, 0, 8]), (0, 0));
+        assert!(light.loaded(3, 3) && !light.loaded(-1, 3));
     }
 }

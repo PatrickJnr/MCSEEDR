@@ -1,7 +1,7 @@
 use crate::{BiomeEntry, BlockEntityEntry, BlockEntry, ChunkData, FluidKind, StructureLocation};
 use mcseedr_core::{
-    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, ModelQuad, Seed, SimpleEntity,
-    StructureKind,
+    BannerInfo, BannerPattern, BlockModel, BlockTraits, ChunkPos, Dimension, ModelOffset,
+    ModelQuad, NO_FACE, Seed, SimpleEntity, StructureKind,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 17;
-pub const MESH_CACHE_REVISION: u32 = 4;
+pub const CHUNK_CACHE_REVISION: u32 = 18;
+pub const MESH_CACHE_REVISION: u32 = 5;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
 const MESH_MAGIC: &[u8; 4] = b"MCM1";
@@ -694,6 +694,62 @@ impl<'a> Reader<'a> {
     }
 }
 
+const MODEL_OFFSETS: [ModelOffset; 5] = [
+    ModelOffset::None,
+    ModelOffset::Flat,
+    ModelOffset::FlatHalf,
+    ModelOffset::Tall,
+    ModelOffset::TallHalf,
+];
+
+fn encode_quads(writer: &mut Writer, quads: &[ModelQuad]) {
+    writer.u32(quads.len() as u32);
+    for quad in quads {
+        for value in quad
+            .corners
+            .as_flattened()
+            .iter()
+            .chain(quad.uv.as_flattened())
+        {
+            writer.f32(*value);
+        }
+        writer.u16(quad.tile);
+        writer.f32(quad.shade);
+        writer.u8(quad.dir);
+        writer.u8(quad.cull);
+        writer.u8(quad.emission);
+        writer.u8(quad.tint_index as u8);
+        writer.bool(quad.translucent);
+        writer.i16(quad.entity_slot);
+    }
+}
+
+fn decode_quads(reader: &mut Reader) -> Option<Vec<ModelQuad>> {
+    let count = reader.len(MAX_QUADS)?;
+    let mut quads = Vec::with_capacity(count.min(reader.remaining() / 64));
+    for _ in 0..count {
+        let mut quad = ModelQuad::default();
+        for value in quad
+            .corners
+            .as_flattened_mut()
+            .iter_mut()
+            .chain(quad.uv.as_flattened_mut())
+        {
+            *value = reader.f32().filter(|value| value.is_finite())?;
+        }
+        quad.tile = reader.u16()?;
+        quad.shade = reader.f32().filter(|shade| shade.is_finite())?;
+        quad.dir = reader.u8().filter(|dir| *dir < NO_FACE)?;
+        quad.cull = reader.u8().filter(|cull| *cull <= NO_FACE)?;
+        quad.emission = reader.u8()?;
+        quad.tint_index = reader.u8()? as i8;
+        quad.translucent = reader.bool()?;
+        quad.entity_slot = reader.i16()?;
+        quads.push(quad);
+    }
+    Some(quads)
+}
+
 fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
     let mut writer = Writer::new();
     writer.i64(chunk.position.x);
@@ -721,6 +777,8 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         for tile in block.face_tiles {
             writer.u16(tile);
         }
+        writer.u8(block.tinted);
+        writer.u16(block.overlay_tile);
         writer.u16(block.plant_tile);
         writer.bool(block.cactus);
         writer.u16(block.model_id);
@@ -730,6 +788,16 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.u8(block.layer);
         writer.u8(block.tint_kind);
         writer.rgb(block.fixed_tint);
+        let traits = block.traits;
+        writer.u8(traits.occlusion);
+        writer.u8(traits.dampening);
+        writer.u8(traits.fluid_level);
+        writer.u8(traits.flags);
+        writer.u16(traits.skip);
+        writer.u8(MODEL_OFFSETS
+            .iter()
+            .position(|offset| *offset == traits.offset)
+            .unwrap_or(0) as u8);
     }
     writer.u32(chunk.biome_quarts.len() as u32);
     for value in &chunk.biome_quarts {
@@ -751,23 +819,16 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
     }
     writer.u32(chunk.models.len() as u32);
     for model in &chunk.models {
-        writer.u32(model.quads.len() as u32);
-        for quad in &model.quads {
-            for corner in quad.corners {
-                for value in corner {
-                    writer.f32(value);
-                }
+        writer.bool(model.multipart);
+        writer.bool(model.ambient_occlusion);
+        encode_quads(&mut writer, &model.quads);
+        writer.u32(model.parts.len() as u32);
+        for options in &model.parts {
+            writer.u32(options.len() as u32);
+            for (weight, quads) in options {
+                writer.u32(*weight);
+                encode_quads(&mut writer, quads);
             }
-            writer.u16(quad.tile);
-            for uv in quad.uv {
-                writer.f32(uv[0]);
-                writer.f32(uv[1]);
-            }
-            writer.f32(quad.shade);
-            writer.u8(quad.anim);
-            writer.u8(quad.tint_index as u8);
-            writer.bool(quad.translucent);
-            writer.i16(quad.entity_slot);
         }
     }
     writer.u32(chunk.block_entities.len() as u32);
@@ -858,6 +919,8 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         for tile in &mut face_tiles {
             *tile = reader.u16()?;
         }
+        let tinted = reader.u8()?;
+        let overlay_tile = reader.u16()?;
         let plant_tile = reader.u16()?;
         let cactus = reader.bool()?;
         let model_id = reader.u16()?;
@@ -867,6 +930,14 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let layer = reader.u8()?;
         let tint_kind = reader.u8()?;
         let fixed_tint = reader.rgb()?;
+        let traits = BlockTraits {
+            occlusion: reader.u8()?,
+            dampening: reader.u8()?,
+            fluid_level: reader.u8()?,
+            flags: reader.u8()?,
+            skip: reader.u16()?,
+            offset: *MODEL_OFFSETS.get(reader.u8()? as usize)?,
+        };
         block_palette.push(BlockEntry {
             state,
             name,
@@ -876,6 +947,8 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             full_cube,
             fluid,
             face_tiles,
+            tinted,
+            overlay_tile,
             plant_tile,
             cactus,
             model_id,
@@ -885,6 +958,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             layer,
             tint_kind,
             fixed_tint,
+            traits,
         });
     }
     if blocks
@@ -935,47 +1009,25 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
     let models_len = reader.len(MAX_MODELS)?;
     let mut models = Vec::with_capacity(models_len.min(reader.remaining() / 4));
     for _ in 0..models_len {
-        let quad_count = reader.len(MAX_QUADS)?;
-        let mut quads = Vec::with_capacity(quad_count.min(reader.remaining() / 64));
-        for _ in 0..quad_count {
-            let mut corners = [[0.0f32; 3]; 4];
-            for corner in &mut corners {
-                for value in corner {
-                    *value = reader.f32()?;
-                    if !value.is_finite() {
-                        return None;
-                    }
-                }
+        let multipart = reader.bool()?;
+        let ambient_occlusion = reader.bool()?;
+        let quads = decode_quads(&mut reader)?;
+        let part_count = reader.len(MAX_QUADS)?;
+        let mut parts = Vec::with_capacity(part_count.min(reader.remaining() / 8));
+        for _ in 0..part_count {
+            let option_count = reader.len(MAX_QUADS)?;
+            let mut options = Vec::with_capacity(option_count.min(reader.remaining() / 8));
+            for _ in 0..option_count {
+                options.push((reader.u32()?, decode_quads(&mut reader)?));
             }
-            let tile = reader.u16()?;
-            let mut uv = [[0.0f32; 2]; 4];
-            for pair in &mut uv {
-                pair[0] = reader.f32()?;
-                pair[1] = reader.f32()?;
-                if !pair[0].is_finite() || !pair[1].is_finite() {
-                    return None;
-                }
-            }
-            let shade = reader.f32()?;
-            if !shade.is_finite() {
-                return None;
-            }
-            let anim = reader.u8()?;
-            let tint_index = reader.u8()? as i8;
-            let translucent = reader.bool()?;
-            let entity_slot = reader.i16()?;
-            quads.push(ModelQuad {
-                corners,
-                tile,
-                uv,
-                shade,
-                anim,
-                tint_index,
-                translucent,
-                entity_slot,
-            });
+            parts.push(options);
         }
-        models.push(Arc::new(BlockModel { quads }));
+        models.push(Arc::new(BlockModel {
+            quads,
+            parts,
+            multipart,
+            ambient_occlusion,
+        }));
     }
     let block_entities_len = reader.len(MAX_ENTRIES)?;
     let mut block_entities = Vec::with_capacity(block_entities_len.min(reader.remaining() / 12));

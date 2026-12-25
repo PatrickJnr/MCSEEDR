@@ -1,7 +1,7 @@
 use crate::camera::Camera;
 use crate::mesh::Vertex;
 use crate::raster::{RenderOptions, RgbaRenderResult, render_gpu_meshes_rgba};
-use crate::voxel::GpuChunkMesh;
+use crate::voxel::{GpuChunkMesh, quad, unit_byte};
 use mcseedr_core::AtlasImage;
 use std::io::Cursor;
 
@@ -351,32 +351,11 @@ fn push_part(mesh: &mut GpuChunkMesh, part: &Part, atlas_height: f32, yaw_cos: f
             };
             uvs[index] = [u, atlas_v];
         }
-        let shade = (face.shade * 255.0).round().clamp(0.0, 255.0) as u8;
-        let target = if part.overlay || part.cape {
-            &mut mesh.translucent
-        } else {
-            &mut mesh.opaque
+        let base = Vertex {
+            shade: [unit_byte(face.shade), 255, 0, 0],
+            ..Vertex::default()
         };
-        let base = target.vertices.len() as u32;
-        for index in 0..4 {
-            target.vertices.push(Vertex {
-                position: corners[index],
-                color: [shade, shade, shade, 255],
-                uv: uvs[index],
-                anim: 0.0,
-                light: 1.0,
-                glow: 0.0,
-                anim_pivot: [0.0; 3],
-                anim_parent: [0.0; 3],
-
-                anim_entity: [0.0; 4],
-
-                anim_params: [0.0; 4],
-            });
-        }
-        target
-            .indices
-            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        mesh.push(part.overlay || part.cape, quad(corners, uvs, base), false);
     }
 }
 
@@ -404,27 +383,10 @@ pub fn render_player(
         pixels[start..start + len].copy_from_slice(&cape.rgba[..len]);
     }
     let atlas = AtlasImage {
-        id: 0,
         width: 64,
         height: atlas_height,
         mip_levels: vec![pixels],
-        tile_size: 64,
-        cell_size: 64,
-        tile_cols: 64,
-        pad: 0,
-        tile_count: 1,
-        white_uv: [0.5, 0.5],
-        source: "player".to_string(),
-        texture_count: 1,
-        entity_mask: [0; 4],
-        entity_tall_mask: [0; 4],
-        equipment_mask: 0,
-        animations: Vec::new(),
-        layer_tiles: [0; 4],
-        end_sky: None,
-        fx: None,
-        clouds: None,
-        celestial: None,
+        ..AtlasImage::default()
     };
     let time = pose.time;
     let idle = pose.idle;
@@ -646,11 +608,7 @@ pub fn render_player(
     }
     let options = RenderOptions {
         background: [0, 0, 0],
-        fog_start: 0.0,
-        fog_end: 0.0,
-        near: 0.05,
-        exposure: 1.0,
         ..RenderOptions::default()
     };
-    render_gpu_meshes_rgba(&[mesh], camera, width, height, &options, Some(&atlas))
+    render_gpu_meshes_rgba(&[mesh], camera, width, height, &options, Some(&atlas), None)
 }

@@ -157,6 +157,7 @@ impl Section {
     }
 }
 
+#[derive(Clone)]
 pub struct ProtoChunk {
     pub x: i32,
     pub z: i32,

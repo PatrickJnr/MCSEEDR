@@ -328,34 +328,29 @@ fn client_jar_animation_frames_match_each_mcmeta() {
             "frame count for {stem}"
         );
         assert_eq!(loaded.interpolate, interpolate, "interpolate for {stem}");
-        let fluid_texture = matches!(
-            stem,
-            "water_still" | "water_flow" | "lava_still" | "lava_flow"
+        let frame_bytes = frame_width * frame_height * 4;
+        assert_eq!(
+            loaded.size,
+            [frame_width as u32, frame_height as u32],
+            "frame size for {stem}"
         );
         for (frame_index, (index, duration)) in sequence.iter().enumerate() {
             assert_eq!(
                 loaded.frame_ms[frame_index], *duration,
                 "frame time for {stem} frame {frame_index}"
             );
-            let col = index % columns;
-            let row = index / columns;
-            let ox = col * frame_width;
-            let oy = row * frame_height;
-            let mut expected = vec![0u8; 16 * 16 * 4];
-            for ty in 0..16usize {
-                for tx in 0..16usize {
-                    let sx = ox + (tx * frame_width / 16).min(frame_width - 1);
-                    let sy = oy + (ty * frame_height / 16).min(frame_height - 1);
-                    let src = (sy * width + sx) * 4;
-                    let dst = (ty * 16 + tx) * 4;
-                    expected[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
-                }
-            }
-            normalize_texture_alpha(&mut expected, fluid_texture, texture_keeps_alpha(stem));
-            assert_eq!(
-                loaded.frames[frame_index], expected,
-                "frame pixels for {stem} frame {frame_index}"
-            );
+            let ox = index % columns * frame_width;
+            let oy = index / columns * frame_height;
+            let same = loaded.frames[frame_index][..frame_bytes]
+                .chunks_exact(4)
+                .enumerate()
+                .all(|(texel, actual)| {
+                    let x = ox + texel % frame_width;
+                    let y = oy + texel / frame_width;
+                    let wanted = &pixels[(y * width + x) * 4..][..4];
+                    actual == wanted || (actual[3] == 0 && wanted[3] == 0)
+                });
+            assert!(same, "frame pixels for {stem} frame {frame_index}");
         }
         checked += 1;
         if !checked_names.contains(&stem) {
@@ -397,42 +392,43 @@ fn jar_fire_models_use_cross_planes_and_cutout_tiles() {
     ];
     let fire = textures.appearance_state("fire", &props);
     let model = fire.model.as_ref().expect("fire model");
-    assert_eq!(model.quads.len(), 40);
     let fire_tile = textures.tile("fire_0").expect("fire_0 tile");
     let fire_alt = textures.tile("fire_1").expect("fire_1 tile");
-    assert!(model.quads.iter().any(|quad| quad.tile == fire_tile));
-    assert!(model.quads.iter().any(|quad| quad.tile == fire_alt));
-    assert!(
+    let options = |model: &BlockModel| -> Vec<ModelQuad> {
         model
-            .quads
+            .parts
+            .iter()
+            .flatten()
+            .flat_map(|(_, quads)| quads.iter().copied())
+            .collect()
+    };
+    let quads = options(model);
+    assert_eq!(quads.len(), 40);
+    assert!(model.multipart && !model.ambient_occlusion);
+    assert!(quads.iter().any(|quad| quad.tile == fire_tile));
+    assert!(quads.iter().any(|quad| quad.tile == fire_alt));
+    assert!(
+        quads
             .iter()
             .all(|quad| quad.tile == fire_tile || quad.tile == fire_alt)
     );
-    assert!(model.quads.iter().all(|quad| quad.shade == 1.0));
-    assert!(model.quads.iter().all(|quad| {
+    assert!(quads.iter().all(|quad| quad.shade == 1.0));
+    assert!(quads.iter().all(|quad| {
         quad.uv == [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]]
             || quad.uv == [[1.0, 1.0], [0.0, 1.0], [0.0, 0.0], [1.0, 0.0]]
     }));
-    let min_y = model
-        .quads
+    let min_y = quads
         .iter()
         .flat_map(|quad| quad.corners.iter().map(|corner| corner[1]))
         .fold(f32::INFINITY, f32::min);
-    let max_y = model
-        .quads
+    let max_y = quads
         .iter()
         .flat_map(|quad| quad.corners.iter().map(|corner| corner[1]))
         .fold(f32::NEG_INFINITY, f32::max);
     assert!((min_y + 0.0207).abs() < 0.01);
     assert!((max_y - 1.4207).abs() < 0.01);
-    let tile = fire_tile as usize;
-    let cell = 24usize;
-    let pad = 4usize;
-    let size = 2048usize;
-    let col = tile % (size / cell);
-    let row = tile / (size / cell);
-    let ox = col * cell + pad;
-    let oy = row * cell + pad;
+    let (ox, oy) = textures.atlas.mapping().tile_origin(fire_tile);
+    let (ox, oy, size) = (ox as usize, oy as usize, textures.atlas.width as usize);
     let mut transparent = 0;
     for y in 0..16 {
         for x in 0..16 {
@@ -447,14 +443,14 @@ fn jar_fire_models_use_cross_planes_and_cutout_tiles() {
     assert_ne!(fire_tile, fire_1);
     let soul = textures.appearance_state("soul_fire", &props);
     let soul_model = soul.model.as_ref().expect("soul fire model");
-    assert_eq!(soul_model.quads.len(), 40);
+    let soul_quads = options(soul_model);
+    assert_eq!(soul_quads.len(), 40);
     let soul_tile = textures.tile("soul_fire_0").expect("soul_fire_0 tile");
     let soul_alt = textures.tile("soul_fire_1").expect("soul_fire_1 tile");
-    assert!(soul_model.quads.iter().any(|quad| quad.tile == soul_tile));
-    assert!(soul_model.quads.iter().any(|quad| quad.tile == soul_alt));
+    assert!(soul_quads.iter().any(|quad| quad.tile == soul_tile));
+    assert!(soul_quads.iter().any(|quad| quad.tile == soul_alt));
     assert!(
-        soul_model
-            .quads
+        soul_quads
             .iter()
             .all(|quad| quad.tile == soul_tile || quad.tile == soul_alt)
     );
@@ -614,7 +610,8 @@ fn jar_blockstates_resolve_non_cube_models() {
     );
     let chest_model = chest.model.as_ref().expect("chest model");
     assert_eq!(chest_model.quads.len(), 18);
-    assert!(chest_model.quads.iter().all(|quad| quad.entity_slot >= 98));
+    let chest_tile = textures.tile("entity/chest/normal").expect("chest tile");
+    assert!(chest_model.quads.iter().all(|quad| quad.tile == chest_tile));
     let sign =
         textures.appearance_state("oak_sign", &[("rotation", "0"), ("waterlogged", "false")]);
     assert!(sign.model.as_ref().is_some_and(|model| !model.is_empty()));
@@ -634,9 +631,6 @@ fn jar_blockstates_resolve_non_cube_models() {
     );
     assert!(banner.model.is_none());
     assert!(!banner.cube);
-    assert_eq!(special_boxes("chest", 1).unwrap().len(), 3);
-    assert!(special_boxes("white_banner", 1).is_none());
-    assert_eq!(special_boxes("oak_wall_sign", 1).unwrap().len(), 1);
     let mystery = textures.appearance_state("unregistered_test_block", &[]);
     assert!(mystery.cube);
 }
@@ -851,21 +845,56 @@ fn real_jar_required_block_models_cover_versions() {
         );
         assert!(!banner.cube);
         assert!(banner.model.is_none());
-        let glass = textures.appearance_state("glass", &[]);
-        assert!(
-            glass
-                .model
-                .as_ref()
-                .is_some_and(|model| model.quads.iter().all(|quad| quad.translucent))
+        for (block, translucent) in [
+            ("glass", version == "26.3"),
+            ("oak_leaves", false),
+            ("ice", true),
+            ("red_stained_glass", true),
+            ("slime_block", true),
+        ] {
+            let model = textures.appearance_state(block, &[]).model;
+            let model = model.unwrap_or_else(|| panic!("{version} {block} model"));
+            assert!(
+                model
+                    .quads
+                    .iter()
+                    .all(|quad| quad.translucent == translucent),
+                "{version} {block}"
+            );
+        }
+        let grass = textures.appearance_state("grass_block", &[("snowy", "false")]);
+        let grass = grass.model.expect("grass block model");
+        assert_eq!(grass.parts[0].len(), 4, "{version} grass turns");
+        assert!(grass.ambient_occlusion);
+        assert_eq!(
+            grass
+                .quads
+                .iter()
+                .filter(|quad| quad.tint_index == 0)
+                .count(),
+            5
         );
-        let ice = textures.appearance_state("ice", &[]);
-        assert!(
-            ice.cube
-                || ice
-                    .model
-                    .as_ref()
-                    .is_some_and(|model| model.quads.iter().all(|quad| !quad.translucent))
-        );
+        for block in ["kelp_plant", "seagrass"] {
+            let model = textures.appearance_state(block, &[]).model;
+            assert!(
+                model.is_some_and(|model| !model.is_empty()),
+                "{version} {block}"
+            );
+        }
+        for (block, props) in [
+            ("oak_sign", vec![("rotation", "4")]),
+            ("oak_wall_sign", vec![("facing", "west")]),
+            ("red_bed", vec![("facing", "south"), ("part", "foot")]),
+            ("chest", vec![("facing", "west"), ("type", "left")]),
+            ("skeleton_skull", vec![("rotation", "0")]),
+            ("shulker_box", vec![("facing", "up")]),
+        ] {
+            let model = textures.appearance_state(block, &props).model;
+            assert!(
+                model.is_some_and(|model| model.quads.len() >= 6),
+                "{version} {block}"
+            );
+        }
         let stairs = textures.appearance_state(
             "oak_stairs",
             &[
@@ -957,7 +986,11 @@ fn end_portal_and_gateway_use_jar_fx_layers_only() {
         assert_eq!(state.face_tiles, [0; 6]);
         assert!(state.model.is_none());
     }
-    let fx = textures.atlas.fx.as_ref().expect("jar end portal texture");
+    let fx = textures
+        .atlas
+        .end_portal
+        .as_ref()
+        .expect("jar end portal texture");
     assert_eq!((fx.width, fx.height), (256, 256));
     let sky = textures
         .atlas

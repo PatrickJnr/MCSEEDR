@@ -121,11 +121,16 @@ fn item_definition_model(value: &Value) -> Option<&str> {
     }
 }
 
-pub(super) struct AnimationFrames {
-    frames: Vec<Vec<u8>>,
-    frame_ms: Vec<u32>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Sprite {
+    pub(super) tile: u16,
+    pub(super) size: [u32; 2],
+}
+
+struct FrameLayout {
+    size: [usize; 2],
+    sequence: Vec<(usize, u32)>,
     interpolate: bool,
-    total_ms: u32,
 }
 
 #[derive(Clone, Default)]
@@ -137,16 +142,18 @@ pub(super) struct RawModel {
     pub(super) cross: bool,
     pub(super) tinted_cross: bool,
     pub(super) leaves: bool,
-    pub(super) translucent: bool,
+    pub(super) forced_translucent: HashSet<String>,
+    pub(super) ambient_occlusion: Option<bool>,
 }
 
 pub(super) struct Builder {
     asset_root: Root,
     model_root: Option<Root>,
     overrides: Vec<Root>,
-    atlas: Vec<u8>,
+    levels: Vec<Vec<u8>>,
+    used: Vec<bool>,
     next_tile: u32,
-    tiles: HashMap<String, u16>,
+    sprites: HashMap<String, Sprite>,
     appearances: HashMap<String, BlockAppearance>,
     blockstates: HashMap<String, Value>,
     model_cache: HashMap<String, Option<RawModel>>,
@@ -174,9 +181,12 @@ impl Builder {
             asset_root,
             model_root: model_source,
             overrides: roots,
-            atlas: vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize],
-            next_tile: 1,
-            tiles: HashMap::new(),
+            levels: (0..ATLAS_MIP_LEVELS)
+                .map(|level| vec![0u8; ((ATLAS_SIZE >> level).pow(2) * 4) as usize])
+                .collect(),
+            used: vec![false; (ATLAS_TILE_COLS * EQUIPMENT_ATLAS_BASE_Y / ATLAS_CELL) as usize],
+            next_tile: 0,
+            sprites: HashMap::new(),
             appearances: HashMap::new(),
             blockstates: HashMap::new(),
             model_cache: HashMap::new(),
@@ -250,7 +260,17 @@ impl Builder {
         self.grass_colormap = self.load_colormap("grass");
         self.foliage_colormap = self.load_colormap("foliage");
         self.dry_foliage_colormap = self.load_colormap("dry_foliage");
-        self.fill_tile(0, &[255u8; TILE_SIZE as usize * TILE_SIZE as usize * 4]);
+        let white = Image {
+            width: TILE_SIZE as usize,
+            height: TILE_SIZE as usize,
+            rgba: vec![255; (TILE_SIZE * TILE_SIZE * 4) as usize],
+        };
+        self.place_sprite(&mip_chain(
+            white,
+            MipStrategy::Mean,
+            0.0,
+            ATLAS_MIP_LEVELS as usize,
+        ))?;
         let states = self.list_blockstates();
         self.has_models = !states.is_empty();
         if self.has_models {
@@ -280,6 +300,9 @@ impl Builder {
                 self.preload_model_tiles(raw);
             }
             for block in &states {
+                for name in block_entity_textures(block) {
+                    let _ = self.tile_for_texture(&name);
+                }
                 let appearance = self.resolve_block(block);
                 if appearance != BlockAppearance::default() {
                     self.appearances.insert(block.clone(), appearance);
@@ -307,30 +330,6 @@ impl Builder {
                 );
             }
         }
-        for name in [
-            "env_sun",
-            "env_end_sky",
-            "env_end_flash",
-            "env_end_portal",
-            "env_end_gateway_beam",
-            "env_beacon_beam",
-            "env_conduit_wind",
-            "env_campfire_fire",
-            "env_smoke",
-            "env_rain",
-            "env_snow",
-            "env_clouds",
-            "env_moon_new_moon",
-            "env_moon_waxing_crescent",
-            "env_moon_first_quarter",
-            "env_moon_waxing_gibbous",
-            "env_moon_full_moon",
-            "env_moon_waning_gibbous",
-            "env_moon_third_quarter",
-            "env_moon_waning_crescent",
-        ] {
-            let _ = self.tile_for_texture(name);
-        }
         if self.next_tile <= 1 {
             return None;
         }
@@ -355,79 +354,30 @@ impl Builder {
         ]
         .iter()
         .find_map(|path| self.read_entity_png(path));
-        let end_sky = self
-            .read_texture_png("env_end_sky")
-            .and_then(|bytes| decode_png_raw(&bytes))
-            .map(|(width, height, rgba)| DetailTexture {
-                width: width as u32,
-                height: height as u32,
-                rgba,
-            });
-        let fx = self
-            .read_texture_png("env_end_portal")
-            .and_then(|bytes| decode_png_raw(&bytes))
-            .map(|(width, height, rgba)| DetailTexture {
-                width: width as u32,
-                height: height as u32,
-                rgba,
-            });
-        let clouds = self
-            .read_texture_png("env_clouds")
-            .and_then(|bytes| decode_png_raw(&bytes))
-            .map(|(width, height, rgba)| DetailTexture {
-                width: width as u32,
-                height: height as u32,
-                rgba,
-            });
-        let mut celestial_rgba = Vec::new();
-        let mut push_celestial = |name: &str| {
-            let pixels = self
-                .read_texture_png(name)
-                .and_then(|bytes| decode_png_raw(&bytes))
-                .filter(|(width, height, rgba)| {
-                    *width == 32 && *height == 32 && rgba.len() >= 32 * 32 * 4
-                })
-                .map(|(_, _, rgba)| rgba[..32 * 32 * 4].to_vec())
-                .unwrap_or_else(|| vec![0u8; 32 * 32 * 4]);
-            celestial_rgba.extend_from_slice(&pixels);
-        };
-        push_celestial("env_sun");
-        for name in [
-            "env_moon_full_moon",
-            "env_moon_waning_gibbous",
-            "env_moon_third_quarter",
-            "env_moon_waning_crescent",
-            "env_moon_new_moon",
-            "env_moon_waxing_crescent",
-            "env_moon_first_quarter",
-            "env_moon_waxing_gibbous",
-        ] {
-            push_celestial(name);
-        }
-        let celestial = DetailTexture {
-            width: 32,
-            height: 32 * 9,
-            rgba: celestial_rgba,
-        };
-        let mip_levels = build_mip_levels(&self.atlas, ATLAS_SIZE);
+        let detail = |names: &[&str]| self.jar_image(names).map(DetailTexture::from);
+        let end_sky = detail(&["environment/end_sky", "misc/tunnel"]);
+        let end_portal = detail(&[
+            "entity/end_portal/end_portal",
+            "entity/end_portal",
+            "misc/particlefield",
+        ]);
+        let clouds = detail(&["environment/clouds"]);
+        let environment = Some(self.environment_sheet());
         let white_u = (ATLAS_PAD as f32 + TILE_SIZE as f32 * 0.5) / ATLAS_SIZE as f32;
         let white_v = white_u;
-        let layer_tiles = [
-            self.tile_for_texture("env_end_gateway_beam").unwrap_or(0),
-            self.tile_for_texture("env_beacon_beam").unwrap_or(0),
-            self.tile_for_texture("env_conduit_wind").unwrap_or(0),
-            self.tile_for_texture("env_smoke").unwrap_or(0),
-        ];
+        let flow_tiles = ["water_flow", "lava_flow", "water_overlay"]
+            .map(|name| self.tile_for_texture(name).unwrap_or(0));
+        self.fill_sheet_levels();
         let atlas = AtlasImage {
             id: NEXT_ATLAS_ID.fetch_add(1, Ordering::Relaxed),
             width: ATLAS_SIZE,
             height: ATLAS_SIZE,
-            mip_levels,
+            mip_levels: std::mem::take(&mut self.levels),
             tile_size: TILE_SIZE,
             cell_size: ATLAS_CELL,
-            tile_cols: 2048 / ATLAS_CELL,
+            tile_cols: ATLAS_TILE_COLS,
             pad: ATLAS_PAD,
-            tile_count: self.next_tile,
+            tile_count: self.used.iter().filter(|used| **used).count() as u32,
             white_uv: [white_u, white_v],
             source: self.source.clone(),
             texture_count: self.texture_count,
@@ -435,11 +385,11 @@ impl Builder {
             entity_tall_mask,
             equipment_mask,
             animations: std::mem::take(&mut self.animations),
-            layer_tiles,
+            flow_tiles,
             end_sky,
-            fx,
+            end_portal,
             clouds,
-            celestial: Some(celestial),
+            environment,
         };
         let textures = Arc::new(BlockTextures {
             atlas,
@@ -449,7 +399,7 @@ impl Builder {
             item_models: std::mem::take(&mut self.item_models),
             item_pull_models: std::mem::take(&mut self.item_pull_models),
             item_charge_models: std::mem::take(&mut self.item_charge_models),
-            tiles: self.tiles.clone(),
+            sprites: std::mem::take(&mut self.sprites),
             state_cache: Mutex::new(HashMap::new()),
             source: self.source.clone(),
             texture_count: self.texture_count,
@@ -638,32 +588,9 @@ impl Builder {
     }
 
     fn resolve_block(&mut self, block: &str) -> BlockAppearance {
-        if block == "seagrass"
-            && let Some(tile) = self.tile_for_texture("seagrass")
-        {
-            return BlockAppearance {
-                face_tiles: [0; 6],
-                plant_tile: tile,
-                cube: false,
-            };
-        }
         let Some(model_ref) = self.blockstate_model(block) else {
             return self.fallback_block(block);
         };
-        if block == "tall_seagrass" {
-            let texture = if model_ref.contains("top") {
-                "tall_seagrass_top"
-            } else {
-                "tall_seagrass_bottom"
-            };
-            if let Some(tile) = self.tile_for_texture(texture) {
-                return BlockAppearance {
-                    face_tiles: [0; 6],
-                    plant_tile: tile,
-                    cube: false,
-                };
-            }
-        }
         let Some(model) = self.model(&model_ref) else {
             return self.fallback_block(block);
         };
@@ -813,13 +740,13 @@ impl Builder {
             ];
             for key in preferred {
                 if let Some(value) = variants.get(key)
-                    && let Some(model) = pick_model(value)
+                    && let Some(model) = first_model(value)
                 {
                     return Some(model);
                 }
             }
             for (_, value) in variants {
-                if let Some(model) = pick_model(value) {
+                if let Some(model) = first_model(value) {
                     return Some(model);
                 }
             }
@@ -827,7 +754,7 @@ impl Builder {
         if let Some(parts) = json.get("multipart").and_then(Value::as_array) {
             for part in parts {
                 if let Some(apply) = part.get("apply")
-                    && let Some(model) = pick_model(apply)
+                    && let Some(model) = first_model(apply)
                 {
                     return Some(model);
                 }
@@ -872,7 +799,9 @@ impl Builder {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
                 {
-                    raw.translucent = true;
+                    raw.forced_translucent.insert(key.clone());
+                } else {
+                    raw.forced_translucent.remove(key);
                 }
                 let text = value.as_str().map(str::to_string).or_else(|| {
                     value
@@ -884,6 +813,9 @@ impl Builder {
                     raw.textures.insert(key.clone(), text);
                 }
             }
+        }
+        if let Some(enabled) = json.get("ambientocclusion").and_then(Value::as_bool) {
+            raw.ambient_occlusion = Some(enabled);
         }
         if let Some(elements) = json.get("elements").and_then(Value::as_array) {
             raw.elements = Some(elements.clone());
@@ -931,15 +863,6 @@ impl Builder {
     }
 
     fn read_mcmeta(&self, name: &str) -> Option<Value> {
-        if let Some(env) = environment_texture_path(name) {
-            let rels = [
-                format!("assets/minecraft/textures/{env}.png.mcmeta"),
-                format!("textures/{env}.png.mcmeta"),
-                format!("{env}.png.mcmeta"),
-            ];
-            let bytes = self.read_asset_rel(&rels)?;
-            return serde_json::from_slice(&bytes).ok();
-        }
         let rels = [
             format!("assets/minecraft/textures/block/{name}.png.mcmeta"),
             format!("assets/minecraft/textures/blocks/{name}.png.mcmeta"),
@@ -952,157 +875,108 @@ impl Builder {
         serde_json::from_slice(&bytes).ok()
     }
 
-    fn load_animation_frames(&self, name: &str) -> Option<AnimationFrames> {
-        let meta = self.read_mcmeta(name)?;
-        let animation = meta.get("animation")?.as_object()?;
-        let bytes = self.read_texture_png(name)?;
-        let (width, height, pixels) = decode_png_raw(&bytes)?;
-        if width == 0 || height == 0 {
-            return None;
-        }
-        let frame_width = animation
-            .get("width")
-            .and_then(Value::as_u64)
-            .map(|value| value as usize)
-            .unwrap_or(width)
-            .clamp(1, width);
-        let frame_height = animation
-            .get("height")
-            .and_then(Value::as_u64)
-            .map(|value| value as usize)
-            .unwrap_or(frame_width)
-            .clamp(1, height);
-        let columns = (width / frame_width).max(1);
-        let rows = (height / frame_height).max(1);
-        let frame_count = columns * rows;
-        if frame_count <= 1 {
-            return None;
-        }
-        let frametime = animation
-            .get("frametime")
-            .and_then(Value::as_u64)
-            .unwrap_or(1)
-            .max(1)
-            .saturating_mul(50) as u32;
-        let interpolate = animation
-            .get("interpolate")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let mut sequence: Vec<(usize, u32)> = Vec::new();
-        if let Some(frames) = animation.get("frames").and_then(Value::as_array) {
-            for entry in frames {
-                if let Some(index) = entry.as_u64() {
-                    sequence.push(((index as usize) % frame_count, frametime));
-                } else if let Some(object) = entry.as_object() {
-                    let index = object.get("index").and_then(Value::as_u64).unwrap_or(0) as usize
-                        % frame_count;
-                    let time = object
-                        .get("time")
-                        .and_then(Value::as_u64)
-                        .map(|value| value.max(1).saturating_mul(50) as u32)
-                        .unwrap_or(frametime);
-                    sequence.push((index, time));
-                }
-            }
-        }
-        if sequence.is_empty() {
-            sequence = (0..frame_count).map(|index| (index, frametime)).collect();
-        }
-        let fluid_texture = matches!(
-            name,
-            "water_still" | "water_flow" | "lava_still" | "lava_flow"
-        );
-        let mut frames = Vec::with_capacity(sequence.len());
-        let mut frame_ms = Vec::with_capacity(sequence.len());
-        let mut total_ms = 0u32;
-        for (index, duration) in sequence {
-            let col = index % columns;
-            let row = index / columns;
-            let ox = col * frame_width;
-            let oy = row * frame_height;
-            let mut out = vec![0u8; TILE_SIZE as usize * TILE_SIZE as usize * 4];
-            for ty in 0..TILE_SIZE as usize {
-                for tx in 0..TILE_SIZE as usize {
-                    let sx = ox + ((tx * frame_width / TILE_SIZE as usize).min(frame_width - 1));
-                    let sy = oy + ((ty * frame_height / TILE_SIZE as usize).min(frame_height - 1));
-                    let src = (sy * width + sx) * 4;
-                    let dst = (ty * TILE_SIZE as usize + tx) * 4;
-                    out[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
-                }
-            }
-            normalize_texture_alpha(&mut out, fluid_texture, texture_keeps_alpha(name));
-            frames.push(out);
-            frame_ms.push(duration);
-            total_ms = total_ms.saturating_add(duration);
-        }
-        if total_ms == 0 {
-            return None;
-        }
-        Some(AnimationFrames {
-            frames,
-            frame_ms,
-            interpolate,
-            total_ms,
-        })
+    fn tile_for_texture(&mut self, name: &str) -> Option<u16> {
+        self.sprite(name).map(|sprite| sprite.tile)
     }
 
-    fn tile_for_texture(&mut self, name: &str) -> Option<u16> {
+    fn sprite(&mut self, name: &str) -> Option<Sprite> {
         let cleaned = normalize_texture_name(name);
         if cleaned.is_empty() {
             return None;
         }
-        if let Some(tile) = self.tiles.get(&cleaned) {
-            return Some(*tile);
+        if let Some(sprite) = self.sprites.get(&cleaned) {
+            return Some(*sprite);
         }
-        let animation = self.load_animation_frames(&cleaned);
-        let pixels = match &animation {
-            Some(animation) => animation.frames[0].clone(),
-            None => self.load_texture_pixels(&cleaned)?,
+        let mut sheet = self.load_sheet(&cleaned)?;
+        let meta = self.read_mcmeta(&cleaned).unwrap_or(Value::Null);
+        let mut layout = frame_layout(&meta, sheet.width, sheet.height);
+        let sheet_side = cleaned.starts_with("entity/");
+        let fits = |side: usize| matches!(side, 16 | 32 | 48 | 64) || side == 256 && sheet_side;
+        if !layout.size.into_iter().all(fits) {
+            sheet = shrink_frames(&sheet, &mut layout);
+        }
+        let mip = meta.get("texture");
+        let strategy = mip
+            .and_then(|mip| mip.get("mipmap_strategy"))
+            .and_then(Value::as_str)
+            .map_or(MipStrategy::Auto, MipStrategy::from_name);
+        let bias = mip
+            .and_then(|mip| mip.get("alpha_cutoff_bias"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        let levels = ATLAS_MIP_LEVELS as usize;
+        let mut chain = mip_chain(sheet, strategy, bias, levels);
+        let sprite = match self.place_sprite(&frame_chain(&chain, &layout, 0)) {
+            Some(sprite) => sprite,
+            None => {
+                let small = shrink_frames(&chain[0], &mut layout);
+                chain = mip_chain(small, strategy, bias, levels);
+                self.place_sprite(&frame_chain(&chain, &layout, 0))?
+            }
         };
-        let tile = self.next_tile;
-        let cell = ATLAS_CELL;
-        let cols = 2048 / cell;
-        let max_tiles = cols * (ENTITY_ATLAS_BASE_Y / cell);
-        if tile >= max_tiles {
-            return None;
-        }
-        self.fill_tile(tile, &pixels);
-        if let Some(animation) = animation {
+        if layout.sequence.len() > 1 {
             self.animations.push(AtlasAnimation {
-                tile: tile as u16,
-                frames: animation.frames,
-                frame_ms: animation.frame_ms,
-                interpolate: animation.interpolate,
-                total_ms: animation.total_ms,
+                tile: sprite.tile,
+                size: sprite.size,
+                frames: (0..layout.sequence.len())
+                    .map(|frame| {
+                        frame_chain(&chain, &layout, frame)
+                            .into_iter()
+                            .flat_map(|image| image.rgba)
+                            .collect()
+                    })
+                    .collect(),
+                frame_ms: layout.sequence.iter().map(|(_, time)| *time).collect(),
+                interpolate: layout.interpolate,
+                total_ms: layout.sequence.iter().map(|(_, time)| *time).sum(),
             });
         }
-        self.tiles.insert(cleaned, tile as u16);
-        self.next_tile += 1;
+        self.sprites.insert(cleaned, sprite);
         self.texture_count += 1;
-        Some(tile as u16)
+        Some(sprite)
+    }
+
+    fn place_sprite(&mut self, chain: &[Image]) -> Option<Sprite> {
+        let size = [chain[0].width as u32, chain[0].height as u32];
+        let [wide, tall] = size.map(|side| side.div_ceil(TILE_SIZE));
+        let single = wide * tall == 1;
+        let cells = |tile: u32| {
+            (0..tall)
+                .flat_map(move |row| (0..wide).map(move |col| tile + row * ATLAS_TILE_COLS + col))
+        };
+        let count = self.used.len() as u32;
+        let tile = (if single { self.next_tile } else { 0 }..count).find(|tile| {
+            tile % ATLAS_TILE_COLS + wide <= ATLAS_TILE_COLS
+                && tile + (tall - 1) * ATLAS_TILE_COLS < count
+                && cells(*tile).all(|cell| !self.used[cell as usize])
+        })?;
+        for cell in cells(tile) {
+            self.used[cell as usize] = true;
+        }
+        if single {
+            self.next_tile = tile + 1;
+        }
+        for (level, image) in chain.iter().enumerate() {
+            let stride = (ATLAS_SIZE >> level) as usize;
+            let cell = (ATLAS_CELL >> level) as usize;
+            let origin_x = (tile % ATLAS_TILE_COLS) as usize * cell;
+            let origin_y = (tile / ATLAS_TILE_COLS) as usize * cell;
+            let source = |pixel, side| atlas_source_texel(level as u32, pixel, side);
+            for y in 0..cell * tall as usize {
+                for x in 0..cell * wide as usize {
+                    let pixel = image.pixel(source(x, image.width), source(y, image.height));
+                    let dst = ((origin_y + y) * stride + origin_x + x) * 4;
+                    self.levels[level][dst..dst + 4].copy_from_slice(&pixel);
+                }
+            }
+        }
+        Some(Sprite {
+            tile: tile as u16,
+            size,
+        })
     }
 
     fn read_texture_png(&self, name: &str) -> Option<Vec<u8>> {
-        if let Some(env) = environment_texture_path(name) {
-            let rels = [
-                format!("assets/minecraft/textures/{env}.png"),
-                format!("textures/{env}.png"),
-                format!("{env}.png"),
-            ];
-            for root in &self.overrides {
-                for rel in &rels {
-                    if let Some(data) = root.read(rel) {
-                        return Some(data);
-                    }
-                }
-            }
-            for rel in &rels {
-                if let Some(data) = self.asset_root.read(rel) {
-                    return Some(data);
-                }
-            }
-            return None;
-        }
         let rels = if let Some(item) = name.strip_prefix("item/") {
             vec![
                 format!("assets/minecraft/textures/item/{item}.png"),
@@ -1146,46 +1020,135 @@ impl Builder {
         None
     }
 
-    fn load_texture_pixels(&mut self, name: &str) -> Option<Vec<u8>> {
-        let mut pixels = if name == "grass_side" {
-            let base = self.decode_texture(name);
-            let overlay = self.decode_texture("grass_side_overlay");
-            match (base, overlay) {
-                (Some(mut base), Some(overlay)) => {
-                    for index in 0..TILE_SIZE as usize * TILE_SIZE as usize {
-                        let alpha = overlay[index * 4 + 3] as f32 / 255.0;
-                        if alpha <= 0.0 {
-                            continue;
-                        }
-                        for channel in 0..3 {
-                            let tinted = overlay[index * 4 + channel] as f32
-                                * DEFAULT_GRASS_TINT[channel] as f32
-                                / 255.0;
-                            base[index * 4 + channel] =
-                                (base[index * 4 + channel] as f32 * (1.0 - alpha) + tinted * alpha)
-                                    .round()
-                                    .clamp(0.0, 255.0) as u8;
-                        }
-                    }
-                    base
-                }
-                (Some(base), None) => base,
-                (None, _) => self.decode_texture(name)?,
-            }
-        } else {
-            self.decode_texture(name)?
+    fn jar_image(&self, names: &[&str]) -> Option<Image> {
+        let read = |root: &Root| {
+            names.iter().find_map(|name| {
+                ["assets/minecraft/textures/", "textures/", ""]
+                    .iter()
+                    .find_map(|base| root.read(&format!("{base}{name}.png")))
+            })
         };
-        let fluid_texture = matches!(
-            name,
-            "water_still" | "water_flow" | "lava_still" | "lava_flow"
-        );
-        normalize_texture_alpha(&mut pixels, fluid_texture, texture_keeps_alpha(name));
-        Some(pixels)
+        let bytes = self
+            .overrides
+            .iter()
+            .chain([&self.asset_root])
+            .find_map(read)?;
+        let (width, height, rgba) = decode_png_raw(&bytes)?;
+        Some(Image {
+            width,
+            height,
+            rgba,
+        })
     }
 
-    fn decode_texture(&self, name: &str) -> Option<Vec<u8>> {
-        let bytes = self.read_texture_png(name)?;
-        decode_png(&bytes, TILE_SIZE as usize)
+    fn environment_sheet(&self) -> DetailTexture {
+        let (width, height) = (224, 288);
+        let mut rgba = vec![0u8; width * height * 4];
+        let mut paste = |image: Option<Image>, [x, y, w, h]: [usize; 4]| {
+            let Some(image) = image.map(|image| image.resampled(w, h)) else {
+                return;
+            };
+            for (row, line) in image.rgba.chunks_exact(w * 4).enumerate() {
+                let start = ((y + row) * width + x) * 4;
+                rgba[start..start + w * 4].copy_from_slice(line);
+            }
+        };
+        let sun = [
+            "environment/celestial/sun",
+            "environment/sun",
+            "terrain/sun",
+        ];
+        paste(self.jar_image(&sun), [0, 0, 32, 32]);
+        let phases = self.jar_image(&["environment/moon_phases", "terrain/moon_phases"]);
+        for (index, name) in MOON_PHASES.iter().enumerate() {
+            let own = self.jar_image(&[&format!("environment/celestial/moon/{name}")]);
+            let cell = || {
+                let sheet = phases.as_ref()?;
+                let (w, h) = (sheet.width / 4, sheet.height / 2);
+                Some(sheet.crop(index % 4 * w, index / 4 * h, w, h))
+            };
+            let moon = own
+                .or_else(cell)
+                .or_else(|| self.jar_image(&["terrain/moon"]));
+            paste(moon, [0, 32 + index * 32, 32, 32]);
+        }
+        paste(self.jar_image(&["environment/rain"]), [32, 0, 64, 256]);
+        paste(self.jar_image(&["environment/snow"]), [96, 0, 64, 256]);
+        let flash = self.jar_image(&["environment/celestial/end_flash"]);
+        paste(flash, [160, 0, 64, 64]);
+        DetailTexture {
+            width: width as u32,
+            height: height as u32,
+            rgba,
+        }
+    }
+
+    fn load_sheet(&self, name: &str) -> Option<Image> {
+        let read = |name: &str| {
+            let (width, height, rgba) = decode_png_raw(&self.read_texture_png(name)?)?;
+            Some(Image {
+                width,
+                height,
+                rgba,
+            })
+        };
+        let mut image = read(name)?;
+        if name == "grass_side"
+            && !self.has_models
+            && let Some(overlay) = read("grass_side_overlay")
+            && overlay.rgba.len() == image.rgba.len()
+        {
+            for (base, over) in image
+                .rgba
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(overlay.rgba.as_chunks::<4>().0)
+            {
+                let alpha = f32::from(over[3]) / 255.0;
+                for channel in 0..3 {
+                    let tinted =
+                        f32::from(over[channel]) * f32::from(DEFAULT_GRASS_TINT[channel]) / 255.0;
+                    base[channel] =
+                        (f32::from(base[channel]) * (1.0 - alpha) + tinted * alpha).round() as u8;
+                }
+            }
+        }
+        if drawn_without_blending(name) {
+            for pixel in image.rgba.as_chunks_mut::<4>().0 {
+                pixel[3] = if pixel[3] < 26 { 0 } else { 255 };
+            }
+        }
+        Some(image)
+    }
+
+    fn blit_sheet(&mut self, x: usize, y: usize, size: usize, pixels: &[u8]) {
+        for row in 0..size {
+            let dst = ((y + row) * ATLAS_SIZE as usize + x) * 4;
+            let src = row * size * 4;
+            self.levels[0][dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
+        }
+    }
+
+    fn fill_sheet_levels(&mut self) {
+        for level in 1..self.levels.len() {
+            let (upper, lower) = self.levels.split_at_mut(level);
+            let (previous, next) = (&upper[level - 1], &mut lower[0]);
+            let stride = (ATLAS_SIZE >> level) as usize;
+            for y in (EQUIPMENT_ATLAS_BASE_Y >> level) as usize..stride {
+                for x in 0..stride {
+                    let at = |dx, dy| ((y * 2 + dy) * stride * 2 + x * 2 + dx) * 4;
+                    let corners = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+                    for channel in 0..4 {
+                        let sum: u32 = corners
+                            .iter()
+                            .map(|corner| u32::from(previous[corner + channel]))
+                            .sum();
+                        next[(y * stride + x) * 4 + channel] = (sum / 4) as u8;
+                    }
+                }
+            }
+        }
     }
 
     fn read_entity_png(&self, rel: &str) -> Option<Vec<u8>> {
@@ -1249,11 +1212,7 @@ impl Builder {
             }
             let origin_x = (slot % 32) * size;
             let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
             mask[slot / 128] |= 1u128 << (slot % 128);
             if height > 32 {
                 tall_mask[slot / 128] |= 1u128 << (slot % 128);
@@ -1268,11 +1227,7 @@ impl Builder {
             };
             let origin_x = (slot as usize % 32) * size;
             let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot as usize / 32) * size;
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
             mask[slot as usize / 128] |= 1u128 << (slot % 128);
         }
         for (slot, path) in crate::textures::entities::extra_entity_slots() {
@@ -1288,11 +1243,7 @@ impl Builder {
                 eprintln!("missing extra entity texture slot {slot}: {path} decode failed");
                 continue;
             };
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
             mask[slot as usize / 128] |= 1u128 << (slot % 128);
             if height > 32 {
                 tall_mask[slot as usize / 128] |= 1u128 << (slot % 128);
@@ -1309,11 +1260,7 @@ impl Builder {
             let slot = mcseedr_core::BANNER_PATTERN_SLOT_BASE as usize + index;
             let origin_x = (slot % 32) * size;
             let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
         }
         if let Some(bytes) = self.read_entity_png("banner/banner_base.png")
             && let Some((pixels, _, _)) = decode_png_fit(&bytes, size)
@@ -1321,11 +1268,7 @@ impl Builder {
             let slot = mcseedr_core::BANNER_POLE_SLOT as usize;
             let origin_x = (slot % 32) * size;
             let origin_y = ENTITY_ATLAS_BASE_Y as usize + (slot / 32) * size;
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
         }
         (mask, tall_mask)
     }
@@ -1342,33 +1285,115 @@ impl Builder {
             };
             let origin_x = (slot % 32) * size;
             let origin_y = EQUIPMENT_ATLAS_BASE_Y as usize + (slot / 32) * size;
-            for y in 0..size {
-                let dst = ((origin_y + y) * ATLAS_SIZE as usize + origin_x) * 4;
-                let src = y * size * 4;
-                self.atlas[dst..dst + size * 4].copy_from_slice(&pixels[src..src + size * 4]);
-            }
+            self.blit_sheet(origin_x, origin_y, size, &pixels);
             mask |= 1u128 << slot;
         }
         mask
     }
+}
 
-    fn fill_tile(&mut self, tile: u32, pixels: &[u8]) {
-        let cell = ATLAS_CELL as usize;
-        let pad = ATLAS_PAD as usize;
-        let size = TILE_SIZE as usize;
-        let cols = (2048 / ATLAS_CELL) as usize;
-        let col = tile as usize % cols;
-        let row = tile as usize / cols;
-        let origin_x = col * cell;
-        let origin_y = row * cell;
-        for cy in 0..cell {
-            for cx in 0..cell {
-                let sx = (cx as i32 - pad as i32).clamp(0, size as i32 - 1) as usize;
-                let sy = (cy as i32 - pad as i32).clamp(0, size as i32 - 1) as usize;
-                let src = (sy * size + sx) * 4;
-                let dst = ((origin_y + cy) * ATLAS_SIZE as usize + origin_x + cx) * 4;
-                self.atlas[dst..dst + 4].copy_from_slice(&pixels[src..src + 4]);
-            }
-        }
+fn first_model(value: &Value) -> Option<String> {
+    model_options(value)
+        .into_iter()
+        .next()
+        .map(|reference| reference.name)
+}
+
+fn frame_layout(meta: &Value, width: usize, height: usize) -> FrameLayout {
+    let still = FrameLayout {
+        size: [width, height],
+        sequence: vec![(0, 50)],
+        interpolate: false,
+    };
+    let Some(animation) = meta.get("animation").and_then(Value::as_object) else {
+        return still;
+    };
+    let side = |key: &str| {
+        animation
+            .get(key)
+            .and_then(Value::as_u64)
+            .map(|value| value as usize)
+    };
+    let square = width.min(height);
+    let (frame_width, frame_height) = match (side("width"), side("height")) {
+        (Some(wide), Some(tall)) => (wide, tall),
+        (Some(wide), None) => (wide, height),
+        (None, Some(tall)) => (width, tall),
+        (None, None) => (square, square),
+    };
+    let size = [frame_width.clamp(1, width), frame_height.clamp(1, height)];
+    let frame_count = (width / size[0]) * (height / size[1]);
+    let duration = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_u64)
+            .map(|time| time.max(1).saturating_mul(50) as u32)
+    };
+    let default_time = duration(animation.get("frametime")).unwrap_or(50);
+    let mut sequence: Vec<(usize, u32)> = animation
+        .get("frames")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let index = entry.as_u64().or_else(|| entry.get("index")?.as_u64())?;
+            let time = duration(entry.get("time")).unwrap_or(default_time);
+            Some((index as usize % frame_count, time))
+        })
+        .collect();
+    if sequence.is_empty() {
+        sequence = (0..frame_count)
+            .map(|index| (index, default_time))
+            .collect();
     }
+    FrameLayout {
+        size,
+        sequence,
+        interpolate: animation
+            .get("interpolate")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    }
+}
+
+fn frame_chain(chain: &[Image], layout: &FrameLayout, frame: usize) -> Vec<Image> {
+    let [width, height] = layout.size;
+    let columns = (chain[0].width / width).max(1);
+    let index = layout.sequence[frame].0;
+    let (x, y) = (index % columns * width, index / columns * height);
+    chain
+        .iter()
+        .enumerate()
+        .map(|(level, image)| {
+            image.crop(
+                x >> level,
+                y >> level,
+                (width >> level).max(1),
+                (height >> level).max(1),
+            )
+        })
+        .collect()
+}
+
+fn shrink_frames(sheet: &Image, layout: &mut FrameLayout) -> Image {
+    let side = TILE_SIZE as usize;
+    let [width, height] = layout.size;
+    let columns = (sheet.width / width).max(1);
+    let count = columns * (sheet.height / height).max(1);
+    let mut out = Image {
+        width: side,
+        height: side * count,
+        rgba: Vec::with_capacity(side * side * count * 4),
+    };
+    for index in 0..count {
+        let frame = sheet.crop(
+            index % columns * width,
+            index / columns * height,
+            width,
+            height,
+        );
+        out.rgba
+            .extend_from_slice(&frame.resampled(side, side).rgba);
+    }
+    layout.size = [side, side];
+    out
 }

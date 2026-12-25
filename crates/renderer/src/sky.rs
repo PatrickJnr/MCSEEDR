@@ -1,16 +1,11 @@
-pub fn end_flash_parameters(ticks: i64) -> (i32, i32, f32, f32) {
-    let mask = (1_i64 << 48) - 1;
-    let mut state = ((ticks / 600) ^ 0x0005_DEEC_E66D_i64) & mask;
-    let mut next = |bits: u32| -> i64 {
-        state = state.wrapping_mul(0x0005_DEEC_E66D_i64).wrapping_add(0xB) & mask;
-        state >> (48 - bits)
-    };
-    let _ = next(24);
-    let offset = (next(31) % 201) as i32;
-    let max_duration = 380_i64.min(600 - offset as i64);
-    let duration = 100 + (next(31) % (max_duration - 100 + 1)) as i32;
-    let x_angle = (next(24) as f32 / 16_777_216.0) * 70.0 - 60.0;
-    let y_angle = (next(24) as f32 / 16_777_216.0) * 360.0 - 180.0;
+fn end_flash_parameters(ticks: i64) -> (i32, i32, f32, f32) {
+    let mut random = JarRandom::new(ticks / 600);
+    let _ = random.next(24);
+    let offset = random.next(31) % 201;
+    let max_duration = 380.min(600 - offset);
+    let duration = 100 + random.next(31) % (max_duration - 100 + 1);
+    let x_angle = random.next_float() * 70.0 - 60.0;
+    let y_angle = random.next_float() * 360.0 - 180.0;
     (offset, duration, x_angle, y_angle)
 }
 
@@ -32,12 +27,12 @@ pub fn end_flash_state(ticks: i64, partial: f32) -> (f32, f32, f32) {
     (old + (current - old) * partial, x_angle, y_angle)
 }
 
-struct JarRandom {
+pub(crate) struct JarRandom {
     state: i64,
 }
 
 impl JarRandom {
-    fn new(seed: i64) -> Self {
+    pub(crate) fn new(seed: i64) -> Self {
         Self {
             state: (seed ^ 0x0005_DEEC_E66D_i64) & ((1_i64 << 48) - 1),
         }
@@ -52,11 +47,22 @@ impl JarRandom {
         (self.state >> (48 - bits)) as i32
     }
 
-    fn next_float(&mut self) -> f32 {
+    pub(crate) fn next_float(&mut self) -> f32 {
         (self.next(24) as f32) * 5.9604645e-8
     }
 
-    fn next_double(&mut self) -> f64 {
+    pub(crate) fn next_gaussian_pair(&mut self) -> [f64; 2] {
+        loop {
+            let pair = [(); 2].map(|()| self.next_double() * 2.0 - 1.0);
+            let square = pair[0] * pair[0] + pair[1] * pair[1];
+            if square < 1.0 && square != 0.0 {
+                let factor = (-2.0 * square.ln() / square).sqrt();
+                return pair.map(|value| value * factor);
+            }
+        }
+    }
+
+    pub(crate) fn next_double(&mut self) -> f64 {
         let upper = self.next(26) as i64;
         let lower = self.next(27) as i64;
         let combined = (upper << 27) + lower;
@@ -81,7 +87,7 @@ fn normalize(v: [f32; 3]) -> [f32; 3] {
     }
 }
 
-pub fn star_corners() -> Vec<[[f32; 3]; 4]> {
+pub(crate) fn star_corners() -> Vec<[[f32; 3]; 4]> {
     let mut random = JarRandom::new(10842);
     let mut stars = Vec::new();
     for _ in 0..1500 {
@@ -115,133 +121,6 @@ pub fn star_corners() -> Vec<[[f32; 3]; 4]> {
         stars.push(corners);
     }
     stars
-}
-
-pub fn star_triangles() -> Vec<[[f32; 3]; 3]> {
-    let mut triangles = Vec::new();
-    for corners in star_corners() {
-        triangles.push([corners[0], corners[1], corners[2]]);
-        triangles.push([corners[0], corners[2], corners[3]]);
-    }
-    triangles
-}
-
-pub const STAR_FACE_SIZE: u32 = 1024;
-
-fn cube_face(direction: [f32; 3]) -> usize {
-    let ax = direction[0].abs();
-    let ay = direction[1].abs();
-    let az = direction[2].abs();
-    if ax >= ay && ax >= az {
-        if direction[0] >= 0.0 { 0 } else { 1 }
-    } else if ay >= az {
-        if direction[1] >= 0.0 { 2 } else { 3 }
-    } else if direction[2] >= 0.0 {
-        4
-    } else {
-        5
-    }
-}
-
-fn cube_st(face: usize, direction: [f32; 3]) -> (f32, f32) {
-    let ax = direction[0].abs().max(1e-6);
-    let ay = direction[1].abs().max(1e-6);
-    let az = direction[2].abs().max(1e-6);
-    match face {
-        0 => (-direction[2] / ax, -direction[1] / ax),
-        1 => (direction[2] / ax, -direction[1] / ax),
-        2 => (direction[0] / ay, direction[2] / ay),
-        3 => (direction[0] / ay, -direction[2] / ay),
-        4 => (direction[0] / az, -direction[1] / az),
-        _ => (-direction[0] / az, -direction[1] / az),
-    }
-}
-
-fn edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
-    (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
-}
-
-fn fill_triangle(data: &mut [u8], width: u32, face: usize, points: [[f32; 2]; 3]) {
-    let size = STAR_FACE_SIZE as i32;
-    let col = (face % 3) as i32 * size;
-    let row = (face / 3) as i32 * size;
-    let area = edge(points[0], points[1], points[2]);
-    if area.abs() < 1e-6 {
-        return;
-    }
-    let min_x = points
-        .iter()
-        .map(|p| p[0])
-        .fold(f32::INFINITY, f32::min)
-        .floor() as i32;
-    let max_x = points
-        .iter()
-        .map(|p| p[0])
-        .fold(f32::NEG_INFINITY, f32::max)
-        .ceil() as i32;
-    let min_y = points
-        .iter()
-        .map(|p| p[1])
-        .fold(f32::INFINITY, f32::min)
-        .floor() as i32;
-    let max_y = points
-        .iter()
-        .map(|p| p[1])
-        .fold(f32::NEG_INFINITY, f32::max)
-        .ceil() as i32;
-    for y in min_y.max(0)..max_y.min(size) {
-        for x in min_x.max(0)..max_x.min(size) {
-            let p = [x as f32 + 0.5, y as f32 + 0.5];
-            let e0 = edge(points[0], points[1], p);
-            let e1 = edge(points[1], points[2], p);
-            let e2 = edge(points[2], points[0], p);
-            let inside = if area > 0.0 {
-                e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0
-            } else {
-                e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0
-            };
-            if inside {
-                let index = (row + y) as usize * width as usize + (col + x) as usize;
-                data[index] = 255;
-            }
-        }
-    }
-}
-
-pub fn star_texture() -> (u32, u32, Vec<u8>) {
-    let face = STAR_FACE_SIZE;
-    let width = face * 3;
-    let height = face * 2;
-    let mut data = vec![0_u8; (width * height) as usize];
-    for corners in star_corners() {
-        let center = [
-            (corners[0][0] + corners[1][0] + corners[2][0] + corners[3][0]) * 0.25,
-            (corners[0][1] + corners[1][1] + corners[2][1] + corners[3][1]) * 0.25,
-            (corners[0][2] + corners[1][2] + corners[2][2] + corners[3][2]) * 0.25,
-        ];
-        let face_index = cube_face(center);
-        let mut points = [[0.0_f32; 2]; 4];
-        for (index, corner) in corners.iter().enumerate() {
-            let direction = normalize(*corner);
-            let (s, t) = cube_st(face_index, direction);
-            let u = (s + 1.0) * 0.5;
-            let v = (1.0 - t) * 0.5;
-            points[index] = [u * face as f32, v * face as f32];
-        }
-        fill_triangle(
-            &mut data,
-            width,
-            face_index,
-            [points[0], points[1], points[2]],
-        );
-        fill_triangle(
-            &mut data,
-            width,
-            face_index,
-            [points[0], points[2], points[3]],
-        );
-    }
-    (width, height, data)
 }
 
 #[cfg(test)]
@@ -293,15 +172,5 @@ mod tests {
                 assert!((value - target).abs() < 0.002, "{value} vs {target}");
             }
         }
-        assert_eq!(star_triangles().len(), 780 * 2);
-    }
-
-    #[test]
-    fn star_texture_has_pixels_and_face_layout() {
-        let (width, height, data) = star_texture();
-        assert_eq!((width, height), (STAR_FACE_SIZE * 3, STAR_FACE_SIZE * 2));
-        assert_eq!(data.len(), (width * height) as usize);
-        let lit = data.iter().filter(|value| **value != 0).count();
-        assert!(lit > 1000, "lit pixels {lit}");
     }
 }

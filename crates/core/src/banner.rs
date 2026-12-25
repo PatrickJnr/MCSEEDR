@@ -109,7 +109,7 @@ pub struct BannerQuad {
 }
 
 const FACE_KEYS: [&str; 6] = ["east", "west", "up", "down", "south", "north"];
-const FACE_SHADES: [f32; 6] = [0.91, 0.77, 1.0, 0.54, 0.87, 0.71];
+const FACE_SHADES: [f32; 6] = [0.6, 0.6, 1.0, 0.5, 0.8, 0.8];
 const MODEL_SCALE: f32 = 0.6666667 / 16.0;
 
 fn box_face_corners(from: [f32; 3], to: [f32; 3], dir: &str) -> [[f32; 3]; 4] {

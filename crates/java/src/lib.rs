@@ -13,6 +13,8 @@ pub use textures::{
     equipment_texture_path, legacy_block_name, load_entity_variants,
 };
 
+use textures::is_invisible;
+
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
@@ -33,13 +35,16 @@ use chunker_worldgen::structure::template::TemplateManager;
 use chunker_worldgen::terrain::material::SurfaceQuery;
 use chunker_worldgen::terrain::{NeighborBiomes, TerrainGenerator};
 use mcseedr_core::{
-    BannerInfo, BannerPattern, BlockModel, ChunkPos, Dimension, LodColumn, LodTile, Seed,
-    SimpleEntity, StructureKind, VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
+    BannerInfo, BannerPattern, BlockModel, BlockTraits, Cell, ChunkPos, Dimension, FLUID_FALLING,
+    LodColumn, LodTile, ModelOffset, SKIP_VERTICAL_ONLY, Seed, SimpleEntity, StructureKind,
+    TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID,
+    TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource, banner_pattern_index,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 pub struct FarPalette {
     entries: HashMap<&'static str, BlockEntry>,
@@ -52,6 +57,16 @@ pub enum FluidKind {
     Lava,
 }
 
+impl From<FluidKind> for VoxelFluid {
+    fn from(fluid: FluidKind) -> Self {
+        match fluid {
+            FluidKind::None => Self::None,
+            FluidKind::Water => Self::Water,
+            FluidKind::Lava => Self::Lava,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlockEntry {
     pub state: u16,
@@ -62,6 +77,8 @@ pub struct BlockEntry {
     pub full_cube: bool,
     pub fluid: FluidKind,
     pub face_tiles: [u16; 6],
+    pub tinted: u8,
+    pub overlay_tile: u16,
     pub plant_tile: u16,
     pub cactus: bool,
     pub model_id: u16,
@@ -71,6 +88,22 @@ pub struct BlockEntry {
     pub layer: u8,
     pub tint_kind: u8,
     pub fixed_tint: [u8; 3],
+    pub traits: BlockTraits,
+}
+
+impl BlockEntry {
+    fn cell(&self) -> Cell {
+        Cell {
+            traits: self.traits,
+            emission: self.emission,
+            fluid: if self.waterlogged {
+                VoxelFluid::Water
+            } else {
+                self.fluid.into()
+            },
+            air: self.air,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,49 +233,14 @@ impl ChunkData {
         self.biome_palette.get(palette_index)
     }
 
-    pub fn block_tints(
-        &self,
-        local_x: i32,
-        y: i32,
-        local_z: i32,
-        block_name: &str,
-    ) -> ([u8; 3], [u8; 3]) {
-        let path = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
-        let Some(biome) = self.biome_at(local_x, y, local_z) else {
-            return ([255, 255, 255], [255, 255, 255]);
-        };
-        let wx = self.position.block_x() as i32 + local_x;
-        let wz = self.position.block_z() as i32 + local_z;
-        let (kind, fixed) = tint_info(path, &[]);
-        if kind == 0 {
-            return ([255, 255, 255], [255, 255, 255]);
-        }
-        let color = block_tint_color(kind, fixed, biome, wx, wz);
-        (color, color)
-    }
-
-    fn entry_tints(
-        &self,
-        entry: &BlockEntry,
-        local_x: i32,
-        y: i32,
-        local_z: i32,
-    ) -> ([u8; 3], [u8; 3]) {
-        let white = [255u8, 255, 255];
-        if entry.tint_kind == 0 {
-            return (white, white);
-        }
-        if !matches!(entry.tint_kind, 1 | 2 | 3 | 6 | 7 | 12) {
-            return (entry.fixed_tint, entry.fixed_tint);
-        }
+    fn entry_tint(&self, entry: &BlockEntry, local_x: i32, y: i32, local_z: i32) -> [u8; 3] {
         let sample_y = if entry.tint_kind == 12 { y - 1 } else { y };
-        let Some(biome) = self.biome_at(local_x, sample_y, local_z) else {
-            return (white, white);
-        };
-        let wx = self.position.block_x() as i32 + local_x;
-        let wz = self.position.block_z() as i32 + local_z;
-        let color = block_tint_color(entry.tint_kind, entry.fixed_tint, biome, wx, wz);
-        (color, color)
+        let x = self.position.block_x() as i32 + local_x;
+        let z = self.position.block_z() as i32 + local_z;
+        self.biome_at(local_x, sample_y, local_z)
+            .map_or([255; 3], |biome| {
+                block_tint_color(entry.tint_kind, entry.fixed_tint, biome, x, z)
+            })
     }
 
     pub fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
@@ -348,7 +346,8 @@ fn tint_info(path: &str, properties: &[(&str, &str)]) -> (u8, [u8; 3]) {
         "birch_leaves" => (5, [128, 167, 85]),
         "water" | "flowing_water" | "bubble_column" | "water_cauldron" => (6, white),
         "leaf_litter" => (7, white),
-        "lily_pad" => (8, [113, 195, 92]),
+        "pink_petals" | "wildflowers" => (2, white),
+        "lily_pad" => (8, [32, 128, 48]),
         "attached_melon_stem" | "attached_pumpkin_stem" => (9, [224, 199, 28]),
         "melon_stem" | "pumpkin_stem" => {
             let age = tint_property(properties, "age")
@@ -624,11 +623,6 @@ fn far_hash(x: i64, z: i64) -> u64 {
     value ^ (value >> 31)
 }
 
-fn far_surface_rgb(entry: &BlockEntry, biome: &BiomeEntry, x: i64, z: i64) -> [u8; 3] {
-    let voxel = BlockEntry::to_voxel(entry, biome, x, z);
-    voxel.top_tint
-}
-
 pub fn chunk_to_lod_tile(chunk: &ChunkData) -> LodTile {
     let mut columns = Vec::with_capacity(256);
     let min_y = chunk.min_y;
@@ -717,7 +711,7 @@ pub fn chunk_to_lod_tile(chunk: &ChunkData) -> LodTile {
             let top_color = if column.block.fluid == VoxelFluid::Water {
                 column.block.tint
             } else if column.block.face_tiles[2] != 0 {
-                column.block.top_tint
+                column.block.face_tint(2)
             } else {
                 column.block.color
             };
@@ -737,38 +731,29 @@ pub fn chunk_to_lod_tile(chunk: &ChunkData) -> LodTile {
 }
 
 impl BlockEntry {
-    fn to_voxel(&self, biome: &BiomeEntry, x: i64, z: i64) -> VoxelBlock {
-        let white = [255u8, 255, 255];
-        let (tint, top_tint) = match self.tint_kind {
-            1 | 2 => {
-                let color = biome.grass_at(x as i32, z as i32);
-                (color, color)
-            }
-            12 => {
-                let color = biome.grass_at(x as i32, z as i32);
-                (color, color)
-            }
-            3 => (biome.foliage_tint, biome.foliage_tint),
-            7 => (biome.dry_foliage_tint, biome.dry_foliage_tint),
-            6 => (biome.water_tint, biome.water_tint),
-            0 => (white, white),
-            _ => (self.fixed_tint, self.fixed_tint),
-        };
-        let fluid = match self.fluid {
-            FluidKind::None => VoxelFluid::None,
-            FluidKind::Water => VoxelFluid::Water,
-            FluidKind::Lava => VoxelFluid::Lava,
-        };
+    fn in_biome(&self, biome: &BiomeEntry, x: i64, z: i64) -> VoxelBlock {
+        let (x, z) = (x as i32, z as i32);
+        self.to_voxel(block_tint_color(
+            self.tint_kind,
+            self.fixed_tint,
+            biome,
+            x,
+            z,
+        ))
+    }
+
+    fn to_voxel(&self, tint: [u8; 3]) -> VoxelBlock {
         VoxelBlock {
             color: self.color,
             air: self.air,
             opaque: self.opaque,
             full_cube: self.full_cube,
-            fluid,
+            fluid: self.fluid.into(),
             face_tiles: self.face_tiles,
             plant_tile: self.plant_tile,
             tint,
-            top_tint,
+            tinted: self.tinted,
+            overlay_tile: self.overlay_tile,
             cactus: self.cactus,
             model_id: self.model_id,
             waterlogged: self.waterlogged,
@@ -776,6 +761,7 @@ impl BlockEntry {
             fluid_tile: self.fluid_tile,
             layer: self.layer,
             tint_kind: self.tint_kind,
+            traits: self.traits,
         }
     }
 }
@@ -841,9 +827,10 @@ fn describe_block(
     let appearance = textures
         .map(|atlas| atlas.appearance_state(path, &properties))
         .unwrap_or_default();
-    let plant = appearance.plant_tile != 0 && !air;
-    let waterlogged = !plant
-        && !air
+    let solid_model = appearance.model.is_some() && flags.is_solid();
+    let plant = appearance.plant_tile != 0 && !air && !solid_model;
+    let waterlogged = !air
+        && flags.is_water_fluid()
         && properties
             .iter()
             .any(|(name, value)| *name == "waterlogged" && *value == "true");
@@ -857,14 +844,13 @@ fn describe_block(
         FluidKind::None
     };
     let cactus = path == "cactus";
-    let textured_cube = appearance.cube && !plant && (flags.is_shape_full_block() || cactus);
     let full_cube = !air
         && !plant
-        && fluid == FluidKind::None
-        && (flags.is_shape_full_block() || textured_cube)
         && !cactus
-        && appearance.model.is_none();
-    let opaque = full_cube && !is_leaves(path) && !waterlogged && flags.can_occlude() && !plant;
+        && fluid == FluidKind::None
+        && !is_invisible(path)
+        && (appearance.cube || flags.is_shape_full_block() && appearance.model.is_none());
+    let opaque = flags.is_solid_render();
     let model_id = if let Some(model) = appearance.model.as_ref() {
         if let Some(index) = models
             .iter()
@@ -878,7 +864,7 @@ fn describe_block(
     } else {
         0
     };
-    let fluid_tile = if fluid == FluidKind::None {
+    let fluid_tile = if fluid == FluidKind::None && !waterlogged {
         0
     } else {
         textures
@@ -914,7 +900,9 @@ fn describe_block(
         opaque,
         full_cube,
         fluid,
-        face_tiles: if plant { [0; 6] } else { appearance.face_tiles },
+        face_tiles: appearance.face_tiles,
+        tinted: appearance.tinted,
+        overlay_tile: appearance.overlay_tile,
         plant_tile: if plant { appearance.plant_tile } else { 0 },
         cactus,
         model_id,
@@ -924,6 +912,113 @@ fn describe_block(
         layer,
         tint_kind,
         fixed_tint,
+        traits: block_traits(registry, state, path, &properties),
+    }
+}
+
+fn block_traits(
+    registry: &BlockRegistry,
+    state: BlockState,
+    path: &str,
+    properties: &[(&str, &str)],
+) -> BlockTraits {
+    const REGISTRY_FACES: [usize; 6] = [5, 4, 1, 0, 3, 2];
+    let state_flags = registry.flags(state);
+    let block = registry.block_of(state);
+    let is = |class: &str| registry.is_instance(block, class);
+    let sheer = is("HalfTransparentBlock");
+    let shades = if is("MudBlock") || is("SoulSandBlock") {
+        true
+    } else if is("SnowLayerBlock") {
+        properties.contains(&("layers", "8"))
+    } else {
+        state_flags.is_collision_full_block()
+            && ![
+                "TransparentBlock",
+                "AbstractGlassBlock",
+                "BarrierBlock",
+                "LightBlock",
+                "StructureVoidBlock",
+            ]
+            .into_iter()
+            .any(is)
+    };
+    let sways = is("VegetationBlock")
+        && ![
+            "LilyPadBlock",
+            "AzaleaBlock",
+            "LeafLitterBlock",
+            "FlowerBedBlock",
+            "MushroomBlock",
+        ]
+        .into_iter()
+        .any(is);
+    let mut flags = 0;
+    for (enabled, flag) in [
+        (shades, TRAIT_SHADES),
+        (state_flags.is_solid(), TRAIT_SOLID),
+        (path == "magma_block", TRAIT_FULL_BRIGHT),
+        (state_flags.is_collision_full_block(), TRAIT_FULL_COLLISION),
+        (is("LeavesBlock"), TRAIT_LEAVES),
+        (sheer, TRAIT_SHEER),
+        (sways, TRAIT_SWAY),
+        (
+            sways && properties.contains(&("half", "upper")),
+            TRAIT_SWAY_TOP,
+        ),
+    ] {
+        if enabled {
+            flags |= flag;
+        }
+    }
+    let own_group = block.0 + 1;
+    let skip = if sheer || is("PowderSnowBlock") {
+        own_group
+    } else if is("MangroveRootsBlock") {
+        own_group | SKIP_VERTICAL_ONLY
+    } else if is("IronBarsBlock") {
+        if path.ends_with("bars") {
+            SKIP_VERTICAL_ONLY - 1
+        } else {
+            own_group
+        }
+    } else {
+        0
+    };
+    let fluid_level = match state_flags.fluid_amount() {
+        0 => 0,
+        amount if state_flags.fluid_falling() => amount | FLUID_FALLING,
+        amount => amount,
+    };
+    BlockTraits {
+        occlusion: REGISTRY_FACES
+            .iter()
+            .enumerate()
+            .filter(|(_, face)| state_flags.face_occlusion_full(**face))
+            .fold(0, |mask, (face, _)| mask | 1 << face),
+        dampening: state_flags.light_dampening(),
+        fluid_level,
+        flags,
+        skip,
+        offset: model_offset(path),
+    }
+}
+
+fn model_offset(path: &str) -> ModelOffset {
+    match path {
+        "mangrove_propagule" | "tall_seagrass" | "dandelion" | "golden_dandelion"
+        | "torchflower" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip"
+        | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower"
+        | "wither_rose" | "lily_of_the_valley" | "sunflower" | "lilac" | "rose_bush" | "peony"
+        | "tall_grass" | "large_fern" | "pitcher_plant" | "bamboo_sapling" | "bamboo"
+        | "warped_roots" | "nether_sprouts" | "crimson_roots" | "hanging_roots"
+        | "open_eyeblossom" | "closed_eyeblossom" => ModelOffset::Flat,
+        "pointed_dripstone" | "sulfur_spike" => ModelOffset::FlatHalf,
+        "short_grass" | "grass" | "fern" | "short_dry_grass" | "tall_dry_grass" => {
+            ModelOffset::Tall
+        }
+        "small_dripleaf" => ModelOffset::TallHalf,
+        _ => ModelOffset::None,
     }
 }
 
@@ -940,32 +1035,35 @@ impl VoxelSource for ChunkData {
         self.height
     }
 
+    fn cell(&self, local_x: i32, y: i32, local_z: i32) -> Option<Cell> {
+        self.block_at(local_x, y, local_z).map(BlockEntry::cell)
+    }
+
+    fn cell_palette(&self) -> Option<(&[u16], Vec<Cell>)> {
+        let cells = self.block_palette.iter().map(BlockEntry::cell).collect();
+        Some((&self.blocks, cells))
+    }
+
+    fn even_vertical_shade(&self) -> bool {
+        self.dimension == Dimension::Nether
+    }
+
+    fn top_y(&self) -> i32 {
+        let top = self
+            .blocks
+            .iter()
+            .rposition(|index| {
+                self.block_palette
+                    .get(*index as usize)
+                    .is_some_and(|entry| !entry.air)
+            })
+            .map_or(0, |index| index / 256);
+        self.min_y + top as i32
+    }
+
     fn voxel(&self, local_x: i32, y: i32, local_z: i32) -> Option<VoxelBlock> {
         let entry = self.block_at(local_x, y, local_z)?;
-        let fluid = match entry.fluid {
-            FluidKind::None => VoxelFluid::None,
-            FluidKind::Water => VoxelFluid::Water,
-            FluidKind::Lava => VoxelFluid::Lava,
-        };
-        let (tint, top_tint) = self.entry_tints(entry, local_x, y, local_z);
-        Some(VoxelBlock {
-            color: entry.color,
-            air: entry.air,
-            opaque: entry.opaque,
-            full_cube: entry.full_cube,
-            fluid,
-            face_tiles: entry.face_tiles,
-            plant_tile: entry.plant_tile,
-            tint,
-            top_tint,
-            cactus: entry.cactus,
-            model_id: entry.model_id,
-            waterlogged: entry.waterlogged,
-            emission: entry.emission,
-            fluid_tile: entry.fluid_tile,
-            layer: entry.layer,
-            tint_kind: entry.tint_kind,
-        })
+        Some(entry.to_voxel(self.entry_tint(entry, local_x, y, local_z)))
     }
 
     fn biome_tint(&self, local_x: i32, y: i32, local_z: i32, kind: u8) -> Option<[u8; 3]> {
@@ -1258,6 +1356,7 @@ impl Java263Data {
             features,
             structures,
             starts: StartCache::new(spec.min_y, spec.height),
+            terrain: TerrainCache::default(),
         })
     }
 }
@@ -1819,73 +1918,44 @@ pub struct SurfaceTile {
     pub entities: Vec<SimpleEntity>,
 }
 
-#[derive(Clone, Copy)]
-struct SurfaceBlock {
-    color: [u8; 3],
-    air: bool,
-    opaque: bool,
-    full_cube: bool,
-    fluid: FluidKind,
-    face_tiles: [u16; 6],
-    plant_tile: u16,
-    emission: u8,
-    fluid_tile: u16,
-    waterlogged: bool,
-    layer: u8,
-    tint_kind: u8,
-    fixed_tint: [u8; 3],
+const TERRAIN_CACHE_CELLS: usize = 1024;
+
+#[derive(Default)]
+struct TerrainCell {
+    claimed: AtomicBool,
+    biomes: OnceLock<BiomeResolver>,
+    terrain: OnceLock<ProtoChunk>,
 }
 
-impl SurfaceBlock {
-    fn from_entry(entry: &BlockEntry) -> Self {
-        Self {
-            color: entry.color,
-            air: entry.air,
-            opaque: entry.opaque,
-            full_cube: entry.full_cube,
-            fluid: entry.fluid,
-            face_tiles: entry.face_tiles,
-            plant_tile: entry.plant_tile,
-            emission: entry.emission,
-            fluid_tile: entry.fluid_tile,
-            waterlogged: entry.waterlogged,
-            layer: entry.layer,
-            tint_kind: entry.tint_kind,
-            fixed_tint: entry.fixed_tint,
-        }
-    }
+#[derive(Default)]
+struct TerrainCells {
+    by_chunk: HashMap<(i32, i32), Arc<TerrainCell>>,
+    oldest_first: VecDeque<(i32, i32)>,
+}
 
-    fn tinted(self, color: [u8; 3]) -> VoxelBlock {
-        let white = [255u8, 255, 255];
-        let (tint, top_tint) = if self.tint_kind == 0 {
-            (white, white)
-        } else if matches!(self.tint_kind, 1 | 2 | 3 | 6 | 7 | 12) {
-            (color, color)
-        } else {
-            (self.fixed_tint, self.fixed_tint)
-        };
-        VoxelBlock {
-            color: self.color,
-            air: self.air,
-            opaque: self.opaque,
-            full_cube: self.full_cube,
-            fluid: match self.fluid {
-                FluidKind::None => VoxelFluid::None,
-                FluidKind::Water => VoxelFluid::Water,
-                FluidKind::Lava => VoxelFluid::Lava,
-            },
-            face_tiles: self.face_tiles,
-            plant_tile: self.plant_tile,
-            tint,
-            top_tint,
-            cactus: false,
-            model_id: 0,
-            waterlogged: self.waterlogged,
-            emission: self.emission,
-            fluid_tile: self.fluid_tile,
-            layer: self.layer,
-            tint_kind: self.tint_kind,
+#[derive(Default)]
+struct TerrainCache(Mutex<TerrainCells>);
+
+impl TerrainCache {
+    fn area(&self, cx0: i32, cz0: i32, side: i32) -> Vec<Arc<TerrainCell>> {
+        let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let cells = &mut *guard;
+        let mut area = Vec::with_capacity((side * side) as usize);
+        for cz in cz0..cz0 + side {
+            for cx in cx0..cx0 + side {
+                let cell = cells.by_chunk.entry((cx, cz)).or_insert_with(|| {
+                    cells.oldest_first.push_back((cx, cz));
+                    Arc::default()
+                });
+                area.push(cell.clone());
+            }
         }
+        while cells.oldest_first.len() > TERRAIN_CACHE_CELLS
+            && let Some(oldest) = cells.oldest_first.pop_front()
+        {
+            cells.by_chunk.remove(&oldest);
+        }
+        area
     }
 }
 
@@ -1899,6 +1969,7 @@ pub struct Java263Generator {
     features: FeatureEnv,
     structures: Option<StructureGenerator>,
     starts: StartCache,
+    terrain: TerrainCache,
 }
 
 impl Java263Generator {
@@ -2049,15 +2120,13 @@ impl Java263Generator {
     }
 
     pub fn generate(&self, chunk_x: i64, chunk_z: i64) -> Result<ChunkData> {
-        self.generate_mode(chunk_x, chunk_z, true)
-    }
-
-    pub fn generate_terrain_only(&self, chunk_x: i64, chunk_z: i64) -> Result<ChunkData> {
-        self.generate_mode(chunk_x, chunk_z, false)
-    }
-
-    pub fn lod_tile_from_chunk(&self, chunk: &ChunkData) -> LodTile {
-        chunk_to_lod_tile(chunk)
+        if !(-100_000_000..=100_000_000).contains(&chunk_x)
+            || !(-100_000_000..=100_000_000).contains(&chunk_z)
+        {
+            bail!("chunk coordinate is outside the supported range");
+        }
+        let mut chunk = self.generate_proto_full(chunk_x as i32, chunk_z as i32);
+        self.extract_chunk(&mut chunk, chunk_x, chunk_z)
     }
 
     pub fn far_palette(&self) -> FarPalette {
@@ -2309,7 +2378,7 @@ impl Java263Generator {
                 let entry = resolve_entry(&name, &mut extra_entries)
                     .or_else(|| palette.get("stone").cloned());
                 if let Some(entry) = entry {
-                    colors[index] = far_surface_rgb(&entry, &biome, x as i64, z as i64);
+                    colors[index] = entry.in_biome(&biome, x as i64, z as i64).face_tint(2);
                 }
             }
         }
@@ -2412,7 +2481,7 @@ impl Java263Generator {
                     columns.push(LodColumn::empty());
                     continue;
                 };
-                let mut block = BlockEntry::to_voxel(&entry, &biome, x as i64, z as i64);
+                let mut block = entry.in_biome(&biome, x as i64, z as i64);
                 if water {
                     block.fluid = VoxelFluid::Water;
                     block.tint = biome.water_tint;
@@ -2430,7 +2499,7 @@ impl Java263Generator {
                         far_crown(&biome.name, density, center_x, center_z, cell_size)
                         && let Some(leaf_entry) = palette.get(leaf_name)
                     {
-                        let mut leaf = BlockEntry::to_voxel(leaf_entry, &biome, x as i64, z as i64);
+                        let mut leaf = leaf_entry.in_biome(&biome, x as i64, z as i64);
                         leaf.air = false;
                         cover_base = mid_height + base_off;
                         cover_top = mid_height + top_off;
@@ -2557,8 +2626,7 @@ impl Java263Generator {
                                 .entry(site_biome_id.0)
                                 .or_insert_with(|| self.biome_entry(site_biome_id))
                                 .clone();
-                            let mut block =
-                                BlockEntry::to_voxel(roof_entry, &biome, bx as i64, bz as i64);
+                            let mut block = roof_entry.in_biome(&biome, bx as i64, bz as i64);
                             block.air = false;
                             column.cover_base = column.height;
                             column.cover_top = column.height + wall_height;
@@ -2959,78 +3027,20 @@ impl Java263Generator {
         }
         let base_x = tile_x * 2;
         let base_z = tile_z * 2;
-        let cx0 = base_x as i32;
-        let cz0 = base_z as i32;
-        let mut resolvers = Vec::with_capacity(64);
-        for dz in -3i32..=4 {
-            for dx in -3i32..=4 {
-                resolvers.push(self.generator.resolve_biomes(
-                    cx0 + dx,
-                    cz0 + dz,
-                    self.min_y,
-                    self.height,
-                ));
-            }
-        }
-        let mut slots: Vec<Option<ProtoChunk>> = (0..36).map(|_| None).collect();
-        for dz in -2i32..=3 {
-            for dx in -2i32..=3 {
-                let chunk_cx = cx0 + dx;
-                let chunk_cz = cz0 + dz;
-                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
-                    &resolvers[((dz + ndz + 3) * 8 + (dx + ndx + 3)) as usize]
-                });
-                slots[((dz + 2) * 6 + (dx + 2)) as usize] = Some(proto);
-            }
-        }
-        for dcz in -1i32..=2 {
-            for dcx in -1i32..=2 {
-                let mut indices = [0usize; 9];
-                let mut cursor = 0usize;
-                for nz in -1i32..=1 {
-                    for nx in -1i32..=1 {
-                        let sx = (dcx + nx + 2) as usize;
-                        let sz = (dcz + nz + 2) as usize;
-                        indices[cursor] = sz * 6 + sx;
-                        cursor += 1;
-                    }
-                }
-                let mut taken: Vec<ProtoChunk> = indices
-                    .iter()
-                    .map(|&index| slots[index].take().expect("terrain slot missing"))
-                    .collect();
-                {
-                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
-                    let mut region =
-                        FeatureRegion::new(&self.features, cx0 + dcx, cz0 + dcz, refs, [true; 9]);
-                    self.decorate_region(&mut region, cx0 + dcx, cz0 + dcz);
-                }
-                for (&index, proto) in indices.iter().zip(taken) {
-                    slots[index] = Some(proto);
-                }
-            }
-        }
-        let mut outputs: Vec<ProtoChunk> = Vec::with_capacity(4);
-        for oz in 0..2 {
-            for ox in 0..2 {
-                let index = ((oz + 2) * 6 + (ox + 2)) as usize;
-                outputs.push(slots[index].take().expect("center chunk missing"));
-            }
-        }
-        drop(slots);
-        let mut result = Vec::with_capacity(4);
-        for (position, proto) in outputs.iter_mut().enumerate() {
-            let ox = (position % 2) as i64;
-            let oz = (position / 2) as i64;
-            result.push(self.extract_chunk(proto, base_x + ox, base_z + oz)?);
-        }
-        Ok(result)
+        let mut chunks = self.decorated_area(base_x as i32, base_z as i32, 2);
+        (0..4)
+            .map(|position| {
+                let (ox, oz) = (position % 2, position / 2);
+                let proto = &mut chunks[(oz + 2) * 6 + ox + 2];
+                self.extract_chunk(proto, base_x + ox as i64, base_z + oz as i64)
+            })
+            .collect()
     }
 
     #[allow(clippy::too_many_arguments)]
     fn blended_surface_tint(
         &self,
-        slots: &[Option<ProtoChunk>],
+        chunks: &[ProtoChunk],
         terrain_side: i32,
         cx0: i32,
         cz0: i32,
@@ -3038,16 +3048,12 @@ impl Java263Generator {
         world_x: i32,
         world_y: i32,
         world_z: i32,
-        kind: u8,
-        fixed_tint: [u8; 3],
+        block: &VoxelBlock,
         biome_cache: &mut HashMap<u16, BiomeEntry>,
     ) -> [u8; 3] {
-        let white = [255u8, 255, 255];
-        if kind == 0 {
-            return white;
-        }
+        let kind = block.tint_kind;
         if !matches!(kind, 1 | 2 | 3 | 6 | 7 | 12) {
-            return fixed_tint;
+            return block.tint;
         }
         let sample_y = if kind == 12 { world_y - 1 } else { world_y };
         let color_kind = if kind == 12 { 1 } else { kind };
@@ -3067,11 +3073,9 @@ impl Java263Generator {
                     continue;
                 }
                 let index = ((chunk_dz + 2) * terrain_side + (chunk_dx + 2)) as usize;
-                let Some(chunk) = slots.get(index).and_then(|slot| slot.as_ref()) else {
-                    continue;
-                };
+                let chunk = &chunks[index];
                 let biome = self.biome_at_world(chunk, bx, sample_y, bz, biome_cache);
-                let color = block_tint_color(color_kind, fixed_tint, &biome, bx, bz);
+                let color = block_tint_color(color_kind, block.tint, &biome, bx, bz);
                 sum[0] += color[0] as u32;
                 sum[1] += color[1] as u32;
                 sum[2] += color[2] as u32;
@@ -3084,7 +3088,7 @@ impl Java263Generator {
             sum[2].checked_div(total),
         ) {
             (Some(r), Some(g), Some(b)) => [r as u8, g as u8, b as u8],
-            _ => white,
+            _ => [255; 3],
         }
     }
 
@@ -3110,62 +3114,11 @@ impl Java263Generator {
         let t = tile_chunks;
         let cx0 = base_chunk_x as i32;
         let cz0 = base_chunk_z as i32;
-        let resolver_side = t + 6;
         let terrain_side = t + 4;
-        let mut resolvers = Vec::with_capacity((resolver_side * resolver_side) as usize);
-        for dz in -3i32..=t + 2 {
-            for dx in -3i32..=t + 2 {
-                resolvers.push(self.generator.resolve_biomes(
-                    cx0 + dx,
-                    cz0 + dz,
-                    self.min_y,
-                    self.height,
-                ));
-            }
-        }
-        let mut slots: Vec<Option<ProtoChunk>> = (0..(terrain_side * terrain_side) as usize)
-            .map(|_| None)
-            .collect();
-        for dz in -2i32..=t + 1 {
-            for dx in -2i32..=t + 1 {
-                let chunk_cx = cx0 + dx;
-                let chunk_cz = cz0 + dz;
-                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
-                    &resolvers[((dz + ndz + 3) * resolver_side + (dx + ndx + 3)) as usize]
-                });
-                slots[((dz + 2) * terrain_side + (dx + 2)) as usize] = Some(proto);
-            }
-        }
-        for dcz in -1i32..=t {
-            for dcx in -1i32..=t {
-                let mut indices = [0usize; 9];
-                let mut cursor = 0usize;
-                for nz in -1i32..=1 {
-                    for nx in -1i32..=1 {
-                        let sx = (dcx + nx + 2) as usize;
-                        let sz = (dcz + nz + 2) as usize;
-                        indices[cursor] = sz * terrain_side as usize + sx;
-                        cursor += 1;
-                    }
-                }
-                let mut taken: Vec<ProtoChunk> = indices
-                    .iter()
-                    .map(|&index| slots[index].take().expect("terrain slot missing"))
-                    .collect();
-                {
-                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
-                    let mut region =
-                        FeatureRegion::new(&self.features, cx0 + dcx, cz0 + dcz, refs, [true; 9]);
-                    self.decorate_region(&mut region, cx0 + dcx, cz0 + dcz);
-                }
-                for (&index, proto) in indices.iter().zip(taken) {
-                    slots[index] = Some(proto);
-                }
-            }
-        }
+        let chunks = self.decorated_area(cx0, cz0, t);
         let registry = &self.data.registries.blocks;
         let textures = self.data.textures.as_deref();
-        let mut cache: HashMap<u16, SurfaceBlock> = HashMap::new();
+        let mut cache: HashMap<u16, VoxelBlock> = HashMap::new();
         let mut biome_cache: HashMap<u16, BiomeEntry> = HashMap::new();
         let mut ignored_models: Vec<Arc<BlockModel>> = vec![Arc::new(BlockModel::default())];
         let side = (t * 16) as usize;
@@ -3180,8 +3133,7 @@ impl Java263Generator {
         let top_y = self.min_y + self.height - 1;
         for oz in 0..t {
             for ox in 0..t {
-                let slot_index = ((oz + 2) * terrain_side + (ox + 2)) as usize;
-                let chunk = slots[slot_index].as_ref().expect("center chunk missing");
+                let chunk = &chunks[((oz + 2) * terrain_side + (ox + 2)) as usize];
                 for tag in &chunk.entities {
                     let id = tag.get_str("id").unwrap_or("");
                     let kind = id.strip_prefix("minecraft:").unwrap_or(id);
@@ -3220,10 +3172,10 @@ impl Java263Generator {
                         if dimension == Dimension::Nether {
                             start_y = start_y.min(100);
                         }
-                        let mut plant: Option<(SurfaceBlock, i32)> = None;
-                        let mut water: Option<(SurfaceBlock, i32)> = None;
-                        let mut ground: Option<(SurfaceBlock, i32)> = None;
-                        let mut floor: Option<(SurfaceBlock, i32)> = None;
+                        let mut plant: Option<(VoxelBlock, i32)> = None;
+                        let mut water: Option<(VoxelBlock, i32)> = None;
+                        let mut ground: Option<(VoxelBlock, i32)> = None;
+                        let mut floor: Option<(VoxelBlock, i32)> = None;
                         for y in (self.min_y..=start_y).rev() {
                             let state = chunk.get_block(x, y, z);
                             let state_id = state.id();
@@ -3236,7 +3188,7 @@ impl Java263Generator {
                                         textures,
                                         &mut ignored_models,
                                     );
-                                    let block = SurfaceBlock::from_entry(&entry);
+                                    let block = entry.to_voxel(entry.fixed_tint);
                                     cache.insert(state_id, block);
                                     block
                                 }
@@ -3250,7 +3202,7 @@ impl Java263Generator {
                                 }
                                 continue;
                             }
-                            if block.fluid == FluidKind::Water {
+                            if block.fluid == VoxelFluid::Water {
                                 if water.is_none() {
                                     water = Some((block, y));
                                 }
@@ -3266,7 +3218,7 @@ impl Java263Generator {
                         let (ground_block, height) = match (ground, water) {
                             (Some((block, y)), _) => {
                                 let color = self.blended_surface_tint(
-                                    &slots,
+                                    &chunks,
                                     terrain_side,
                                     cx0,
                                     cz0,
@@ -3274,15 +3226,20 @@ impl Java263Generator {
                                     world_x,
                                     y,
                                     world_z,
-                                    block.tint_kind,
-                                    block.fixed_tint,
+                                    &block,
                                     &mut biome_cache,
                                 );
-                                (block.tinted(color), y)
+                                (
+                                    VoxelBlock {
+                                        tint: color,
+                                        ..block
+                                    },
+                                    y,
+                                )
                             }
                             (None, Some((block, y))) => {
                                 let color = self.blended_surface_tint(
-                                    &slots,
+                                    &chunks,
                                     terrain_side,
                                     cx0,
                                     cz0,
@@ -3290,11 +3247,16 @@ impl Java263Generator {
                                     world_x,
                                     y,
                                     world_z,
-                                    block.tint_kind,
-                                    block.fixed_tint,
+                                    &block,
                                     &mut biome_cache,
                                 );
-                                (block.tinted(color), y)
+                                (
+                                    VoxelBlock {
+                                        tint: color,
+                                        ..block
+                                    },
+                                    y,
+                                )
                             }
                             (None, None) => (
                                 VoxelBlock::untextured(
@@ -3308,7 +3270,7 @@ impl Java263Generator {
                         };
                         let plant_block = plant.map(|(block, y)| {
                             let color = self.blended_surface_tint(
-                                &slots,
+                                &chunks,
                                 terrain_side,
                                 cx0,
                                 cz0,
@@ -3316,15 +3278,17 @@ impl Java263Generator {
                                 world_x,
                                 y,
                                 world_z,
-                                block.tint_kind,
-                                block.fixed_tint,
+                                &block,
                                 &mut biome_cache,
                             );
-                            block.tinted(color)
+                            VoxelBlock {
+                                tint: color,
+                                ..block
+                            }
                         });
                         let floor_block = floor.map(|(block, y)| {
                             let color = self.blended_surface_tint(
-                                &slots,
+                                &chunks,
                                 terrain_side,
                                 cx0,
                                 cz0,
@@ -3332,11 +3296,13 @@ impl Java263Generator {
                                 world_x,
                                 y,
                                 world_z,
-                                block.tint_kind,
-                                block.fixed_tint,
+                                &block,
                                 &mut biome_cache,
                             );
-                            block.tinted(color)
+                            VoxelBlock {
+                                tint: color,
+                                ..block
+                            }
                         });
                         let column_index = ((oz as usize * 16 + z as usize) * side)
                             + (ox as usize * 16 + x as usize);
@@ -3359,99 +3325,50 @@ impl Java263Generator {
         })
     }
 
-    fn generate_proto_full(&self, cx: i32, cz: i32) -> Result<ProtoChunk> {
-        let mut resolvers = Vec::with_capacity(49);
-        for dz in -3..=3 {
-            for dx in -3..=3 {
-                resolvers.push(self.generator.resolve_biomes(
-                    cx + dx,
-                    cz + dz,
-                    self.min_y,
-                    self.height,
-                ));
+    fn terrain_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+        let side = size + 6;
+        let cells = self.terrain.area(cx0 - 3, cz0 - 3, side);
+        let cell = |x: i32, z: i32| &cells[((z + 3) * side + x + 3) as usize];
+        let terrain = |x: i32, z: i32| {
+            cell(x, z).terrain.get_or_init(|| {
+                self.build_proto(cx0 + x, cz0 + z, |dx, dz| {
+                    let (x, z) = (x + dx, z + dz);
+                    cell(x, z).biomes.get_or_init(|| {
+                        self.generator
+                            .resolve_biomes(cx0 + x, cz0 + z, self.min_y, self.height)
+                    })
+                })
+            })
+        };
+        let positions = || (-2..size + 2).flat_map(|z| (-2..size + 2).map(move |x| (x, z)));
+        for (x, z) in positions() {
+            if !cell(x, z).claimed.swap(true, Ordering::Relaxed) {
+                terrain(x, z);
             }
         }
-        let mut slots: Vec<Option<ProtoChunk>> = (0..25).map(|_| None).collect();
-        for dz in -2i32..=2 {
-            for dx in -2i32..=2 {
-                let chunk_cx = cx + dx;
-                let chunk_cz = cz + dz;
-                let proto = self.build_proto(chunk_cx, chunk_cz, |ndx, ndz| {
-                    &resolvers[((dz + ndz + 3) * 7 + (dx + ndx + 3)) as usize]
-                });
-                slots[((dz + 2) * 5 + (dx + 2)) as usize] = Some(proto);
-            }
-        }
-        for dcz in -1i32..=1 {
-            for dcx in -1i32..=1 {
-                let mut indices = [0usize; 9];
-                let mut cursor = 0usize;
-                for nz in -1i32..=1 {
-                    for nx in -1i32..=1 {
-                        let sx = (dcx + nx + 2) as usize;
-                        let sz = (dcz + nz + 2) as usize;
-                        indices[cursor] = sz * 5 + sx;
-                        cursor += 1;
-                    }
-                }
-                let mut taken: Vec<ProtoChunk> = indices
-                    .iter()
-                    .map(|&index| slots[index].take().expect("terrain slot missing"))
-                    .collect();
-                {
-                    let refs: Vec<&mut ProtoChunk> = taken.iter_mut().collect();
-                    let mut region =
-                        FeatureRegion::new(&self.features, cx + dcx, cz + dcz, refs, [true; 9]);
-                    self.decorate_region(&mut region, cx + dcx, cz + dcz);
-                }
-                for (&index, proto) in indices.iter().zip(taken) {
-                    slots[index] = Some(proto);
-                }
-            }
-        }
-        Ok(slots[12].take().expect("center chunk missing"))
+        positions().map(|(x, z)| terrain(x, z).clone()).collect()
     }
 
-    fn generate_mode(
-        &self,
-        chunk_x: i64,
-        chunk_z: i64,
-        decorate_features: bool,
-    ) -> Result<ChunkData> {
-        if !(-100_000_000..=100_000_000).contains(&chunk_x)
-            || !(-100_000_000..=100_000_000).contains(&chunk_z)
-        {
-            bail!("chunk coordinate is outside the supported range");
-        }
-        let cx = chunk_x as i32;
-        let cz = chunk_z as i32;
-        if !decorate_features {
-            let mut resolvers = Vec::with_capacity(9);
-            for dz in -1..=1 {
-                for dx in -1..=1 {
-                    resolvers.push(self.generator.resolve_biomes(
-                        cx + dx,
-                        cz + dz,
-                        self.min_y,
-                        self.height,
-                    ));
-                }
+    fn decorated_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+        let mut chunks = self.terrain_area(cx0, cz0, size);
+        let side = (size + 4) as usize;
+        for dz in 0..size + 2 {
+            for dx in 0..size + 2 {
+                let first = dz as usize * side + dx as usize;
+                let around = std::array::from_fn::<usize, 9, _>(|i| first + i / 3 * side + i % 3);
+                let refs = chunks
+                    .get_disjoint_mut(around)
+                    .expect("a chunk and its neighbors are distinct");
+                let (cx, cz) = (cx0 + dx - 1, cz0 + dz - 1);
+                let mut region = FeatureRegion::new(&self.features, cx, cz, refs.into(), [true; 9]);
+                self.decorate_region(&mut region, cx, cz);
             }
-            let neighbors = NeighborBiomes {
-                center_x: cx,
-                center_z: cz,
-                chunks: std::array::from_fn(|index| &resolvers[index]),
-                beardifier: None,
-            };
-            let mut proto = ProtoChunk::new(self.data.env.clone(), cx, cz, self.min_y, self.height);
-            proto.fill_biomes(&resolvers[4]);
-            proto.status = ChunkStatus::Biomes;
-            self.generator.build_terrain(&mut proto, &neighbors);
-            proto.status = ChunkStatus::Terrain;
-            return self.extract_chunk(&mut proto, chunk_x, chunk_z);
         }
-        let mut chunk = self.generate_proto_full(cx, cz)?;
-        self.extract_chunk(&mut chunk, chunk_x, chunk_z)
+        chunks
+    }
+
+    fn generate_proto_full(&self, cx: i32, cz: i32) -> ProtoChunk {
+        self.decorated_area(cx, cz, 1).swap_remove(12)
     }
 
     fn spawn_density(&self, key: &str) -> Result<Df> {
@@ -3582,7 +3499,7 @@ impl Java263Generator {
                 if (-100_000_000..=100_000_000).contains(&cx)
                     && (-100_000_000..=100_000_000).contains(&cz)
                 {
-                    let mut proto = self.generate_proto_full(cx as i32, cz as i32)?;
+                    let mut proto = self.generate_proto_full(cx as i32, cz as i32);
                     if let Some((x, y, z)) = self.spawn_in_chunk(&mut proto, cx, cz) {
                         spawn = WorldSpawn { x, y, z };
                         break;
@@ -4256,7 +4173,10 @@ mod tests {
             ([145, 189, 89], [145, 189, 89])
         );
         for path in ["pink_petals", "wildflowers"] {
-            assert_eq!(block_tint_for(path, &plains, 0, 0), (white, white));
+            assert_eq!(
+                block_tint_for(path, &plains, 0, 0),
+                ([145, 189, 89], [145, 189, 89])
+            );
         }
         for path in [
             "pale_oak_leaves",
@@ -4279,8 +4199,8 @@ mod tests {
         assert!(top == [76, 118, 60] || top == [106, 112, 57]);
         assert_eq!(swamp.grass_at(0, 0), top);
         assert_eq!(block_tint_kind("grass_block"), 1);
-        assert_eq!(block_tint_kind("pink_petals"), 0);
-        assert_eq!(block_tint_kind("wildflowers"), 0);
+        assert_eq!(block_tint_kind("pink_petals"), 2);
+        assert_eq!(block_tint_kind("wildflowers"), 2);
         assert_eq!(block_tint_kind("oak_leaves"), 3);
         assert_eq!(block_tint_kind("spruce_leaves"), 4);
         assert_eq!(block_tint_kind("birch_leaves"), 5);
@@ -4289,7 +4209,7 @@ mod tests {
         assert_eq!(block_tint_kind("pale_oak_leaves"), 0);
         assert_eq!(
             block_tint_for("lily_pad", &plains, 0, 0),
-            ([113, 195, 92], [113, 195, 92])
+            ([32, 128, 48], [32, 128, 48])
         );
         assert_eq!(
             block_tint_for("attached_melon_stem", &plains, 0, 0),
@@ -4325,11 +4245,8 @@ mod tests {
                 let Some(height) = chunk.surface_y(x, z) else {
                     continue;
                 };
-                let wildcard = [255u8, 255, 255];
-                let (_, top_tint) = chunk.block_tints(x, height, z, "minecraft:grass_block");
-                if top_tint != wildcard {
-                    checked_grass = true;
-                }
+                let grass = chunk.biome_tint(x, height, z, 1);
+                checked_grass |= grass.is_some_and(|tint| tint != [255; 3]);
                 for y in
                     (height - 8).max(chunk.min_y)..=(height + 2).min(chunk.min_y + chunk.height - 1)
                 {
@@ -4536,6 +4453,8 @@ mod tests {
                     full_cube: false,
                     fluid: FluidKind::None,
                     face_tiles: [0; 6],
+                    tinted: 0x3f,
+                    overlay_tile: 0,
                     plant_tile: 0,
                     cactus: false,
                     model_id: 0,
@@ -4545,6 +4464,7 @@ mod tests {
                     layer: 0,
                     tint_kind: 0,
                     fixed_tint: [255, 255, 255],
+                    traits: BlockTraits::cube(false),
                 },
                 BlockEntry {
                     state: 1,
@@ -4555,6 +4475,8 @@ mod tests {
                     full_cube: true,
                     fluid: FluidKind::None,
                     face_tiles: [1; 6],
+                    tinted: 0x3f,
+                    overlay_tile: 0,
                     plant_tile: 0,
                     cactus: false,
                     model_id: 0,
@@ -4564,6 +4486,7 @@ mod tests {
                     layer: 0,
                     tint_kind: 1,
                     fixed_tint: [255, 255, 255],
+                    traits: BlockTraits::cube(true),
                 },
             ],
             biome_quarts: vec![0],
@@ -4856,7 +4779,13 @@ mod tests {
         };
         let nether = data.generator(seed, Dimension::Nether).unwrap();
         let chunk = nether.generate(-250, -512).unwrap();
-        let terrain = nether.generate_terrain_only(-250, -512).unwrap();
+        let terrain = nether
+            .extract_chunk(
+                &mut nether.terrain_area(-250, -512, 1).swap_remove(12),
+                -250,
+                -512,
+            )
+            .unwrap();
         assert!(count(&chunk, "minecraft:basalt") > count(&terrain, "minecraft:basalt"));
         assert!(
             chunk
@@ -5018,13 +4947,12 @@ mod tests {
                 if count == 0 {
                     continue;
                 }
-                if entry.model_id != 0 {
-                    model_blocks += count;
-                    *model_names.entry(entry.name.clone()).or_insert(0usize) += count;
-                } else if entry.plant_tile != 0 {
-                    plant_blocks += count;
-                } else if entry.full_cube {
+                if entry.full_cube {
                     cube_blocks += count;
+                } else if entry.model_id != 0 {
+                    model_blocks += count;
+                    plant_blocks += count * usize::from(entry.plant_tile != 0);
+                    *model_names.entry(entry.name.clone()).or_insert(0usize) += count;
                 }
             }
             (model_blocks, plant_blocks, cube_blocks, model_names)

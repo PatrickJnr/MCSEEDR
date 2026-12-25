@@ -48,9 +48,45 @@ pub struct SkyState {
     pub moon_angle: f32,
     pub star_angle: f32,
     pub star_brightness: f32,
-    pub sky_light_factor: f32,
-    pub sky_light_level: f32,
-    pub sky_light_color: [f32; 3],
+    pub sky_light: [f32; 3],
+    pub ambient_light: [f32; 3],
+    pub block_light_tint: [f32; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DimensionLook {
+    sky: [f32; 3],
+    fog: [f32; 3],
+    ambient: [f32; 3],
+    light: [f32; 3],
+    light_factor: f32,
+    fog_range: Option<(f32, f32)>,
+}
+
+const RAIN_LIGHT: [f32; 3] = rgb(0x7a7aff);
+const RAIN_LIGHT_FACTOR: f32 = 0.24;
+const RAIN_LIGHT_SHARE: f32 = 0.3125;
+const RAIN_FOG: [f32; 3] = [0.5, 0.5, 0.6];
+
+const fn rgb(color: u32) -> [f32; 3] {
+    [
+        (color >> 16 & 0xff) as f32 / 255.0,
+        (color >> 8 & 0xff) as f32 / 255.0,
+        (color & 0xff) as f32 / 255.0,
+    ]
+}
+
+fn multiply(a: [f32; 3], b: [f32; 4]) -> [f32; 3] {
+    std::array::from_fn(|index| a[index] * b[index])
+}
+
+fn toward(a: [f32; 3], b: [f32; 3], share: f32) -> [f32; 3] {
+    std::array::from_fn(|index| a[index] + (b[index] - a[index]) * share)
+}
+
+fn toward_gray([r, g, b]: [f32; 3], brightness: f32, share: f32) -> [f32; 3] {
+    let gray = (0.3 * r + 0.59 * g + 0.11 * b) * brightness;
+    toward([r, g, b], [gray; 3], share)
 }
 
 fn parse_argb(text: &str) -> Option<[f32; 4]> {
@@ -246,14 +282,11 @@ pub struct EnvironmentColors {
     biome_water_fog_end: HashMap<String, f32>,
     biome_ambient_particles: HashMap<String, (String, f32)>,
     biome_climate: HashMap<String, BiomeData>,
-    overworld_sky: [f32; 3],
-    overworld_fog: [f32; 3],
-    overworld_cloud_height: f32,
-    overworld_cloud_color: [f32; 3],
-    overworld_cloud_alpha: f32,
-    nether_fog: [f32; 3],
-    end_fog: [f32; 3],
-    fog_ranges: [Option<(f32, f32)>; 3],
+    looks: [DimensionLook; 3],
+    cloud_height: f32,
+    cloud_color: [f32; 3],
+    cloud_alpha: f32,
+    block_light_tint: [f32; 3],
     timeline: Option<SkyTimeline>,
     pub source: String,
 }
@@ -463,14 +496,36 @@ impl Default for EnvironmentColors {
             biome_water_fog_end: HashMap::new(),
             biome_ambient_particles: HashMap::new(),
             biome_climate: HashMap::new(),
-            overworld_sky: [0.4706, 0.6549, 1.0],
-            overworld_fog: [0.7529, 0.8471, 1.0],
-            overworld_cloud_height: 192.33,
-            overworld_cloud_color: [1.0, 1.0, 1.0],
-            overworld_cloud_alpha: 0.8,
-            nether_fog: [0.2, 0.0314, 0.0314],
-            end_fog: [0.0941, 0.0745, 0.0941],
-            fog_ranges: [None; 3],
+            looks: [
+                DimensionLook {
+                    sky: rgb(0x78a7ff),
+                    fog: rgb(0xc0d8ff),
+                    ambient: rgb(0x0a0a0a),
+                    light: [1.0; 3],
+                    light_factor: 1.0,
+                    fog_range: None,
+                },
+                DimensionLook {
+                    sky: rgb(0x330808),
+                    fog: rgb(0x330808),
+                    ambient: rgb(0x302821),
+                    light: rgb(0x7a7aff),
+                    light_factor: 0.0,
+                    fog_range: None,
+                },
+                DimensionLook {
+                    sky: [0.0; 3],
+                    fog: rgb(0x181318),
+                    ambient: rgb(0x3f473f),
+                    light: rgb(0xac60cd),
+                    light_factor: 0.0,
+                    fog_range: None,
+                },
+            ],
+            cloud_height: 192.33,
+            cloud_color: [1.0; 3],
+            cloud_alpha: 0.8,
+            block_light_tint: rgb(0xffd88c),
             timeline: None,
             source: "built-in 26.3 defaults".to_string(),
         }
@@ -554,40 +609,38 @@ impl EnvironmentColors {
             let color = |plain: &str, visual: &str| {
                 find_visual_color(&value, visual).or_else(|| find_visual_color(&value, plain))
             };
-            match dimension {
-                Dimension::Overworld => {
-                    if let Some(sky) = color("sky_color", "minecraft:visual/sky_color") {
-                        out.overworld_sky = sky;
-                    }
-                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
-                        out.overworld_fog = fog;
-                    }
-                    if let Some(height) =
-                        find_visual_number(&value, "minecraft:visual/cloud_height")
-                            .or_else(|| find_visual_number(&value, "cloud_height"))
-                            .filter(|height| height.is_finite() && *height > 0.0)
-                    {
-                        out.overworld_cloud_height = height;
-                    }
-                    if let Some(cloud) = color("cloud_color", "minecraft:visual/cloud_color") {
-                        out.overworld_cloud_color = cloud;
-                    }
-                    if let Some(alpha) = find_visual_alpha(&value, "minecraft:visual/cloud_color")
-                        .or_else(|| find_visual_alpha(&value, "cloud_color"))
-                    {
-                        out.overworld_cloud_alpha = alpha;
-                    }
+            if dimension == Dimension::Overworld {
+                if let Some(height) = find_visual_number(&value, "minecraft:visual/cloud_height")
+                    .or_else(|| find_visual_number(&value, "cloud_height"))
+                    .filter(|height| height.is_finite() && *height > 0.0)
+                {
+                    out.cloud_height = height;
                 }
-                Dimension::Nether => {
-                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
-                        out.nether_fog = fog;
-                    }
+                if let Some(cloud) = color("cloud_color", "minecraft:visual/cloud_color") {
+                    out.cloud_color = cloud;
                 }
-                Dimension::End => {
-                    if let Some(fog) = color("fog_color", "minecraft:visual/fog_color") {
-                        out.end_fog = fog;
-                    }
+                if let Some(alpha) = find_visual_alpha(&value, "minecraft:visual/cloud_color")
+                    .or_else(|| find_visual_alpha(&value, "cloud_color"))
+                {
+                    out.cloud_alpha = alpha;
                 }
+            }
+            if let Some(tint) = color("block_light_tint", "minecraft:visual/block_light_tint") {
+                out.block_light_tint = tint;
+            }
+            let look = &mut out.looks[dimension_index(dimension)];
+            for (slot, name) in [
+                (&mut look.sky, "sky_color"),
+                (&mut look.fog, "fog_color"),
+                (&mut look.ambient, "ambient_light_color"),
+                (&mut look.light, "sky_light_color"),
+            ] {
+                if let Some(found) = color(name, &format!("minecraft:visual/{name}")) {
+                    *slot = found;
+                }
+            }
+            if let Some(factor) = find_visual_number(&value, "minecraft:visual/sky_light_factor") {
+                look.light_factor = factor;
             }
             let start = find_visual_number(&value, "minecraft:visual/fog_start_distance")
                 .or_else(|| find_visual_number(&value, "fog_start_distance"));
@@ -599,7 +652,7 @@ impl EnvironmentColors {
                 && start >= 0.0
                 && end > start
             {
-                out.fog_ranges[dimension_index(dimension)] = Some((start, end));
+                look.fog_range = Some((start, end));
             }
         }
         loaded
@@ -677,58 +730,70 @@ impl EnvironmentColors {
         self.timeline.is_some()
     }
 
-    pub fn sky_state(&self, dimension: Dimension, biome: &str, time_of_day: f32) -> SkyState {
+    pub fn sky_state(
+        &self,
+        dimension: Dimension,
+        biome: &str,
+        time_of_day: f32,
+        rain: f32,
+    ) -> SkyState {
         let time = if time_of_day.is_finite() {
             time_of_day.rem_euclid(1.0)
         } else {
             0.0
         };
         let ticks = (time * 24000.0).round() as i32;
-        let base_sky = self.sky_color(dimension, biome);
-        let base_fog = self.fog_color(dimension, biome);
-        let base_cloud = self.cloud_color();
-        let base_cloud_alpha = self.cloud_alpha();
+        let look = &self.looks[dimension_index(dimension)];
         let mut state = SkyState {
-            sky_color: base_sky,
-            fog_color: base_fog,
-            cloud_color: base_cloud,
-            cloud_alpha: base_cloud_alpha,
+            sky_color: self.sky_color(dimension, biome),
+            fog_color: self.fog_color(dimension, biome),
+            cloud_color: self.cloud_color,
+            cloud_alpha: self.cloud_alpha,
             sunrise_color: [0.0; 4],
             sun_angle: (270.0 + time * 360.0) % 360.0,
             moon_angle: (270.0 + time * 360.0 + 180.0) % 360.0,
             star_angle: (270.0 + time * 360.0) % 360.0,
             star_brightness: 0.0,
-            sky_light_factor: 1.0,
-            sky_light_level: 1.0,
-            sky_light_color: [1.0, 1.0, 1.0],
+            sky_light: look.light.map(|channel| channel * look.light_factor),
+            ambient_light: look.ambient,
+            block_light_tint: self.block_light_tint,
         };
         if dimension != Dimension::Overworld {
             return state;
         }
+        let light = self.follow_timeline(&mut state, ticks);
+        let rain = rain.clamp(0.0, 1.0);
+        let (light_color, light_factor) = light;
+        let light_color = toward(light_color, RAIN_LIGHT, RAIN_LIGHT_SHARE * rain);
+        let light_factor =
+            light_factor + (RAIN_LIGHT_FACTOR - light_factor) * RAIN_LIGHT_SHARE * rain;
+        state.sky_light = light_color.map(|channel| channel * light_factor);
+        state.sky_color = toward_gray(state.sky_color, 0.6, 0.75 * rain);
+        state.cloud_color = toward_gray(state.cloud_color, 0.24, 0.5 * rain);
+        state.star_brightness *= 1.0 - rain;
+        let dim = toward([1.0; 3], RAIN_FOG, rain);
+        for index in 0..3 {
+            state.fog_color[index] *= dim[index];
+            state.sunrise_color[index] *= dim[index];
+        }
+        state
+    }
+
+    fn follow_timeline(&self, state: &mut SkyState, ticks: i32) -> ([f32; 3], f32) {
+        let look = &self.looks[dimension_index(Dimension::Overworld)];
+        let (mut light_color, mut light_factor) = (look.light, look.light_factor);
         let Some(timeline) = &self.timeline else {
-            return state;
+            return (light_color, light_factor);
         };
         if let Some(color) = timeline.color("sky_color", ticks) {
-            state.sky_color = [
-                base_sky[0] * color[0],
-                base_sky[1] * color[1],
-                base_sky[2] * color[2],
-            ];
+            state.sky_color = multiply(state.sky_color, color);
         }
         if let Some(color) = timeline.color("fog_color", ticks) {
-            state.fog_color = [
-                base_fog[0] * color[0],
-                base_fog[1] * color[1],
-                base_fog[2] * color[2],
-            ];
+            state.fog_color = multiply(state.fog_color, color);
         }
         if let Some(color) = timeline.color("cloud_color", ticks) {
-            state.cloud_color = [
-                base_cloud[0] * color[0],
-                base_cloud[1] * color[1],
-                base_cloud[2] * color[2],
-            ];
-            state.cloud_alpha = (base_cloud_alpha * color[3]).clamp(0.0, 1.0);
+            state.cloud_color = multiply(state.cloud_color, color);
+            state.cloud_alpha = (state.cloud_alpha * color[3]).clamp(0.0, 1.0);
         }
         if let Some(color) = timeline.color("sunrise_sunset_color", ticks) {
             state.sunrise_color = color;
@@ -745,16 +810,13 @@ impl EnvironmentColors {
         if let Some(value) = timeline.number("star_brightness", ticks) {
             state.star_brightness = value;
         }
-        if let Some(value) = timeline.number("sky_light_factor", ticks) {
-            state.sky_light_factor = value;
-        }
-        if let Some(value) = timeline.number("sky_light_level", ticks) {
-            state.sky_light_level = value.clamp(0.0, 1.0);
-        }
         if let Some(color) = timeline.color("sky_light_color", ticks) {
-            state.sky_light_color = [color[0], color[1], color[2]];
+            light_color = multiply(light_color, color);
         }
-        state
+        if let Some(value) = timeline.number("sky_light_factor", ticks) {
+            light_factor *= value;
+        }
+        (light_color, light_factor)
     }
 
     fn biome_key(biome: &str) -> &str {
@@ -765,32 +827,21 @@ impl EnvironmentColors {
     pub fn sky_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
         match dimension {
             Dimension::Overworld => {
-                let key = Self::biome_key(biome);
-                self.biome_sky
-                    .get(key)
-                    .copied()
-                    .unwrap_or(self.overworld_sky)
+                let own = self.biome_sky.get(Self::biome_key(biome)).copied();
+                own.unwrap_or(self.looks[0].sky)
             }
             Dimension::Nether => self.fog_color(dimension, biome),
-            Dimension::End => [0.0, 0.0, 0.0],
+            Dimension::End => self.looks[2].sky,
         }
     }
 
     pub fn fog_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
-        let key = Self::biome_key(biome);
-        match dimension {
-            Dimension::Overworld => self
-                .biome_fog
-                .get(key)
-                .copied()
-                .unwrap_or(self.overworld_fog),
-            Dimension::Nether => self.biome_fog.get(key).copied().unwrap_or(self.nether_fog),
-            Dimension::End => self.biome_fog.get(key).copied().unwrap_or(self.end_fog),
-        }
+        let own = self.biome_fog.get(Self::biome_key(biome)).copied();
+        own.unwrap_or(self.looks[dimension_index(dimension)].fog)
     }
 
     pub fn fog_range(&self, dimension: Dimension) -> Option<(f32, f32)> {
-        self.fog_ranges[dimension_index(dimension)]
+        self.looks[dimension_index(dimension)].fog_range
     }
 
     pub fn water_fog_color(&self, dimension: Dimension, biome: &str) -> [f32; 3] {
@@ -828,15 +879,7 @@ impl EnvironmentColors {
     }
 
     pub fn cloud_height(&self) -> f32 {
-        self.overworld_cloud_height
-    }
-
-    pub fn cloud_color(&self) -> [f32; 3] {
-        self.overworld_cloud_color
-    }
-
-    pub fn cloud_alpha(&self) -> f32 {
-        self.overworld_cloud_alpha
+        self.cloud_height
     }
 
     pub fn biome_snows(&self, biome: &str, x: i32, y: i32, z: i32) -> bool {
@@ -874,8 +917,7 @@ mod tests {
     fn cloud_layer_uses_jar_defaults() {
         let colors = EnvironmentColors::default();
         assert!((colors.cloud_height() - 192.33).abs() < 0.01);
-        assert!((colors.cloud_alpha() - 0.8).abs() < 0.01);
-        let state = colors.sky_state(Dimension::Overworld, "minecraft:plains", 0.62);
+        let state = colors.sky_state(Dimension::Overworld, "minecraft:plains", 0.62, 0.0);
         assert!((state.cloud_alpha - 0.8).abs() < 0.01);
     }
 
@@ -893,23 +935,39 @@ mod tests {
     }
 
     #[test]
-    fn timeline_maps_gameplay_sky_light_level_and_colour() {
+    fn sky_light_combines_the_dimension_and_the_time_of_day() {
         let timeline = SkyTimeline::parse(
-            r##"{"period_ticks":24000,"tracks":{"minecraft:gameplay/sky_light_level":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.26666668},{"ticks":24000,"value":0.26666668}]},"minecraft:visual/sky_light_color":{"modifier":"multiply","keyframes":[{"ticks":0,"value":"#7a7aff"},{"ticks":24000,"value":"#7a7aff"}]}}}"##,
+            r##"{"period_ticks":24000,"tracks":{"minecraft:visual/sky_light_factor":{"modifier":"multiply","keyframes":[{"ticks":0,"value":0.24},{"ticks":24000,"value":0.24}]},"minecraft:visual/sky_light_color":{"modifier":"multiply","keyframes":[{"ticks":0,"value":"#7a7aff"},{"ticks":24000,"value":"#7a7aff"}]}}}"##,
         )
         .unwrap();
-        assert!((timeline.number("sky_light_level", 12000).unwrap() - 0.26666668).abs() < 1e-6);
+        assert_eq!(timeline.number("sky_light_factor", 12000), Some(0.24));
         let colors = EnvironmentColors {
             timeline: Some(timeline),
             ..Default::default()
         };
-        let state = colors.sky_state(Dimension::Overworld, "plains", 0.75);
-        assert!((state.sky_light_level - 0.26666668).abs() < 1e-6);
-        assert!((state.sky_light_color[0] - 122.0 / 255.0).abs() < 0.01);
-        assert!((state.sky_light_color[2] - 1.0).abs() < 0.01);
-        let nether = colors.sky_state(Dimension::Nether, "nether_wastes", 0.75);
-        assert_eq!(nether.sky_light_level, 1.0);
-        assert_eq!(nether.sky_light_color, [1.0, 1.0, 1.0]);
+        let state = colors.sky_state(Dimension::Overworld, "plains", 0.75, 0.0);
+        assert!((state.sky_light[0] - 122.0 / 255.0 * 0.24).abs() < 0.001);
+        assert!((state.sky_light[2] - 0.24).abs() < 0.001);
+        assert!(close(state.ambient_light, [10; 3]));
+        let nether = colors.sky_state(Dimension::Nether, "nether_wastes", 0.75, 1.0);
+        assert_eq!(nether.sky_light, [0.0; 3]);
+        assert!(close(nether.ambient_light, [48, 40, 33]));
+    }
+
+    #[test]
+    fn rain_turns_the_day_gray() {
+        let colors = EnvironmentColors::default();
+        let state = |rain| colors.sky_state(Dimension::Overworld, "plains", 0.25, rain);
+        let (dry, half, wet) = (state(0.0), state(0.5), state(1.0));
+        let [r, g, b] = dry.sky_color;
+        let gray = (0.3 * r + 0.59 * g + 0.11 * b) * 0.6;
+        assert!((wet.sky_color[0] - (r * 0.25 + gray * 0.75)).abs() < 1e-5);
+        assert!((wet.fog_color[2] - dry.fog_color[2] * 0.6).abs() < 1e-5);
+        assert!((wet.sky_light[2] - (1.0 - 0.76 * 0.3125)).abs() < 1e-5);
+        for channel in 0..3 {
+            let middle = (dry.sky_color[channel] + wet.sky_color[channel]) * 0.5;
+            assert!((half.sky_color[channel] - middle).abs() < 1e-5);
+        }
     }
 
     #[test]
@@ -955,7 +1013,9 @@ mod tests {
                 colors.fog_color(Dimension::End, "minecraft:the_end"),
                 [24, 19, 24]
             ));
-            assert!(colors.fog_range(Dimension::Nether).is_some());
+            let end = colors.sky_state(Dimension::End, "minecraft:the_end", 0.0, 0.0);
+            assert!(close(end.ambient_light, [63, 71, 63]));
+            assert!(close(end.block_light_tint, [255, 216, 140]));
             let (start, end) = colors.fog_range(Dimension::Nether).unwrap();
             assert!((start - 10.0).abs() < 0.01 && (end - 96.0).abs() < 0.01);
             assert!(colors.biome_precipitates("minecraft:plains"));

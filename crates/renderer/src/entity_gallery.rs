@@ -1,12 +1,9 @@
 use crate::camera::Camera;
+use crate::entities::{GalleryEntityLayer, gallery_entity_mesh};
+use crate::entity_animation::rigid_kind;
 use crate::entity_model;
-use crate::raster::{
-    RenderOptions, RenderResult, render_gpu_meshes, render_gpu_meshes_rgba_with_atlas_pixels,
-};
-use crate::voxel::{
-    GalleryEntityLayer, GpuChunkMesh, GpuMeshOptions, LightingMode, gallery_entity_mesh,
-    mesh_gpu_chunk,
-};
+use crate::raster::{RenderOptions, RenderResult, render_gpu_meshes, render_gpu_meshes_rgba};
+use crate::voxel::{GpuChunkMesh, GpuMeshOptions, mesh_gpu_chunk};
 use mcseedr_core::{
     AtlasImage, AtlasMapping, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE, ENTITY_KINDS, SimpleEntity,
     VoxelBlock, VoxelSource, entity_slot,
@@ -221,13 +218,10 @@ fn entity_mesh(
     mesh_gpu_chunk(
         &sources,
         &GpuMeshOptions {
-            max_y: None,
-            lod_step: 1,
             mapping: Some(mapping),
-            lighting: LightingMode::Simple,
             entity_variant: variant,
             model_version: version,
-            anim_time: None,
+            ..GpuMeshOptions::default()
         },
     )
 }
@@ -492,13 +486,9 @@ pub fn gallery_mob_mesh(
     let mesh = mesh_gpu_chunk(
         &sources,
         &GpuMeshOptions {
-            max_y: None,
-            lod_step: 1,
             mapping: Some(mapping),
-            lighting: LightingMode::Simple,
-            entity_variant: 0,
-            model_version: None,
             anim_time: Some(time),
+            ..GpuMeshOptions::default()
         },
     );
     let (bounds_min, bounds_max) = model_bounds(&parts);
@@ -551,21 +541,11 @@ pub fn render_gallery_mesh(
     let camera = Camera::look_at(eye, center, 40.0);
     let options = RenderOptions {
         background: GALLERY_BACKGROUND,
-        fog_start: 1_000.0,
-        fog_end: 2_000.0,
-        near: 0.05,
         time,
         animate: true,
-        chunk_settle: 1.0,
-        cull_back: false,
-        sort_translucent: true,
-        underwater: false,
-        underwater_fog: [5, 5, 51],
-        ambient_particle: [0.0; 4],
-        exposure: 1.18,
-        lift: 0.13,
+        ..RenderOptions::default()
     };
-    let image = render_gpu_meshes_rgba_with_atlas_pixels(
+    let image = render_gpu_meshes_rgba(
         std::slice::from_ref(&mob.mesh),
         &camera,
         width,
@@ -604,19 +584,9 @@ fn render_cell(
 ) -> CellRender {
     let options = RenderOptions {
         background,
-        fog_start: 1_000.0,
-        fog_end: 2_000.0,
-        near: 0.05,
         time,
         animate,
-        chunk_settle: 1.0,
-        cull_back: false,
-        sort_translucent: true,
-        underwater: false,
-        underwater_fog: [5, 5, 51],
-        ambient_particle: [0.0; 4],
-        exposure: 1.18,
-        lift: 0.13,
+        ..RenderOptions::default()
     };
     let image = render_gpu_meshes(
         std::slice::from_ref(mesh),
@@ -965,7 +935,7 @@ pub fn render_entity_gallery(
             {
                 flags.push("wrong aspect");
             }
-            if animated_pixels == 0 {
+            if animated_pixels == 0 && !rigid_kind(kind) {
                 flags.push("no animation");
             }
             if semi_alpha_pixels > 1 && translucent_triangles == 0 {
@@ -1047,7 +1017,7 @@ pub fn render_entity_gallery(
             }
             if is_pose_kind(kind) {
                 let mut frames: Vec<Vec<u8>> = Vec::new();
-                for time in [0.0, 0.65, 1.3, 2.1] {
+                for time in [0.0, 0.1, 1.3, 2.1] {
                     let frame = render_cell(&mesh, &camera, atlas, cell, background, time, true);
                     if !frames.iter().any(|existing| existing == &frame.image.rgb) {
                         frames.push(frame.image.rgb);
@@ -1326,19 +1296,13 @@ mod tests {
             texture_count: 0,
             mip_levels: vec![pixels],
             entity_mask: [(1u128 << ENTITY_KINDS.len()) - 1, 0, 0, 0],
-            animations: Vec::new(),
-            layer_tiles: [0; 4],
             entity_tall_mask: [
                 (1u128 << 15) | (1u128 << 18) | (1u128 << 42) | (1u128 << 69),
                 0,
                 0,
                 0,
             ],
-            equipment_mask: 0,
-            end_sky: None,
-            fx: None,
-            clouds: None,
-            celestial: None,
+            ..AtlasImage::default()
         }
     }
 

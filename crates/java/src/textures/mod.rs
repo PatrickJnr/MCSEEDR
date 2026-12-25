@@ -1,10 +1,12 @@
 use mcseedr_core::{
-    AtlasAnimation, AtlasImage, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
-    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ItemModel, ItemTransform, ModelQuad,
+    ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_PAD, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasAnimation,
+    AtlasImage, BlockModel, DetailTexture, ENTITY_ATLAS_BASE_Y, ENTITY_ATLAS_SIZE,
+    EQUIPMENT_ATLAS_BASE_Y, EQUIPMENT_ATLAS_SIZE, ItemModel, ItemTransform, ModelOption, ModelQuad,
+    NO_FACE, atlas_source_texel,
 };
 use serde_json::Value;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, File};
 use std::io::{Cursor, Read};
@@ -15,29 +17,30 @@ use std::sync::{Arc, Mutex};
 static NEXT_ATLAS_ID: AtomicU64 = AtomicU64::new(1);
 use zip::ZipArchive;
 
-const ATLAS_SIZE: u32 = 4096;
-const ATLAS_CELL: u32 = 24;
-const ATLAS_PAD: u32 = 4;
 const TILE_SIZE: u32 = 16;
 const DEFAULT_GRASS_TINT: [u8; 3] = [145, 189, 89];
 const DEFAULT_FOLIAGE_TINT: [u8; 3] = [119, 171, 47];
 const DEFAULT_DRY_FOLIAGE_TINT: [u8; 3] = [92, 105, 66];
 
 mod assets;
+mod block_entities;
 mod builder;
 mod entities;
 mod legacy;
+mod mip;
 mod model;
 #[cfg(test)]
 mod tests;
 mod variants;
 
 use assets::*;
+use block_entities::*;
 use builder::*;
 use entities::*;
 pub use entities::{entity_texture_path, equipment_texture_path};
 pub use legacy::legacy_block_name;
 use legacy::legacy_spec;
+use mip::*;
 use model::*;
 use variants::*;
 pub use variants::{EntityVariantTexture, load_entity_variants};
@@ -49,12 +52,27 @@ pub struct BlockAppearance {
     pub cube: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StateAppearance {
     pub face_tiles: [u16; 6],
+    pub tinted: u8,
+    pub overlay_tile: u16,
     pub plant_tile: u16,
     pub cube: bool,
     pub model: Option<Arc<BlockModel>>,
+}
+
+impl StateAppearance {
+    fn cube(face_tiles: [u16; 6]) -> Self {
+        Self {
+            face_tiles,
+            tinted: (0..6).fold(0, |mask, face| {
+                mask | u8::from(face_tiles[face] == face_tiles[2]) << face
+            }),
+            cube: true,
+            ..Self::default()
+        }
+    }
 }
 
 pub struct BlockTextures {
@@ -65,7 +83,7 @@ pub struct BlockTextures {
     item_models: HashMap<String, RawModel>,
     item_pull_models: HashMap<String, Vec<(f32, RawModel)>>,
     item_charge_models: HashMap<String, Vec<(u8, RawModel)>>,
-    tiles: HashMap<String, u16>,
+    sprites: HashMap<String, Sprite>,
     state_cache: Mutex<HashMap<String, StateAppearance>>,
     pub source: String,
     pub texture_count: u32,
@@ -75,6 +93,13 @@ pub struct BlockTextures {
     foliage_colormap: Option<Vec<[u8; 3]>>,
     dry_foliage_colormap: Option<Vec<[u8; 3]>>,
     legacy: bool,
+}
+
+pub(crate) fn is_invisible(block_path: &str) -> bool {
+    matches!(
+        block_path,
+        "barrier" | "light" | "structure_void" | "moving_piston"
+    )
 }
 
 impl BlockTextures {
@@ -123,7 +148,9 @@ impl BlockTextures {
     }
 
     pub fn tile(&self, name: &str) -> Option<u16> {
-        self.tiles.get(&normalize_texture_name(name)).copied()
+        self.sprites
+            .get(&normalize_texture_name(name))
+            .map(|sprite| sprite.tile)
     }
 
     pub fn grass_color(&self, temperature: f32, downfall: f32) -> [u8; 3] {
@@ -160,177 +187,111 @@ impl BlockTextures {
         if let Ok(cache) = self.state_cache.lock()
             && let Some(hit) = cache.get(&key)
         {
-            return StateAppearance {
-                face_tiles: hit.face_tiles,
-                plant_tile: hit.plant_tile,
-                cube: hit.cube,
-                model: hit.model.clone(),
-            };
+            return hit.clone();
         }
         let resolved = self.resolve_state(block_path, &sorted);
         if let Ok(mut cache) = self.state_cache.lock() {
-            cache.insert(
-                key,
-                StateAppearance {
-                    face_tiles: resolved.face_tiles,
-                    plant_tile: resolved.plant_tile,
-                    cube: resolved.cube,
-                    model: resolved.model.clone(),
-                },
-            );
+            cache.insert(key, resolved.clone());
         }
         resolved
     }
 
+    fn baker(&self) -> Baker<'_> {
+        Baker {
+            sprites: &self.sprites,
+            atlas: &self.atlas,
+        }
+    }
+
+    fn bake_state(&self, definition: &Value, properties: &HashMap<&str, &str>) -> BlockModel {
+        let baker = self.baker();
+        let definition_of = |reference: &ModelRef| {
+            self.defs
+                .get(&normalize_model_ref(&reference.name))
+                .and_then(Option::as_ref)
+        };
+        let (multipart, references) = state_model_parts(definition, properties);
+        let ambient_occlusion = references
+            .iter()
+            .flatten()
+            .find_map(definition_of)
+            .is_none_or(|raw| raw.ambient_occlusion != Some(false));
+        let parts: Vec<Vec<ModelOption>> = references
+            .iter()
+            .map(|options| {
+                options
+                    .iter()
+                    .filter_map(|reference| {
+                        let raw = definition_of(reference)?;
+                        Some((reference.weight, baker.model(raw, reference)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .filter(|options| !options.is_empty())
+            .collect();
+        BlockModel {
+            quads: parts
+                .iter()
+                .flat_map(|options| options[0].1.iter().copied())
+                .collect(),
+            parts: if parts.iter().any(|options| options.len() > 1) {
+                parts
+            } else {
+                Vec::new()
+            },
+            multipart,
+            ambient_occlusion,
+        }
+    }
+
     fn resolve_state(&self, block_path: &str, properties: &[(&str, &str)]) -> StateAppearance {
-        if matches!(block_path, "end_portal" | "end_gateway") || block_path.ends_with("banner") {
+        if matches!(block_path, "end_portal" | "end_gateway")
+            || block_path.ends_with("banner")
+            || is_invisible(block_path)
+        {
             return StateAppearance::default();
         }
-        if block_path == "seagrass"
-            && let Some(tile) = self.tiles.get("seagrass")
-        {
-            return StateAppearance {
-                plant_tile: *tile,
-                ..Default::default()
-            };
-        }
+        let props: HashMap<&str, &str> = properties.iter().copied().collect();
         if let Some(definition) = self.states.get(block_path) {
-            let props: HashMap<&str, &str> = properties.iter().copied().collect();
-            let refs = state_model_refs(
-                definition,
-                &props,
-                matches!(block_path, "fire" | "soul_fire"),
-            );
-            let mut quads: Vec<ModelQuad> = Vec::new();
-            let mut plant_tile = 0u16;
-            let mut cross_only = false;
-            for model_ref in &refs {
-                let normalized = normalize_model_ref(&model_ref.name);
-                let Some(Some(raw)) = self.defs.get(&normalized) else {
-                    continue;
-                };
-                if raw.cross && raw.elements.as_ref().is_none_or(Vec::is_empty) {
-                    let texture = raw.textures.get("cross").cloned().or_else(|| {
-                        raw.textures
-                            .iter()
-                            .min_by(|left, right| left.0.cmp(right.0))
-                            .map(|(_, value)| value.clone())
-                    });
-                    if let Some(texture) = texture
-                        && let Some(tile) = self
-                            .tiles
-                            .get(&normalize_texture(&resolve_texture(raw, &texture)))
-                    {
-                        plant_tile = *tile;
-                        cross_only = true;
-                    }
-                    continue;
-                }
-                let Some(elements) = raw.elements.as_ref() else {
-                    continue;
-                };
-                let translucent = (raw.translucent && !matches!(block_path, "ice" | "frosted_ice"))
-                    || is_translucent_block(block_path);
-                let marker_start = quads.len();
-                for element in elements {
-                    append_element_quads(
-                        raw,
-                        element,
-                        &self.tiles,
-                        model_ref.x,
-                        model_ref.y,
-                        model_ref.uvlock,
-                        translucent,
-                        &mut quads,
-                    );
-                }
-                if let Some((part_index, option, options)) = model_ref.variant {
-                    let marker = 0x80
-                        | ((options.clamp(1, 4) - 1) << 5)
-                        | ((part_index & 7) << 2)
-                        | (option & 3);
-                    for quad in &mut quads[marker_start..] {
-                        quad.anim = marker;
-                    }
+            let mut model = self.bake_state(definition, &props);
+            append_block_entity(block_path, &props, &self.sprites, &mut model);
+            if matches!(block_path, "pink_petals" | "wildflowers") {
+                let options = model.parts.iter_mut().flatten();
+                let quads = options.flat_map(|(_, quads)| quads).chain(&mut model.quads);
+                for quad in quads.filter(|quad| quad.tint_index == 0) {
+                    quad.tint_index = -1;
                 }
             }
-            if plant_tile != 0 && quads.is_empty() && cross_only {
-                return StateAppearance {
-                    face_tiles: [0; 6],
-                    plant_tile,
-                    cube: false,
-                    model: None,
-                };
-            }
-            if !quads.is_empty() {
-                let face_tiles = derive_face_tiles(&quads);
-                let single_full_cube = quads.len() == 6
-                    && refs.len() == 1
-                    && refs[0].y == 0
-                    && refs[0].x == 0
-                    && face_tiles.iter().all(|tile| *tile != 0)
-                    && !is_translucent_block(block_path)
-                    && is_full_cube_definition(&self.defs, &refs[0].name);
-                if single_full_cube {
-                    return StateAppearance {
-                        face_tiles,
-                        plant_tile: 0,
-                        cube: true,
-                        model: None,
-                    };
-                }
+            if let Some(first) = model.quads.first() {
+                let (face_tiles, tinted) = derive_faces(&model.quads);
+                let overlay = cube_overlay(&model.quads);
                 return StateAppearance {
                     face_tiles,
-                    plant_tile: 0,
-                    cube: false,
-                    model: Some(Arc::new(BlockModel { quads })),
+                    tinted,
+                    overlay_tile: overlay.unwrap_or(0),
+                    plant_tile: if self.baker().covers_top(&model.quads) {
+                        0
+                    } else {
+                        first.tile
+                    },
+                    cube: overlay.is_some(),
+                    model: Some(Arc::new(model)),
                 };
             }
-        }
-        if let Some(definition) = self.states.get(block_path) {
-            let props: HashMap<&str, &str> = properties.iter().copied().collect();
-            for model_ref in state_model_refs(definition, &props, false) {
-                let normalized = normalize_model_ref(&model_ref.name);
-                let Some(Some(raw)) = self.defs.get(&normalized) else {
-                    continue;
-                };
-                for key in ["particle", "texture", "side", "all", "top", "front", "base"] {
-                    let Some(texture) = raw.textures.get(key) else {
-                        continue;
-                    };
-                    let resolved = normalize_texture(&resolve_texture(raw, texture));
-                    if let Some(tile) = self.tiles.get(&resolved).copied()
-                        && tile != 0
-                    {
-                        if let Some(model) = special_entity_model(
-                            block_path,
-                            &props,
-                            tile,
-                            self.atlas.entity_mask[0],
-                        ) {
-                            return StateAppearance {
-                                face_tiles: [tile; 6],
-                                plant_tile: 0,
-                                cube: false,
-                                model: Some(model),
-                            };
-                        }
-                        if let Some(boxes) = special_boxes(block_path, tile) {
-                            return StateAppearance {
-                                face_tiles: [tile; 6],
-                                plant_tile: 0,
-                                cube: false,
-                                model: Some(synthesize_boxes(&boxes)),
-                            };
-                        }
-                        return StateAppearance {
-                            face_tiles: [tile; 6],
-                            plant_tile: 0,
-                            cube: true,
-                            model: None,
-                        };
-                    }
-                }
+            let particle = state_model_parts(definition, &props)
+                .1
+                .iter()
+                .flatten()
+                .find_map(|reference| {
+                    let raw = self
+                        .defs
+                        .get(&normalize_model_ref(&reference.name))?
+                        .as_ref()?;
+                    let texture = resolve_ref(raw, raw.textures.get("particle")?)?;
+                    self.tile(&texture)
+                });
+            if let Some(tile) = particle {
+                return StateAppearance::cube([tile; 6]);
             }
         }
         let fallback = self
@@ -340,10 +301,9 @@ impl BlockTextures {
             .unwrap_or_default();
         if fallback != BlockAppearance::default() {
             return StateAppearance {
-                face_tiles: fallback.face_tiles,
                 plant_tile: fallback.plant_tile,
                 cube: fallback.cube,
-                model: None,
+                ..StateAppearance::cube(fallback.face_tiles)
             };
         }
         for key in [
@@ -352,23 +312,13 @@ impl BlockTextures {
             format!("{block_path}_planks"),
             format!("{block_path}_top"),
         ] {
-            if let Some(tile) = self.tiles.get(&key).copied()
+            if let Some(tile) = self.tile(&key)
                 && tile != 0
             {
-                return StateAppearance {
-                    face_tiles: [tile; 6],
-                    plant_tile: 0,
-                    cube: true,
-                    model: None,
-                };
+                return StateAppearance::cube([tile; 6]);
             }
         }
-        StateAppearance {
-            face_tiles: [0; 6],
-            plant_tile: 0,
-            cube: true,
-            model: None,
-        }
+        StateAppearance::cube([0; 6])
     }
 
     pub fn block_count(&self) -> usize {
@@ -443,10 +393,11 @@ impl BlockTextures {
         };
         let mut quads = Vec::new();
         if let Some(special) = raw.special.as_deref() {
-            append_special_item_quads(raw, special, &self.tiles, &mut quads);
+            append_special_item_quads(raw, special, &self.baker(), &mut quads);
         } else if let Some(elements) = raw.elements.as_ref() {
             for element in elements {
-                append_element_quads(raw, element, &self.tiles, 0, 0, false, false, &mut quads);
+                self.baker()
+                    .element(raw, element, IDENTITY, false, &mut quads);
             }
         }
         let mut bounds_min = [f32::INFINITY; 3];
@@ -482,11 +433,7 @@ impl BlockTextures {
                     .strip_prefix("item/")
                     .unwrap_or(&normalized)
                     .to_string();
-                fallback_tile = self
-                    .tiles
-                    .get(&normalized)
-                    .or_else(|| self.tiles.get(&bare))
-                    .copied();
+                fallback_tile = self.tile(&normalized).or_else(|| self.tile(&bare));
                 fallback_slot = EQUIPMENT_PATHS
                     .iter()
                     .position(|path| {
@@ -509,45 +456,12 @@ impl BlockTextures {
     }
 
     pub fn block_models_by_code(&self) -> HashMap<String, BlockModel> {
-        let mut names: Vec<&String> = self.states.keys().collect();
-        names.sort();
         let props = HashMap::new();
-        let mut out = HashMap::new();
-        for name in names {
-            let Some(definition) = self.states.get(name) else {
-                continue;
-            };
-            let refs = state_model_refs(definition, &props, false);
-            let mut quads = Vec::new();
-            for model_ref in &refs {
-                let normalized = normalize_model_ref(&model_ref.name);
-                let Some(Some(raw)) = self.defs.get(&normalized) else {
-                    continue;
-                };
-                let Some(elements) = raw.elements.as_ref() else {
-                    continue;
-                };
-                let translucent = (raw.translucent
-                    && !matches!(name.as_str(), "ice" | "frosted_ice"))
-                    || is_translucent_block(name);
-                for element in elements {
-                    append_element_quads(
-                        raw,
-                        element,
-                        &self.tiles,
-                        model_ref.x,
-                        model_ref.y,
-                        model_ref.uvlock,
-                        translucent,
-                        &mut quads,
-                    );
-                }
-            }
-            if !quads.is_empty() {
-                out.insert(name.clone(), BlockModel { quads });
-            }
-        }
-        out
+        self.states
+            .iter()
+            .map(|(name, definition)| (name.clone(), self.bake_state(definition, &props)))
+            .filter(|(_, model)| !model.is_empty())
+            .collect()
     }
 
     pub fn item_models_by_code(&self) -> HashMap<String, ItemModel> {
@@ -595,7 +509,7 @@ impl BlockTextures {
     }
 
     pub fn tile_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.tiles.keys().cloned().collect();
+        let mut names: Vec<String> = self.sprites.keys().cloned().collect();
         names.sort();
         names
     }
@@ -604,7 +518,7 @@ impl BlockTextures {
 fn append_special_item_quads(
     raw: &RawModel,
     special: &str,
-    tiles: &HashMap<String, u16>,
+    baker: &Baker,
     quads: &mut Vec<ModelQuad>,
 ) {
     let boxes: &[([f64; 3], [f64; 3], [f64; 2])] = match special {
@@ -647,7 +561,7 @@ fn append_special_item_quads(
                 "south": face(u + dz + dx + dz, v + dz, dx, dy)
             }
         });
-        append_element_quads(raw, &element, tiles, 0, 0, false, false, quads);
+        baker.element(raw, &element, IDENTITY, false, quads);
     }
 }
 

@@ -313,7 +313,7 @@ fn direct_role(kind: &str, profile: AnimationProfile, name: &str) -> Option<(f32
     if n.is_empty() || rigid_kind(kind) {
         return None;
     }
-    if kind == "shulker" && n == "lid" {
+    if kind == "shulker" && n != "head" {
         return None;
     }
     if n.starts_with("tentacle") || n.starts_with("tendril") {
@@ -394,7 +394,6 @@ fn direct_role(kind: &str, profile: AnimationProfile, name: &str) -> Option<(f32
     }
     if n.contains("body")
         || n == "cube"
-        || kind == "shulker" && n != "lid"
         || n == "shoulders"
         || n == "ribcage"
         || n == "mane"
@@ -411,36 +410,15 @@ fn direct_role(kind: &str, profile: AnimationProfile, name: &str) -> Option<(f32
     None
 }
 
-pub(crate) fn animation_context(
-    kind: &str,
-    entity: &SimpleEntity,
-) -> (AnimationProfile, f32, bool) {
-    (
-        profile(kind),
-        phase_seed(kind, entity),
-        entity.flags & ENTITY_FLAG_WALKING != 0,
-    )
-}
-
 pub(crate) fn part_animation(
     kind: &str,
     entity: &SimpleEntity,
     parts: &[TexturedPart],
     part: &TexturedPart,
 ) -> PartAnimation {
-    let (profile, seed, walking) = animation_context(kind, entity);
-    part_animation_prepared(kind, entity, parts, part, profile, seed, walking)
-}
-
-pub(crate) fn part_animation_prepared(
-    kind: &str,
-    _entity: &SimpleEntity,
-    parts: &[TexturedPart],
-    part: &TexturedPart,
-    profile: AnimationProfile,
-    seed: f32,
-    walking: bool,
-) -> PartAnimation {
+    let profile = profile(kind);
+    let seed = phase_seed(kind, entity);
+    let walking = entity.flags & ENTITY_FLAG_WALKING != 0;
     let speed_scale = (profile.speed / 0.2).clamp(0.55, 1.35);
     let walk_freq = 1.8 + profile.speed * 24.0;
     let idle_freq = std::f32::consts::TAU / profile.idle_period.max(0.8);
@@ -1070,156 +1048,71 @@ pub(crate) fn rotate_point(point: [f32; 3], pivot: [f32; 3], rot: [f32; 3]) -> [
     [p[0] + pivot[0], p[1] + pivot[1], p[2] + pivot[2]]
 }
 
-pub(crate) fn apply_vertex_animation(
-    world: [f64; 3],
-    origin: [f64; 3],
-    vertex: &crate::mesh::Vertex,
-    time: f64,
-) -> [f64; 3] {
-    if vertex.anim_entity[0] <= 0.5 {
-        return world;
+fn turn_about(point: [f32; 3], pivot: [f32; 3], axis: [f32; 3], angle: f32) -> [f32; 3] {
+    let (sin, cos) = angle.sin_cos();
+    let d: [f32; 3] = std::array::from_fn(|i| point[i] - pivot[i]);
+    let dot: f32 = (0..3).map(|i| d[i] * axis[i]).sum();
+    std::array::from_fn(|i| {
+        let (j, k) = ((i + 1) % 3, (i + 2) % 3);
+        let cross = axis[j] * d[k] - axis[k] * d[j];
+        pivot[i] + d[i] * cos + cross * sin + axis[i] * dot * (1.0 - cos)
+    })
+}
+
+pub(crate) fn animated_position(vertex: &crate::mesh::Vertex, time: f32) -> [f32; 3] {
+    const X: [f32; 3] = [1.0, 0.0, 0.0];
+    const Z: [f32; 3] = [0.0, 0.0, 1.0];
+    let (point, pivot, parent) = (vertex.position, vertex.anim_pivot, vertex.anim_parent);
+    let [role, phase, family, _] = vertex.anim_entity;
+    if role > 0.5 {
+        let [walk_amp, walk_freq, idle_amp, idle_freq] = vertex.anim_params;
+        let anim = PartAnimation {
+            role,
+            phase,
+            family,
+            walk_amp,
+            walk_freq,
+            idle_amp,
+            idle_freq,
+            pivot,
+        };
+        return rotate_point(point, pivot, animation_rotation(&anim, time));
     }
-    let anim = PartAnimation {
-        role: vertex.anim_entity[0],
-        phase: vertex.anim_entity[1],
-        family: vertex.anim_entity[2],
-        walk_amp: vertex.anim_params[0],
-        walk_freq: vertex.anim_params[1],
-        idle_amp: vertex.anim_params[2],
-        idle_freq: vertex.anim_params[3],
-        pivot: [0.0; 3],
-    };
-    let rot = animation_rotation(&anim, time as f32);
-    let pivot = [
-        origin[0] + f64::from(vertex.anim_pivot[0]),
-        origin[1] + f64::from(vertex.anim_pivot[1]),
-        origin[2] + f64::from(vertex.anim_pivot[2]),
-    ];
-    let local = [
-        world[0] - pivot[0],
-        world[1] - pivot[1],
-        world[2] - pivot[2],
-    ];
-    let rotated = rotate_point(
-        [local[0] as f32, local[1] as f32, local[2] as f32],
-        [0.0; 3],
-        rot,
-    );
-    [
-        pivot[0] + f64::from(rotated[0]),
-        pivot[1] + f64::from(rotated[1]),
-        pivot[2] + f64::from(rotated[2]),
-    ]
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct PartTransform {
-    base_pivot: [f32; 3],
-    base_sc: [[f32; 2]; 3],
-    base_on: [bool; 3],
-    anim_pivot: [f32; 3],
-    anim_sc: [[f32; 2]; 3],
-    anim_on: [bool; 3],
-    base_active: bool,
-    anim_active: bool,
-}
-
-fn prepared_rotation(rot: [f32; 3]) -> ([[f32; 2]; 3], [bool; 3]) {
-    let mut sc = [[0.0f32; 2]; 3];
-    let mut on = [false; 3];
-    for axis in 0..3 {
-        if rot[axis] != 0.0 {
-            let (s, c) = rot[axis].sin_cos();
-            sc[axis] = [s, c];
-            on[axis] = true;
-        }
-    }
-    (sc, on)
-}
-
-pub(crate) fn prepare_part_transform(
-    base_pivot: [f32; 3],
-    base_rot: [f32; 3],
-    anim: &PartAnimation,
-    time: f32,
-) -> PartTransform {
-    let anim_rot = if anim.role > 0.5 {
-        animation_rotation(anim, time)
-    } else {
-        [0.0; 3]
-    };
-    let (base_sc, base_on) = prepared_rotation(base_rot);
-    let (anim_sc, anim_on) = prepared_rotation(anim_rot);
-    PartTransform {
-        base_pivot,
-        base_sc,
-        base_on,
-        anim_pivot: if anim.role > 0.5 {
-            anim.pivot
+    let code = vertex.anim;
+    let ticks = time * 20.0;
+    let glide = (ticks * 7.448_451).to_radians();
+    if code > 21.5 && code < 22.5 {
+        let peek = 0.3 * ((time * 0.8).sin() * 6.0).clamp(0.0, 1.0);
+        let lift = (1.0 - ((0.5 + peek) * std::f32::consts::PI).sin()) * 0.5;
+        [point[0], point[1] + lift, point[2]]
+    } else if code > 25.5 && code < 26.35 {
+        let side = if code >= 26.2 { 1.0 } else { -1.0 };
+        let angle = side * (glide.cos() * 16.0).to_radians();
+        let tip = (code - 26.1).abs() < 0.05 || (code - 26.3).abs() < 0.05;
+        let point = if tip {
+            turn_about(point, parent, Z, angle)
         } else {
-            [0.0; 3]
-        },
-        anim_sc,
-        anim_on,
-        base_active: base_on.iter().any(|value| *value),
-        anim_active: anim_on.iter().any(|value| *value),
-    }
-}
-
-#[inline]
-fn apply_prepared_rotation(
-    mut p: [f32; 3],
-    pivot: [f32; 3],
-    sc: [[f32; 2]; 3],
-    on: [bool; 3],
-) -> [f32; 3] {
-    p[0] -= pivot[0];
-    p[1] -= pivot[1];
-    p[2] -= pivot[2];
-    if on[0] {
-        let [s, c] = sc[0];
-        let y = p[1] * c - p[2] * s;
-        let z = p[1] * s + p[2] * c;
-        p[1] = y;
-        p[2] = z;
-    }
-    if on[1] {
-        let [s, c] = sc[1];
-        let x = p[0] * c + p[2] * s;
-        let z = -p[0] * s + p[2] * c;
-        p[0] = x;
-        p[2] = z;
-    }
-    if on[2] {
-        let [s, c] = sc[2];
-        let x = p[0] * c - p[1] * s;
-        let y = p[0] * s + p[1] * c;
-        p[0] = x;
-        p[1] = y;
-    }
-    [p[0] + pivot[0], p[1] + pivot[1], p[2] + pivot[2]]
-}
-
-pub(crate) fn apply_part_transform(point: [f32; 3], transform: &PartTransform) -> [f32; 3] {
-    let p = if transform.base_active {
-        apply_prepared_rotation(
-            point,
-            transform.base_pivot,
-            transform.base_sc,
-            transform.base_on,
-        )
+            point
+        };
+        turn_about(point, pivot, Z, angle)
+    } else if code > 26.35 && code < 26.6 {
+        let angle = (5.0 + (glide * 2.0).cos() * 5.0).to_radians();
+        let point = if code > 26.45 {
+            turn_about(point, parent, X, angle)
+        } else {
+            point
+        };
+        turn_about(point, pivot, X, angle)
+    } else if code > 26.9 && code < 35.5 {
+        let angle = -(0.2 * (ticks * 0.3 + code - 27.0).sin() + 0.4);
+        turn_about(point, pivot, X, angle)
+    } else if code > 35.5 && code < 44.5 {
+        let (sin, cos) = ((code - 36.0) * std::f32::consts::FRAC_PI_4).sin_cos();
+        let angle = (ticks * 0.2).sin().abs() * std::f32::consts::FRAC_PI_4;
+        turn_about(point, pivot, [-sin, 0.0, cos], angle)
     } else {
         point
-    };
-    if !transform.anim_active {
-        return p;
     }
-    apply_prepared_rotation(
-        p,
-        transform.anim_pivot,
-        transform.anim_sc,
-        transform.anim_on,
-    )
 }
 
 #[cfg(test)]
