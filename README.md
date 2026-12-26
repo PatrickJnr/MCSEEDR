@@ -1,7 +1,7 @@
 <div align="center">
   <h1><a href="https://mcseedr.grimtech.co.uk/"><img src="assets/branding/social/readme-header.png" alt="MCSEEDR. Type a Minecraft seed. Walk through its world. A small voxel world with a mountain, trees and a bay."></a></h1>
   <p>
-    <a href="#versions"><img src="https://img.shields.io/badge/3D_worlds-Java_1.18.2_to_26.4-2EA043?style=flat-square" alt="3D worlds for Java 1.18.2 to 26.4"></a>
+    <a href="#versions"><img src="https://img.shields.io/badge/3D_worlds-Java_1.18.2_to_26.4.1-2EA043?style=flat-square" alt="3D worlds for Java 1.18.2 to 26.4.1"></a>
     <a href="#versions"><img src="https://img.shields.io/badge/Maps-Java_Beta_1.7_and_later-2F81F7?style=flat-square" alt="Maps for Java Beta 1.7 and later"></a>
     <a href="#build-it-yourself"><img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square" alt="Windows x64"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/Licence-MIT-8957E5?style=flat-square" alt="MIT licence"></a>
@@ -67,7 +67,7 @@ These keys are worth knowing. **F1** lists all of them.
 
 | Edition | Versions | What you get |
 | --- | --- | --- |
-| Java | 1.18.2 to 26.4 (21 versions) | The whole world in 3D: terrain, caves, structures, plants and mobs |
+| Java | 1.18.2 to 26.4.1 (22 versions) | The whole world in 3D: terrain, caves, structures, plants and mobs |
 | Java | Beta 1.7 to 1.17 and 1.19.2 (22 versions) | Biome map, structures, slime chunks |
 | Bedrock | 1.18 to 1.21 | Biome map, slime chunks |
 

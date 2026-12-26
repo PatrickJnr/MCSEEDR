@@ -65,6 +65,7 @@ mcseedr versions --edition bedrock --matrix
 | 26.2 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 26.3 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 26.4 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
+| 26.4.1 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 
 ## Bedrock Edition
 

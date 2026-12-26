@@ -4621,6 +4621,13 @@ mod tests {
                  mooshroom 4 77 5, mooshroom[baby=true] 5 77 4",
             ),
             (
+                "26.4.1",
+                Dimension::Overworld,
+                [31238, 28986],
+                "mooshroom 8 78 5, mooshroom 6 78 5, mooshroom 6 77 3, mooshroom 3 77 4, \
+                 mooshroom 4 77 5, mooshroom[baby=true] 5 77 4",
+            ),
+            (
                 "1.19.3",
                 Dimension::Nether,
                 [-14668, 21515],

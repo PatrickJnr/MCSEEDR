@@ -72,12 +72,15 @@ fn compare_summary_reports_counts_nearest_and_errors() {
 #[test]
 fn version_list_includes_every_registered_entry() {
     let text = all_versions_text();
-    assert!(text.starts_with("49 entries: Java 43"));
-    assert!(text.contains("Bedrock 6"));
+    let [java, bedrock] =
+        [Edition::Java, Edition::Bedrock].map(|edition| for_edition(edition).count());
+    let start = format!("{} entries: Java {java}", java + bedrock);
+    assert!(text.starts_with(&start), "{text}");
+    assert!(text.contains(&format!("Bedrock {bedrock}")), "{text}");
     for entry in for_edition(Edition::Java).chain(for_edition(Edition::Bedrock)) {
         assert!(text.contains(entry.id), "missing {}", entry.id);
     }
-    assert_eq!(text.matches(',').count(), 47);
+    assert_eq!(text.matches(',').count(), java + bedrock - 2);
 }
 
 fn sample_rows() -> Vec<StructureRow> {

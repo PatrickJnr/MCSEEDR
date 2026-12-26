@@ -57,6 +57,7 @@ CHUNKER = [
     ("26.2", "26.2"),
     ("26.3", "26.3"),
     ("26.4", "26.4"),
+    ("26.4.1", "26.4.1"),
 ]
 
 BASE_COMMON = {
@@ -97,7 +98,7 @@ def expected_kinds(version_id, label):
         "1.20",
     ):
         kinds.add("trial_chambers")
-    if version_id in ("26.3", "26.4"):
+    if version_id in ("26.3", "26.4", "26.4.1"):
         kinds.add("abandoned_camp")
     return kinds
 

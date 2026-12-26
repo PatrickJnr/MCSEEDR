@@ -1916,7 +1916,7 @@ fn cmd_terrain(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "version": version_id,
-                "backend": "chunker-worldgen 0.2.1",
+                "backend": "chunker-worldgen",
                 "seed": seed.signed(),
                 "server_jar": world.jar_origin(),
                 "accuracy": terrain_accuracy(version_id),
@@ -1932,7 +1932,7 @@ fn cmd_terrain(
         dimension.label()
     );
     println!(
-        "seed: {} | backend: chunker-worldgen 0.2.1 | {elapsed:.2}s",
+        "seed: {} | backend: chunker-worldgen | {elapsed:.2}s",
         seed.signed()
     );
     println!("server data: {}", world.jar_origin());
@@ -1968,38 +1968,10 @@ fn cmd_terrain(
     Ok(())
 }
 
-fn terrain_accuracy(version_id: &str) -> &'static str {
-    if version_id == "26.4" {
-        "Terrain, jar-derived structures and feature placement applied; world spawn uses 26.4 spawn search and surface rules; the 26.4 ice cave feature types crevasse and large_speleothem are implemented and icicle_cluster placement options are honoured; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
-    } else if matches!(
-        version_id,
-        "1.18"
-            | "1.19"
-            | "1.19.3"
-            | "1.19.4"
-            | "1.20"
-            | "1.20.1"
-            | "1.20.4"
-            | "1.20.6"
-            | "1.21.1"
-            | "1.21.3"
-            | "1.21.4"
-            | "1.21.5"
-            | "1.21.6"
-            | "1.21.7"
-            | "1.21.8"
-            | "1.21.9"
-            | "1.21.10"
-            | "1.21.11"
-    ) {
-        "Terrain, jar-derived structures and feature placement applied through the legacy compatibility layer; world spawn uses the selected version's spawn search and surface rules; all feature types used in its biomes are normalised or implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
-    } else if version_id == "26.1" {
-        "Terrain, jar-derived structures and feature placement applied through the 26.1 compatibility layer; world spawn uses 26.1 spawn search and surface rules; all 47 feature types used in 26.1 biomes are implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
-    } else if version_id == "26.2" {
-        "Terrain, jar-derived structures and feature placement applied through the 26.2 compatibility layer; world spawn uses 26.2 spawn search and surface rules; all 48 feature types used in 26.2 biomes are implemented; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
-    } else {
-        "Terrain, jar-derived structures and feature placement applied; world spawn uses 26.3 spawn search and surface rules; block entity positions and simple entities are captured; viewer lighting uses 15-level sky and block light propagation."
-    }
+fn terrain_accuracy(version_id: &str) -> String {
+    format!(
+        "Terrain, structures, features, mobs and the world spawn follow the official files and rules of Java {version_id}. docs/ACCURACY.md lists the known differences."
+    )
 }
 
 fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Path>) -> Result<()> {
@@ -2184,7 +2156,7 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
                 "version": args.version,
                 "seed": seed.signed(),
                 "dimension": dimension.id(),
-                "backend": "chunker-worldgen 0.2.1",
+                "backend": "chunker-worldgen",
                 "chunks": meshes.len(),
                 "generated_chunks": chunks.len(),
                 "chunk_radius": radius,

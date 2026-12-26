@@ -32,7 +32,7 @@ fn version_registry_keeps_26_3_claims_honest() {
     assert!(output.status.success());
     let list: Value = serde_json::from_slice(&output.stdout).unwrap();
     let entries = list.as_array().unwrap();
-    assert_eq!(entries.len(), 43);
+    assert_eq!(entries.len(), 44);
     let entry = entries.iter().find(|entry| entry["id"] == "26.3").unwrap();
     assert_eq!(entry["backend"], "chunker-worldgen");
     assert_eq!(entry["capabilities"]["biomes"]["id"], "exact");
@@ -269,7 +269,7 @@ fn export_all_exports_cubiomes_maps_without_downloading() {
     ]));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Export summary: 22 exported, 0 skipped, 21 failed"),
+        stdout.contains("Export summary: 22 exported, 0 skipped, 22 failed"),
         "stdout: {stdout}"
     );
     assert!(out.join("mcseedr-dasboot-b1.7.png").is_file());
@@ -280,6 +280,7 @@ fn export_all_exports_cubiomes_maps_without_downloading() {
     assert!(!out.join("mcseedr-dasboot-26.1.png").exists());
     assert!(!out.join("mcseedr-dasboot-26.2.png").exists());
     assert!(!out.join("mcseedr-dasboot-26.4.png").exists());
+    assert!(!out.join("mcseedr-dasboot-26.4.1.png").exists());
     assert!(!out.join("mcseedr-dasboot-26.3.png").exists());
     assert!(stdout.contains("failed 1.18: the official 1.18 server jar"));
     assert!(stdout.contains("failed 1.19: the official 1.19 server jar"));
@@ -290,12 +291,14 @@ fn export_all_exports_cubiomes_maps_without_downloading() {
     assert!(stdout.contains("failed 26.2: the official 26.2 server jar"));
     assert!(stdout.contains("failed 26.3: the official 26.3 server jar"));
     assert!(stdout.contains("failed 26.4: the official 26.4 server jar"));
+    assert!(stdout.contains("failed 26.4.1: the official 26.4.1 server jar"));
     assert!(!jars.join("1.21.4").join("server-1.21.4.jar").exists());
     assert!(!jars.join("1.21.11").join("server-1.21.11.jar").exists());
     assert!(!jars.join("26.1").join("server-26.1.jar").exists());
     assert!(!jars.join("26.2").join("server-26.2.jar").exists());
     assert!(!jars.join("26.3").join("server-26.3.jar").exists());
     assert!(!jars.join("26.4").join("server-26.4.jar").exists());
+    assert!(!jars.join("26.4.1").join("server-26.4.1.jar").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

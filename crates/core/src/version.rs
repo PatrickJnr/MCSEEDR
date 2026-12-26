@@ -2,7 +2,7 @@ use crate::Edition;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-pub const DEFAULT_JAVA_VERSION: &str = "26.3";
+pub const DEFAULT_JAVA_VERSION: &str = "26.4.1";
 pub const ASPECT_COUNT: usize = 13;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -480,7 +480,7 @@ pub static VERSIONS: &[VersionEntry] = &[
         label: "26.3",
         backend: "chunker-worldgen",
         backend_key: Some("26.3"),
-        notes: "Terrain, features and jar-derived structures with structure starts and beardifier via chunker-worldgen 0.2.1. Structure pieces and templates are read from the official server jar at runtime. World spawn runs the 26.3 spawn search and surface rules. Lighting propagates 15-level sky and block light with smooth corners and a Display toggle. Block entity positions and simple entities are captured; chests, signs and banners use improved shapes.",
+        notes: "Terrain, features and jar-derived structures with structure starts and beardifier via chunker-worldgen. Structure pieces and templates are read from the official server jar at runtime. World spawn runs the 26.3 spawn search and surface rules. Lighting propagates 15-level sky and block light with smooth corners and a Display toggle. Block entity positions and simple entities are captured; chests, signs and banners use improved shapes.",
         capabilities: chunker_26_3_caps(),
     },
     VersionEntry {
@@ -490,6 +490,15 @@ pub static VERSIONS: &[VersionEntry] = &[
         backend: "chunker-worldgen",
         backend_key: Some("26.4"),
         notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 26.4 block table generated from vanilla reports/blocks.json. Structure pieces and templates are read from the official 26.4 server jar at runtime. The 26.4 ice cave feature types crevasse and large_speleothem are implemented, and icicle_cluster placement options (placement_mode, base_block_transformer and allow_water_placement) are honoured. All 26.4 feature types use the shared implementation. Lighting propagates 15-level sky and block light with a Display toggle. Block entity positions and simple entities are captured; chests, signs and banners use improved shapes.",
+        capabilities: chunker_26_4_caps(),
+    },
+    VersionEntry {
+        id: "26.4.1",
+        edition: Edition::Java,
+        label: "26.4.1",
+        backend: "chunker-worldgen",
+        backend_key: Some("26.4"),
+        notes: "Worlds of 26.4.1 are those of 26.4: the official jars hold the same world generation data, templates and generator classes. Everything is read from the 26.4.1 jars.",
         capabilities: chunker_26_4_caps(),
     },
     bedrock_pending!("1.16", "Bedrock 1.16"),
@@ -854,7 +863,7 @@ mod tests {
         for id in [
             "1.18", "1.19", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.1", "1.21.3",
             "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
-            "26.1", "26.2", "26.3", "26.4",
+            "26.1", "26.2", "26.3", "26.4", "26.4.1",
         ] {
             let entry = find(Edition::Java, id).unwrap();
             assert_eq!(
@@ -893,6 +902,7 @@ mod tests {
         assert_eq!(manifest_id("1.19.3").as_deref(), Some("1.19.3"));
         assert_eq!(manifest_id("1.20").as_deref(), Some("1.20.6"));
         assert_eq!(manifest_id("1.21.4").as_deref(), Some("1.21.4"));
+        assert_eq!(manifest_id("26.4.1").as_deref(), Some("26.4.1"));
         assert_eq!(manifest_id("26.4").as_deref(), Some("26.4"));
         assert_eq!(manifest_id("1.99"), None);
     }
@@ -931,7 +941,7 @@ mod tests {
 
     #[test]
     fn defaults_and_matrix_work() {
-        assert_eq!(default_version(Edition::Java).id, "26.3");
+        assert_eq!(default_version(Edition::Java).id, "26.4.1");
         assert_eq!(default_version(Edition::Bedrock).edition, Edition::Bedrock);
         let bedrock_matrix = matrix_markdown(Edition::Bedrock);
         assert!(

@@ -1164,32 +1164,10 @@ fn export_one<F: FnMut(ExportProgress)>(
     Ok(ExportFile {
         version: version_id.to_string(),
         kind: {
-            let base = match version_id {
-                "26.4" => "textured 26.4 terrain",
-                "26.3" => "textured 26.3 terrain",
-                "26.2" => "textured 26.2 terrain",
-                "26.1" => "textured 26.1 terrain",
-                "1.21.11" => "textured 1.21.11 terrain",
-                "1.21.10" => "textured 1.21.10 terrain",
-                "1.21.9" => "textured 1.21.9 terrain",
-                "1.21.8" => "textured 1.21.8 terrain",
-                "1.21.7" => "textured 1.21.7 terrain",
-                "1.21.6" => "textured 1.21.6 terrain",
-                "1.21.5" => "textured 1.21.5 terrain",
-                "1.21.4" => "textured 1.21.4 terrain",
-                "1.21.3" => "textured 1.21.3 terrain",
-                "1.21.1" => "textured 1.21.1 terrain",
-                "1.20" => "textured 1.20 (1.20.6) terrain",
-                "1.20.4" => "textured 1.20.4 terrain",
-                "1.20.1" => "textured 1.20.1 terrain",
-                "1.18" => "textured 1.18.2 terrain",
-                "1.19" => "textured 1.19 terrain",
-                "1.19.3" => "textured 1.19.3 terrain",
-                "1.19.4" => "textured 1.19.4 terrain",
-                _ => "textured terrain",
-            };
+            let release = manifest_id(version_id).unwrap_or_else(|| version_id.to_string());
+            let base = format!("textured {release} terrain");
             match config.dimension {
-                Dimension::Overworld => base.to_string(),
+                Dimension::Overworld => base,
                 Dimension::Nether => format!("{base} (Nether)"),
                 Dimension::End => format!("{base} (End)"),
             }
