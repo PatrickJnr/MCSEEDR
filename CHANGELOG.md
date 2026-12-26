@@ -37,6 +37,7 @@
 - Every text colour of all four themes has a contrast of at least 4.5 to 1, and icons sit in the middle of their buttons.
 - Copying and links work, screen readers get names for all controls, more system fonts are supported.
 - Usage statistics under a random ID and a status on your Discord profile, both off until you switch them on. The new page Privacy in the settings lists everything that would be sent.
+- The Discord status says what you are doing, for how long this world has been open, and the dimension. The seed and the biome appear only if you choose to show the seed.
 - A stored game file that is damaged or belongs to another version is downloaded again.
 - After a crash the app writes a log and says where it is.
 - Zooming in narrow caves no longer loses the camera, and a warning that was closed stays closed.

@@ -595,13 +595,19 @@ impl McseedrApp {
         let width = ui.available_width();
         let options = [
             (PresenceMode::Off, "Off", "Discord shows nothing"),
-            (PresenceMode::HideSeed, "Hide seed", "Exploring a seed"),
-            (PresenceMode::ShowSeed, "Show seed", "Viewing seed 2013921"),
+            (PresenceMode::HideSeed, "Hide seed", "Exploring a world"),
+            (
+                PresenceMode::ShowSeed,
+                "Show seed",
+                "Exploring seed 2013921",
+            ),
         ];
         segments(ui, &options, &mut self.prefs.discord, Some(width));
+        note(ui, self.prefs.discord.promise());
+        note(ui, NEVER_SHOWN);
         note(
             ui,
-            "Shows on your Discord profile that you are in MCSEEDR, with the biome and the dimension. Others can see the seed only if you choose to show it. MCSEEDR talks to the Discord app on this computer and to nobody else for this.",
+            "With several windows open, Discord shows the one that was first.",
         );
 
         section(ui, "Connections");

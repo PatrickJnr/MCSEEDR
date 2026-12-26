@@ -36,7 +36,7 @@ use export::Exports;
 use helpers::*;
 use jobs::Job;
 use places::{Pin, Places};
-use presence::{Presence, PresenceMode};
+use presence::{NEVER_SHOWN, Presence, PresenceMode};
 use search::Search;
 use settings::{DataPage, QUALITIES, light_controls};
 use shell::*;
@@ -115,6 +115,7 @@ struct McseedrApp {
     data: DataPage,
     telemetry: Telemetry,
     presence: Presence,
+    settings_written: mpsc::Receiver<()>,
     gallery: gallery::Gallery,
     player: player::Player,
     studio: studio::Studio,
@@ -183,7 +184,9 @@ impl McseedrApp {
             tour: tour::Tour::from_env(),
             started: false,
             kept: prefs.clone(),
+            presence: Presence::new(prefs.discord),
             prefs,
+            settings_written: mpsc::channel().1,
             kept_at: Instant::now(),
             shell: Shell::default(),
             palette: Palette::default(),
@@ -193,7 +196,6 @@ impl McseedrApp {
             exports: Exports::default(),
             data: DataPage::default(),
             telemetry: Telemetry::default(),
-            presence: Presence::default(),
             gallery: gallery::Gallery::default(),
             player: player::Player::default(),
             studio: studio::Studio::default(),
@@ -252,6 +254,11 @@ impl eframe::App for McseedrApp {
         if let Some(tour) = &mut self.tour {
             tour.feed(raw_input);
         }
+    }
+
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.heed_other_windows();
+        self.show_presence();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

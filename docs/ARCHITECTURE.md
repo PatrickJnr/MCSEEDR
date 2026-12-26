@@ -77,9 +77,28 @@ MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for upda
 
 **Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants at the top of the file. The privacy page of the website has the same ones, so change both or neither.
 
-**Discord status** (`presence.rs`). It writes to the pipe of the Discord app on the same computer: no bot, no login, no network. The status changes at most every 15 seconds, is repeated once a minute in case Discord was restarted, and is cleared at the end. It is off by default because it shows other people what somebody is looking at, and a seed can belong to a private world. Whoever wants it can choose to show or to hide the seed.
+**Discord status** (`presence.rs`). It writes to the pipe of the Discord app on the same computer: no bot, no login, no token, no network, and no party, invite or join fields, because MCSEEDR is a single player program. It is off by default because it shows other people what somebody is looking at, and a seed can belong to a private world.
 
-The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is MIT licensed, had its last release in December 2026, has no unsafe code, opens nothing but the local pipe and adds only one other small crate. `discord-presence` is heavier, `filthy-rich` needs an async runtime, and `discord-sdk` had its last release in 2024.
+| Choice | First line | Second line |
+| --- | --- | --- |
+| Off | nothing, the thread does not even start | |
+| Hide seed | What the user is doing: Exploring a world, Generating a world, Looking for structures, Comparing two seeds, Changing the settings | In a world: the dimension, with 3D view or map view |
+| Show seed | The same, but Exploring seed 2013921 instead of Exploring a world | The same, but in the 3D view the biome: Cherry Grove, Overworld |
+
+- The seed is always the number, never the text somebody typed. A position is never sent in any mode. `Status::allowed` is the only place that decides this.
+- The clock starts when a world is opened. Another panel, another dimension or loading the same world again does not reset it.
+- In a world the large picture is `island` and the small one `logo`, everywhere else the other way round: the island shows a world at a glance, and the logo reads better when there is none. The first line, the second line and the large picture lead to the website.
+- `StatusDisplayType::Details` puts the first line into the list of members instead of the name of the app. For the activity Playing, Discord adds no word in front of it there.
+- A change waits 2 seconds, so that only the newest one of several counts, and then up to 15 seconds after the last message. Discord's own app passes on five changes in 20 seconds at most, so a new choice in the settings always has room and is sent at once.
+- Every 60 seconds the status is repeated to notice that Discord was restarted. Without Discord the next try comes after 5, 10, 20, 40 and then every 60 seconds. Errors are ignored on purpose: nobody needs to hear that Discord is not running.
+- The first window that shows a status holds a lock on `discord.lock` in the user folder. Other windows wait for it, so they never overwrite each other. Windows releases the lock when a window ends in any way.
+- On exit the status is cleared. After a crash the pipe closes with the process, and Discord drops the status of a closed pipe.
+
+The ID of the application, the keys of the pictures, the links and the labels of the two buttons are constants at the top of the file. Others see the buttons, the user does not: that is how Discord works. **On the day of the first public download** change `"Get MCSEEDR"` there to `"Download MCSEEDR"`, one line.
+
+A choice about privacy holds for every open window: each one looks every two seconds whether the settings file has changed and takes over the Discord status, the statistics and the ID.
+
+The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is MIT licensed, had its last release in December 2026, has no unsafe code and opens nothing but the local pipe. It has no async runtime and no TLS, brings `uuid` 0.8, `getrandom` 0.2 and `serde_repr` along, and makes the program about 30 KB larger. `discord-presence` is heavier, `filthy-rich` needs an async runtime, and `discord-sdk` had its last release in 2024.
 
 ## Tools
 

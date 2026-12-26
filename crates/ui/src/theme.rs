@@ -407,11 +407,19 @@ impl Default for UiSettings {
 }
 
 impl UiSettings {
+    pub fn read(path: &Path) -> Option<Self> {
+        serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+    }
+
+    pub fn take_choices(&mut self, from: &Self) {
+        self.discord = from.discord;
+        self.telemetry = from.telemetry;
+        self.telemetry_seeds = from.telemetry_seeds;
+        self.install_id.clone_from(&from.install_id);
+    }
+
     pub fn load(path: &Path) -> Self {
-        let mut settings = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<UiSettings>(&text).ok())
-            .unwrap_or_default();
+        let mut settings = Self::read(path).unwrap_or_default();
         if settings.revision < SETTINGS_REVISION {
             let fresh = Self::default();
             settings = Self {

@@ -1,15 +1,33 @@
 use super::*;
-use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
+use discord_rich_presence::activity::{
+    Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
+};
 use discord_rich_presence::error::Error;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use mpsc::RecvTimeoutError;
+use std::fs::File;
 
 const APPLICATION: &str = "1586152807533256757";
+const WORLD_ART: &str = "island";
+const LOGO_ART: &str = "logo";
+const NAME: &str = "MCSEEDR";
+const TAGLINE: &str = "Type a Minecraft seed. Walk through its world.";
+const SITE: &str = "https://mcseedr.grimtech.co.uk/";
+const BUTTONS: [(&str, &str); 2] = [
+    ("Get MCSEEDR", "https://mcseedr.grimtech.co.uk/download/"),
+    ("Website", SITE),
+];
 const PACE: Pace = Pace {
+    settle: Duration::from_secs(2),
     change: Duration::from_secs(15),
     refresh: Duration::from_secs(60),
+    retry: Duration::from_secs(5),
 };
 const GOODBYE: Duration = Duration::from_millis(300);
+const OFF: &str = "Others see nothing, and MCSEEDR does not contact Discord.";
+const HIDE_SEED: &str = "Others see what you are doing (for example: Exploring a world), the dimension, whether it is the 3D view or the map, and how long this world has been open. They do not see the seed or the biome.";
+const SHOW_SEED: &str = "Others also see the number of the seed and the biome around you (for example: Exploring seed 2013921, Cherry Grove, Overworld).";
+pub(super) const NEVER_SHOWN: &str = "Never shown: your position, the text you typed as a seed, names and files. MCSEEDR only talks to the Discord app on your own computer, and the status ends when you close MCSEEDR. It is separate from the usage statistics: neither switches the other on.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum PresenceMode {
@@ -19,63 +37,189 @@ pub enum PresenceMode {
     ShowSeed,
 }
 
+impl PresenceMode {
+    pub(super) fn promise(self) -> &'static str {
+        match self {
+            Self::Off => OFF,
+            Self::HideSeed => HIDE_SEED,
+            Self::ShowSeed => SHOW_SEED,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Pace {
+    settle: Duration,
     change: Duration,
     refresh: Duration,
+    retry: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Doing {
+    ChoosingSeed,
+    ChoosingVersion,
+    Generating,
+    Exploring,
+    Structures,
+    Biomes,
+    SeedSearch,
+    Comparing,
+    Mobs,
+    Player,
+    Picture,
+    MapPicture,
+    Settings,
+}
+
+impl Doing {
+    fn now(tool: Option<Tool>, tab: u8, chosen: bool, ready: bool, opening: bool) -> Self {
+        match (tool, tab) {
+            (Some(Tool::World), 0) if !chosen => Self::ChoosingSeed,
+            (Some(Tool::World), _) if !chosen => Self::ChoosingVersion,
+            (Some(Tool::Search), 0) => Self::Structures,
+            (Some(Tool::Search), 1) => Self::Biomes,
+            (Some(Tool::Search), 2) => Self::SeedSearch,
+            (Some(Tool::Search), _) => Self::Comparing,
+            (Some(Tool::Mobs), _) => Self::Mobs,
+            (Some(Tool::Player), _) => Self::Player,
+            (Some(Tool::Export), 0) => Self::Picture,
+            (Some(Tool::Export), _) => Self::MapPicture,
+            (Some(Tool::Settings), _) => Self::Settings,
+            _ if ready => Self::Exploring,
+            _ if opening => Self::Generating,
+            _ => Self::ChoosingSeed,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::ChoosingSeed => "Choosing a seed",
+            Self::ChoosingVersion => "Choosing a Minecraft version",
+            Self::Generating => "Generating a world",
+            Self::Exploring => "Exploring a world",
+            Self::Structures => "Looking for structures",
+            Self::Biomes => "Looking for biomes",
+            Self::SeedSearch => "Searching for seeds",
+            Self::Comparing => "Comparing two seeds",
+            Self::Mobs => "Looking at mobs",
+            Self::Player => "Looking at a player skin",
+            Self::Picture => "Taking a picture",
+            Self::MapPicture => "Exporting a map",
+            Self::Settings => "Changing the settings",
+        }
+    }
+
+    fn in_world(self) -> bool {
+        matches!(
+            self,
+            Self::Generating
+                | Self::Exploring
+                | Self::Structures
+                | Self::Biomes
+                | Self::Picture
+                | Self::MapPicture
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 struct Status {
-    state: String,
-    details: String,
+    doing: Doing,
+    place: Option<(Dimension, Stage)>,
+    seed: Option<i64>,
+    biome: Option<String>,
+    since: i64,
 }
 
 impl Status {
-    fn new(mode: PresenceMode, seed: Option<i64>, details: String) -> Option<Self> {
-        let state = match (mode, seed) {
-            (PresenceMode::Off, _) => return None,
-            (PresenceMode::ShowSeed, Some(seed)) => format!("Viewing seed {seed}"),
-            _ => "Exploring a seed".to_string(),
-        };
-        Some(Self { state, details })
+    fn allowed(mut self, mode: PresenceMode) -> Option<Self> {
+        if mode != PresenceMode::ShowSeed {
+            self.seed = None;
+            self.biome = None;
+        }
+        (mode != PresenceMode::Off).then_some(self)
     }
 
-    fn activity(&self, since: i64) -> Activity<'_> {
-        Activity::new()
-            .state(&self.state)
-            .details(&self.details)
-            .timestamps(Timestamps::new().start(since))
-            .assets(Assets::new().large_image("logo").large_text("MCSEEDR"))
-            .buttons(vec![
-                Button::new("MCSEEDR website", telemetry::WEBSITE),
-                Button::new("GitHub", HOME_PAGE),
-            ])
+    fn details(&self) -> String {
+        match (self.doing, self.seed) {
+            (Doing::Exploring, Some(seed)) => format!("Exploring seed {seed}"),
+            _ => self.doing.words().to_string(),
+        }
     }
+
+    fn state(&self) -> Option<String> {
+        let (dimension, stage) = self.place?;
+        let dimension = dimension.label();
+        Some(match (stage, &self.biome) {
+            (Stage::Map, _) => format!("{dimension}, map view"),
+            (Stage::World, Some(biome)) => format!("{}, {dimension}", pretty(strip_ns(biome))),
+            (Stage::World, None) => format!("{dimension}, 3D view"),
+        })
+    }
+
+    fn activity(&self) -> Activity<'static> {
+        let (large, small) = if self.doing.in_world() {
+            (WORLD_ART, LOGO_ART)
+        } else {
+            (LOGO_ART, WORLD_ART)
+        };
+        let assets = Assets::new()
+            .large_image(large)
+            .large_text(TAGLINE)
+            .large_url(SITE)
+            .small_image(small)
+            .small_text(NAME);
+        let activity = Activity::new()
+            .activity_type(ActivityType::Playing)
+            .status_display_type(StatusDisplayType::Details)
+            .details(self.details())
+            .details_url(SITE)
+            .timestamps(Timestamps::new().start(self.since))
+            .assets(assets)
+            .buttons(BUTTONS.map(|(label, url)| Button::new(label, url)).into());
+        match self.state() {
+            Some(state) => activity.state(state).state_url(SITE),
+            None => activity,
+        }
+    }
+}
+
+struct Order {
+    status: Option<Status>,
+    at_once: bool,
 }
 
 struct Profile<D> {
     discord: D,
-    connected: bool,
-    since: i64,
+    turn: PathBuf,
+    held: Option<File>,
     pace: Pace,
+    wait: Duration,
     shown: Option<Status>,
     change_at: Instant,
     refresh_at: Instant,
 }
 
 impl<D: DiscordIpc> Profile<D> {
-    fn new(discord: D, since: i64, pace: Pace) -> Self {
+    fn new(discord: D, turn: PathBuf, pace: Pace) -> Self {
         let now = Instant::now();
         Self {
             discord,
-            connected: false,
-            since,
+            turn,
+            held: None,
             pace,
+            wait: pace.retry,
             shown: None,
             change_at: now,
             refresh_at: now,
         }
+    }
+
+    fn take_turn(&self) -> Option<File> {
+        std::fs::create_dir_all(self.turn.parent()?).ok()?;
+        let turn = File::create(&self.turn).ok()?;
+        turn.try_lock().ok().map(|()| turn)
     }
 
     fn due(&self, wanted: &Status) -> Duration {
@@ -88,11 +232,12 @@ impl<D: DiscordIpc> Profile<D> {
     }
 
     fn tell(&mut self, status: &Status) -> Result<(), Error> {
-        if !self.connected {
+        if self.held.is_none() {
+            let turn = self.take_turn().ok_or(Error::NotConnected)?;
             self.discord.connect()?;
-            self.connected = true;
+            self.held = Some(turn);
         }
-        self.discord.set_activity(status.activity(self.since))?;
+        self.discord.set_activity(status.activity())?;
         self.discord.recv()?;
         Ok(())
     }
@@ -100,25 +245,27 @@ impl<D: DiscordIpc> Profile<D> {
     fn show(&mut self, status: &Status) {
         let told = self.tell(status).is_ok();
         let now = Instant::now();
-        self.refresh_at = now + self.pace.refresh;
         if told {
+            self.wait = self.pace.retry;
             self.change_at = now + self.pace.change;
+            self.refresh_at = now + self.pace.refresh;
             self.shown = Some(status.clone());
         } else {
-            self.change_at = self.refresh_at;
             self.hide();
+            self.change_at = now + self.wait;
+            self.wait = (self.wait * 2).min(self.pace.refresh);
         }
     }
 
     fn hide(&mut self) {
         self.shown = None;
-        if std::mem::take(&mut self.connected) {
+        if let Some(_turn) = self.held.take() {
             let _ = self.discord.clear_activity();
             let _ = self.discord.close();
         }
     }
 
-    fn follow(mut self, orders: &mpsc::Receiver<Option<Status>>) {
+    fn follow(mut self, orders: &mpsc::Receiver<Order>) {
         let mut wanted: Option<Status> = None;
         loop {
             let order = match &wanted {
@@ -126,7 +273,16 @@ impl<D: DiscordIpc> Profile<D> {
                 None => orders.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match order {
-                Ok(status) => wanted = status,
+                Ok(Order { status, at_once }) => {
+                    let now = Instant::now();
+                    if at_once {
+                        self.change_at = now;
+                        self.wait = self.pace.retry;
+                    } else if self.shown == wanted {
+                        self.change_at = self.change_at.max(now + self.pace.settle);
+                    }
+                    wanted = status;
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -141,7 +297,7 @@ impl<D: DiscordIpc> Profile<D> {
 }
 
 struct Line {
-    orders: mpsc::Sender<Option<Status>>,
+    orders: mpsc::Sender<Order>,
     gone: mpsc::Receiver<()>,
 }
 
@@ -149,31 +305,72 @@ impl Line {
     fn open() -> Self {
         let (orders, queue) = mpsc::channel();
         let (leaving, gone) = mpsc::channel();
-        let since = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| since.as_millis() as i64);
+        let turn = saved_seeds::default_user_dir().join("discord.lock");
         thread::spawn(move || {
-            Profile::new(DiscordIpcClient::new(APPLICATION), since, PACE).follow(&queue);
+            Profile::new(DiscordIpcClient::new(APPLICATION), turn, PACE).follow(&queue);
             let _ = leaving.send(());
         });
         Self { orders, gone }
     }
 }
 
-#[derive(Default)]
+fn clock() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |since| since.as_millis() as i64)
+}
+
 pub(super) struct Presence {
     line: Option<Line>,
+    mode: PresenceMode,
     asked: Option<Status>,
+    world: String,
+    since: i64,
+    ready: bool,
+    tool: Option<Tool>,
+    chosen: bool,
 }
 
 impl Presence {
-    fn ask(&mut self, status: Option<Status>) {
-        if status == self.asked {
+    pub(super) fn new(mode: PresenceMode) -> Self {
+        Self {
+            line: None,
+            mode,
+            asked: None,
+            world: String::new(),
+            since: clock(),
+            ready: false,
+            tool: None,
+            chosen: false,
+        }
+    }
+
+    pub(super) fn open_world(&mut self, edition: Edition, version: &str, seed: &str) {
+        self.chosen = true;
+        let world = format!("{edition:?} {version} {seed}");
+        if self.world != world {
+            self.world = world;
+            self.since = clock();
+            self.ready = false;
+        }
+    }
+
+    fn look(&mut self, tool: Option<Tool>, ready: bool) {
+        self.ready |= ready;
+        if self.tool != tool {
+            self.tool = tool;
+            self.chosen = false;
+        }
+    }
+
+    fn ask(&mut self, mode: PresenceMode, status: Option<Status>) {
+        let at_once = self.mode != mode;
+        if !at_once && self.asked == status {
             return;
         }
+        self.mode = mode;
+        self.asked.clone_from(&status);
         let line = self.line.get_or_insert_with(Line::open);
-        let _ = line.orders.send(status.clone());
-        self.asked = status;
+        let _ = line.orders.send(Order { status, at_once });
     }
 
     pub(super) fn leave(&mut self) {
@@ -185,28 +382,41 @@ impl Presence {
 }
 
 impl McseedrApp {
-    fn whereabouts(&self) -> String {
-        let dimension = self.dimension.label();
-        if self.stage() == Stage::Map {
-            return format!("{dimension} map");
-        }
-        let biomes = self.biomes.iter();
-        let main = biomes.max_by(|one, two| one.weight.total_cmp(&two.weight));
-        match main {
-            Some(biome) => format!("{}, {dimension}", pretty(strip_ns(&biome.name))),
-            None => dimension.to_string(),
+    fn status(&self) -> Status {
+        let tab = self
+            .shell
+            .tool
+            .map_or(0, |tool| self.shell.tabs[tool as usize]);
+        let Presence { chosen, ready, .. } = self.presence;
+        let opening = self.world_ready() || self.streaming().is_some();
+        let doing = Doing::now(self.shell.tool, tab, chosen, ready, opening);
+        let place = doing.in_world().then(|| (self.dimension, self.stage()));
+        let around = matches!(place, Some((_, Stage::World)));
+        let biomes = self.biomes.iter().filter(|_| around);
+        let biome = biomes.max_by(|one, two| one.weight.total_cmp(&two.weight));
+        Status {
+            doing,
+            place,
+            seed: self.seed().map(Seed::signed),
+            biome: biome.map(|biome| biome.name.clone()),
+            since: self.presence.since,
         }
     }
 
     pub(super) fn show_presence(&mut self) {
-        let mode = self.prefs.discord;
-        if self.tour.is_some() || mode == PresenceMode::Off {
-            self.presence.ask(None);
-            return;
-        }
-        let seed = self.seed().map(Seed::signed);
-        self.presence
-            .ask(Status::new(mode, seed, self.whereabouts()));
+        let near = &self.stream_status;
+        let built = near.near_total > 0 && near.near_loaded >= near.near_total;
+        let ready = self.world_ready() && (built || self.stage() == Stage::Map);
+        self.presence.look(self.shell.tool, ready);
+        let mode = match self.tour {
+            Some(_) => PresenceMode::Off,
+            None => self.prefs.discord,
+        };
+        let status = match mode {
+            PresenceMode::Off => None,
+            _ => self.status().allowed(mode),
+        };
+        self.presence.ask(mode, status);
     }
 }
 
@@ -215,6 +425,48 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    const ALL: [(Doing, &str, bool); 13] = [
+        (Doing::ChoosingSeed, "Choosing a seed", false),
+        (
+            Doing::ChoosingVersion,
+            "Choosing a Minecraft version",
+            false,
+        ),
+        (Doing::Generating, "Generating a world", true),
+        (Doing::Exploring, "Exploring a world", true),
+        (Doing::Structures, "Looking for structures", true),
+        (Doing::Biomes, "Looking for biomes", true),
+        (Doing::SeedSearch, "Searching for seeds", false),
+        (Doing::Comparing, "Comparing two seeds", false),
+        (Doing::Mobs, "Looking at mobs", false),
+        (Doing::Player, "Looking at a player skin", false),
+        (Doing::Picture, "Taking a picture", true),
+        (Doing::MapPicture, "Exporting a map", true),
+        (Doing::Settings, "Changing the settings", false),
+    ];
+    const SEED: i64 = 2_013_921;
+
+    fn status(doing: Doing, stage: Stage) -> Status {
+        Status {
+            doing,
+            place: doing.in_world().then_some((Dimension::Overworld, stage)),
+            seed: Some(SEED),
+            biome: Some("minecraft:cherry_grove".to_string()),
+            since: 1234,
+        }
+    }
+
+    fn sent(status: &Status) -> Value {
+        serde_json::to_value(status.activity()).unwrap()
+    }
+
+    fn exploring(seed: i64) -> Status {
+        Status {
+            seed: Some(seed),
+            ..status(Doing::Exploring, Stage::World)
+        }
+    }
+
     #[derive(Clone, Default)]
     struct FakeDiscord {
         running: Arc<AtomicBool>,
@@ -222,6 +474,12 @@ mod tests {
     }
 
     impl FakeDiscord {
+        fn running() -> Self {
+            let discord = Self::default();
+            discord.running.store(true, Ordering::Relaxed);
+            discord
+        }
+
         fn hear(&self, what: String) -> Result<(), Error> {
             if self.running.load(Ordering::Relaxed) {
                 self.heard.lock().unwrap().push(what);
@@ -268,105 +526,261 @@ mod tests {
     }
 
     const FAST: Pace = Pace {
-        change: Duration::from_millis(150),
-        refresh: Duration::from_millis(600),
+        settle: Duration::from_millis(40),
+        change: Duration::from_millis(300),
+        refresh: Duration::from_millis(500),
+        retry: Duration::from_millis(100),
     };
 
-    fn status(seed: i64) -> Option<Status> {
-        Status::new(PresenceMode::ShowSeed, Some(seed), "Plains".to_string())
+    fn turn(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("mcseedr-turn-{name}-{}", std::process::id()))
     }
 
-    fn start(discord: &FakeDiscord) -> (mpsc::Sender<Option<Status>>, thread::JoinHandle<()>) {
+    fn start(discord: &FakeDiscord, name: &str) -> (mpsc::Sender<Order>, thread::JoinHandle<()>) {
         let (orders, queue) = mpsc::channel();
-        let discord = discord.clone();
-        let worker = thread::spawn(move || Profile::new(discord, 5, FAST).follow(&queue));
+        let profile = Profile::new(discord.clone(), turn(name), FAST);
+        let worker = thread::spawn(move || profile.follow(&queue));
         (orders, worker)
     }
 
-    fn wait() {
-        thread::sleep(Duration::from_millis(60));
+    fn order(orders: &mpsc::Sender<Order>, status: Option<Status>, at_once: bool) {
+        orders.send(Order { status, at_once }).unwrap();
+    }
+
+    fn finish(orders: mpsc::Sender<Order>, worker: thread::JoinHandle<()>, name: &str) {
+        drop(orders);
+        worker.join().unwrap();
+        std::fs::remove_file(turn(name)).unwrap();
+    }
+
+    fn wait(part: Duration) {
+        thread::sleep(part + Duration::from_millis(60));
     }
 
     #[test]
-    fn the_status_is_off_by_default_and_can_hide_the_seed() {
-        assert_eq!(UiSettings::default().discord, PresenceMode::Off);
-        let place = "Plains, Overworld".to_string();
-        assert_eq!(Status::new(PresenceMode::Off, Some(5), place.clone()), None);
-        let hidden = Status::new(PresenceMode::HideSeed, Some(5), place.clone()).unwrap();
-        assert_eq!(hidden.state, "Exploring a seed");
-        assert!(!format!("{hidden:?}").contains('5'));
-        let shown = Status::new(PresenceMode::ShowSeed, Some(-5), place).unwrap();
-        assert_eq!(shown.state, "Viewing seed -5");
-    }
-
-    #[test]
-    fn discord_gets_the_parts_it_expects() {
-        let status = status(2_013_921).unwrap();
-        let sent = serde_json::to_value(status.activity(1234)).unwrap();
-        assert_eq!(sent["state"], "Viewing seed 2013921");
-        assert_eq!(sent["details"], "Plains");
-        assert_eq!(sent["timestamps"]["start"], 1234);
-        assert_eq!(sent["assets"]["large_image"], "logo");
-        let buttons = sent["buttons"].as_array().unwrap();
-        assert_eq!(buttons.len(), 2);
-        for button in buttons {
-            assert!(button["label"].as_str().unwrap().len() <= 32);
-            assert!(button["url"].as_str().unwrap().starts_with("https://"));
+    fn every_screen_says_what_the_user_is_doing() {
+        for (doing, words, in_world) in ALL {
+            let hidden = status(doing, Stage::World)
+                .allowed(PresenceMode::HideSeed)
+                .unwrap();
+            let sent = sent(&hidden);
+            assert_eq!(sent["type"], 0);
+            assert_eq!(sent["status_display_type"], 2);
+            assert_eq!(sent["details"], words);
+            assert_eq!(sent["details_url"], SITE);
+            assert_eq!(sent["timestamps"], serde_json::json!({ "start": 1234 }));
+            let art = &sent["assets"];
+            let (large, small) = if in_world {
+                assert_eq!(sent["state"], "Overworld, 3D view");
+                assert_eq!(sent["state_url"], SITE);
+                ("island", "logo")
+            } else {
+                assert!(sent.get("state").is_none() && sent.get("state_url").is_none());
+                ("logo", "island")
+            };
+            assert_eq!(art["large_image"], large);
+            assert_eq!(art["large_text"], TAGLINE);
+            assert_eq!(art["large_url"], SITE);
+            assert_eq!(art["small_image"], small);
+            assert_eq!(art["small_text"], NAME);
         }
+    }
+
+    #[test]
+    fn the_seed_and_the_biome_need_their_own_choice() {
+        assert_eq!(UiSettings::default().discord, PresenceMode::Off);
+        for (doing, _, in_world) in ALL {
+            for stage in [Stage::World, Stage::Map] {
+                let all = status(doing, stage);
+                assert_eq!(all.clone().allowed(PresenceMode::Off), None);
+                let hidden = all.clone().allowed(PresenceMode::HideSeed).unwrap();
+                let text = sent(&hidden).to_string();
+                assert!(!text.contains("2013921") && !text.to_lowercase().contains("cherry"));
+                assert_eq!(
+                    all.clone().allowed(PresenceMode::ShowSeed),
+                    Some(all.clone())
+                );
+                let shown = sent(&all);
+                let seed = shown["details"] == "Exploring seed 2013921";
+                assert_eq!(seed, doing == Doing::Exploring);
+                assert_eq!(shown.to_string().contains("2013921"), seed);
+                let biome = shown["state"] == "Cherry Grove, Overworld";
+                assert_eq!(biome, in_world && stage == Stage::World);
+            }
+        }
+        let map = status(Doing::Exploring, Stage::Map);
+        assert_eq!(sent(&map)["state"], "Overworld, map view");
+        assert_eq!(sent(&exploring(-5))["details"], "Exploring seed -5");
+    }
+
+    #[test]
+    fn only_the_fields_we_mean_are_sent_and_they_fit() {
+        for (doing, ..) in ALL {
+            let sent = sent(&status(doing, Stage::World));
+            let known = [
+                "type",
+                "status_display_type",
+                "details",
+                "details_url",
+                "state",
+                "state_url",
+                "timestamps",
+                "assets",
+                "buttons",
+            ];
+            for (field, _) in sent.as_object().unwrap() {
+                assert!(known.contains(&field.as_str()), "{field}");
+            }
+            for text in [
+                &sent["details"],
+                &sent["state"],
+                &sent["assets"]["large_text"],
+            ] {
+                assert!(text.is_null() || (2..=128).contains(&text.as_str().unwrap().len()));
+            }
+            let buttons =
+                BUTTONS.map(|(label, url)| serde_json::json!({ "label": label, "url": url }));
+            assert_eq!(sent["buttons"], serde_json::json!(buttons));
+        }
+        assert_eq!(
+            BUTTONS.map(|(_, url)| url),
+            [format!("{SITE}download/"), SITE.to_string()]
+        );
+        assert!(SITE.starts_with(telemetry::WEBSITE));
+        assert!(
+            BUTTONS
+                .iter()
+                .all(|(label, url)| label.len() <= 32 && url.starts_with(SITE))
+        );
+    }
+
+    #[test]
+    fn an_open_panel_counts_until_a_world_is_chosen_in_it() {
+        let world = Some(Tool::World);
+        let now = |tool, tab, chosen| Doing::now(tool, tab, chosen, true, true);
+        assert_eq!(now(world, 0, false), Doing::ChoosingSeed);
+        assert_eq!(now(world, 1, false), Doing::ChoosingVersion);
+        assert_eq!(now(world, 0, true), Doing::Exploring);
+        assert_eq!(now(Some(Tool::Places), 1, false), Doing::Exploring);
+        assert_eq!(now(Some(Tool::Search), 3, false), Doing::Comparing);
+        assert_eq!(Doing::now(world, 0, true, false, true), Doing::Generating);
+        assert_eq!(Doing::now(None, 0, true, false, false), Doing::ChoosingSeed);
+
+        let mut presence = Presence::new(PresenceMode::Off);
+        presence.look(world, true);
+        assert!(!presence.chosen);
+        presence.open_world(Edition::Java, "26.3", "dasboot");
+        presence.look(world, false);
+        assert!(presence.chosen);
+        presence.look(None, false);
+        presence.look(world, false);
+        assert!(!presence.chosen);
+    }
+
+    #[test]
+    fn the_time_starts_again_only_with_another_world() {
+        let mut presence = Presence::new(PresenceMode::Off);
+        assert!(presence.since > 1_700_000_000_000);
+        presence.open_world(Edition::Java, "26.3", "dasboot");
+        presence.since = 7;
+        presence.look(Some(Tool::Settings), true);
+        presence.open_world(Edition::Java, "26.3", "dasboot");
+        assert_eq!((presence.since, presence.ready), (7, true));
+        presence.open_world(Edition::Java, "26.3", "dasboot2");
+        assert!(presence.since > 7 && !presence.ready);
     }
 
     #[test]
     fn quick_changes_wait_and_only_the_last_one_is_shown() {
-        let discord = FakeDiscord::default();
-        discord.running.store(true, Ordering::Relaxed);
-        let (orders, worker) = start(&discord);
+        let discord = FakeDiscord::running();
+        let (orders, worker) = start(&discord, "quick");
         for seed in 1..=9 {
-            orders.send(status(seed)).unwrap();
+            order(&orders, Some(exploring(seed)), false);
         }
-        wait();
-        assert_eq!(discord.count("Viewing seed"), 1);
-        thread::sleep(FAST.change);
-        assert_eq!(discord.count("Viewing seed"), 2);
-        assert_eq!(discord.count("Viewing seed 9"), 1);
-        drop(orders);
-        worker.join().unwrap();
+        wait(FAST.settle);
+        assert_eq!(discord.count("Exploring seed"), 1);
+        assert_eq!(discord.count("Exploring seed 9"), 1);
+        for seed in 11..=19 {
+            order(&orders, Some(exploring(seed)), false);
+        }
+        wait(FAST.settle);
+        assert_eq!(discord.count("Exploring seed"), 1);
+        wait(FAST.change);
+        assert_eq!(discord.count("Exploring seed"), 2);
+        assert_eq!(discord.count("Exploring seed 19"), 1);
+        finish(orders, worker, "quick");
         assert_eq!(discord.count("\"activity\":null"), 1);
         assert_eq!(discord.count("close"), 1);
     }
 
     #[test]
-    fn switching_off_clears_at_once() {
-        let discord = FakeDiscord::default();
-        discord.running.store(true, Ordering::Relaxed);
-        let (orders, worker) = start(&discord);
-        orders.send(status(1)).unwrap();
-        orders.send(None).unwrap();
-        wait();
+    fn another_choice_in_the_settings_counts_at_once() {
+        let discord = FakeDiscord::running();
+        let (orders, worker) = start(&discord, "choice");
+        let hidden = exploring(1).allowed(PresenceMode::HideSeed);
+        order(&orders, Some(exploring(1)), true);
+        order(&orders, hidden, true);
+        wait(Duration::ZERO);
+        assert_eq!(discord.count("Exploring seed 1"), 1);
+        assert_eq!(discord.count("Exploring a world"), 1);
+        order(&orders, None, true);
+        wait(Duration::ZERO);
         assert_eq!(discord.count("\"activity\":null"), 1);
-        drop(orders);
-        worker.join().unwrap();
+        assert_eq!(discord.count("close"), 1);
+        finish(orders, worker, "choice");
         assert_eq!(discord.count("close"), 1);
     }
 
     #[test]
-    fn a_missing_discord_is_asked_again_only_after_a_while() {
+    fn a_missing_discord_is_asked_less_and_less_often() {
         let discord = FakeDiscord::default();
-        let (orders, worker) = start(&discord);
-        orders.send(status(1)).unwrap();
-        wait();
+        let mut profile = Profile::new(discord.clone(), turn("missing"), FAST);
+        for wait in [100, 200, 400, 500, 500] {
+            let before = Instant::now();
+            assert_eq!(profile.wait, Duration::from_millis(wait));
+            profile.show(&exploring(1));
+            assert!(profile.change_at >= before + Duration::from_millis(wait));
+            assert!(profile.held.is_none() && profile.shown.is_none());
+        }
         discord.running.store(true, Ordering::Relaxed);
-        orders.send(status(2)).unwrap();
-        wait();
-        assert_eq!(discord.count("connect"), 0);
-        thread::sleep(FAST.refresh);
-        assert_eq!(discord.count("connect"), 1);
-        assert_eq!(discord.count("Viewing seed 2"), 1);
+        profile.show(&exploring(1));
+        assert_eq!(profile.wait, FAST.retry);
+        assert_eq!(profile.shown, Some(exploring(1)));
+        profile.hide();
+        std::fs::remove_file(turn("missing")).unwrap();
+    }
+
+    #[test]
+    fn a_restarted_discord_gets_the_status_again() {
+        let discord = FakeDiscord::running();
+        let (orders, worker) = start(&discord, "restart");
+        order(&orders, Some(exploring(1)), true);
+        wait(Duration::ZERO);
         discord.running.store(false, Ordering::Relaxed);
-        thread::sleep(FAST.refresh + FAST.change);
+        wait(FAST.refresh);
         discord.running.store(true, Ordering::Relaxed);
-        thread::sleep(FAST.refresh + FAST.change);
+        wait(FAST.refresh);
         assert_eq!(discord.count("connect"), 2);
-        drop(orders);
-        worker.join().unwrap();
+        assert!(discord.count("Exploring seed 1") >= 2);
+        finish(orders, worker, "restart");
+    }
+
+    #[test]
+    fn the_first_window_keeps_the_status_until_it_leaves() {
+        let discord = FakeDiscord::running();
+        let (first, one) = start(&discord, "windows");
+        order(&first, Some(exploring(1)), true);
+        wait(Duration::ZERO);
+        let (second, two) = start(&discord, "windows");
+        order(&second, Some(exploring(2)), true);
+        wait(FAST.retry * 3);
+        assert_eq!(discord.count("connect"), 1);
+        assert_eq!(discord.count("Exploring seed 2"), 0);
+        drop(first);
+        one.join().unwrap();
+        wait(FAST.refresh);
+        assert_eq!(discord.count("connect"), 2);
+        assert!(discord.count("Exploring seed 2") >= 1);
+        finish(second, two, "windows");
     }
 }

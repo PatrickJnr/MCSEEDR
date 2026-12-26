@@ -1,6 +1,23 @@
 use super::*;
 
 #[test]
+fn another_window_hands_over_its_privacy_choices_and_nothing_else() {
+    let other = UiSettings {
+        discord: PresenceMode::ShowSeed,
+        telemetry: true,
+        telemetry_seeds: true,
+        install_id: "0123".to_string(),
+        fov: 91.0,
+        ..UiSettings::default()
+    };
+    let mut mine = UiSettings::default();
+    mine.take_choices(&other);
+    assert_eq!(mine.fov, UiSettings::default().fov);
+    mine.fov = other.fov;
+    assert_eq!(mine, other);
+}
+
+#[test]
 fn jar_candidates_include_entry_and_manifest_ids() {
     let has = |paths: &[PathBuf], id: &str, prefix: &str| {
         paths.iter().any(|path| {

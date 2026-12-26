@@ -34,6 +34,31 @@ pub(super) fn first_world() -> (String, String) {
     (FIRST_WORLD.0.to_string(), FIRST_WORLD.1.to_string())
 }
 
+fn watch_settings(ctx: egui::Context) -> mpsc::Receiver<()> {
+    let (tell, written) = mpsc::channel();
+    thread::spawn(move || {
+        let path = default_ui_settings_path();
+        let stamp = || {
+            std::fs::metadata(&path)
+                .and_then(|file| file.modified())
+                .ok()
+        };
+        let mut last = stamp();
+        loop {
+            thread::sleep(Duration::from_secs(2));
+            let now = stamp();
+            if now != last {
+                last = now;
+                if tell.send(()).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        }
+    });
+    written
+}
+
 fn session_path() -> PathBuf {
     saved_seeds::default_user_dir().join("session.json")
 }
@@ -113,6 +138,7 @@ impl McseedrApp {
         if self.tour.is_some() {
             return;
         }
+        self.settings_written = watch_settings(ctx.clone());
         if self.prefs.update_on_launch {
             self.check_updates(true, ctx);
         }
@@ -151,6 +177,21 @@ impl McseedrApp {
             camera: Some((self.rig.mode(), self.rig.goal())),
         };
         let _ = write_whole(&session_path(), &session);
+    }
+
+    pub(super) fn heed_other_windows(&mut self) {
+        if self.settings_written.try_iter().count() == 0 {
+            return;
+        }
+        let Some(saved) = UiSettings::read(&default_ui_settings_path()) else {
+            return;
+        };
+        let mut agreed = self.kept.clone();
+        agreed.take_choices(&saved);
+        if agreed != self.kept {
+            self.prefs.take_choices(&saved);
+            self.kept = agreed;
+        }
     }
 
     pub(super) fn keep_settings(&mut self) {
@@ -264,7 +305,6 @@ impl McseedrApp {
     fn close_world(&mut self) {
         self.streamer.stop();
         self.world_active = false;
-        self.stream_status = StreamStatus::default();
         self.chart.atlas.open(None);
     }
 
@@ -274,6 +314,7 @@ impl McseedrApp {
         self.search.clear();
         self.hover = None;
         self.biomes.clear();
+        self.stream_status = StreamStatus::default();
         ctx.request_repaint();
         let text = self.seed_text.trim().to_string();
         let (Some(entry), Ok(seed)) = (self.entry(), Seed::parse(self.edition, &text)) else {
@@ -281,6 +322,8 @@ impl McseedrApp {
             return;
         };
         self.loaded_seed = text;
+        self.presence
+            .open_world(self.edition, &self.version_key, &self.loaded_seed);
         if !self.dimensions().contains(&self.dimension) {
             self.dimension = Dimension::Overworld;
         }
@@ -551,7 +594,6 @@ impl McseedrApp {
         self.poll_exports();
         self.poll_data(ctx);
         self.watch_use();
-        self.show_presence();
     }
 
     pub(super) fn frame_tick(&mut self) {
