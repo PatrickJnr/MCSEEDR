@@ -84,7 +84,7 @@ Very close, because hardly anything is imitated:
 - The world generator follows the game's code of each version. It is checked against chunks saved by official servers.
 - Mobs, chests, signs and banners are drawn by running the game's own model code inside MCSEEDR.
 
-Some things still differ. In the game, the order in which neighbouring chunks are filled is not fixed, so single plants or ores at chunk borders can differ, just as they do between two runs of the game. Running water and lava stop after 15 blocks. [docs/ACCURACY.md](docs/ACCURACY.md) lists the known differences.
+Some things still differ. In the game, the order in which neighbouring chunks are filled is not fixed, so single plants or ores at chunk borders can differ, just as they do between two runs of the game. The same goes for places where water and lava race each other. [docs/ACCURACY.md](docs/ACCURACY.md) lists the known differences.
 
 ## Command line
 

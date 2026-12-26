@@ -7,6 +7,7 @@ mod jvm;
 mod loading;
 mod mobs;
 mod snapshot;
+mod streams;
 mod structures;
 mod textures;
 mod zoo;
@@ -18,13 +19,14 @@ pub use disk_cache::{
 pub use environment::EnvironmentColors;
 pub use mobs::MobTraits;
 pub use snapshot::SnapshotReport;
+pub use streams::{Flowed, Streams};
 pub use structures::ChunkArea;
 pub use textures::{
     BlockAppearance, BlockTextures, Picture, StateAppearance, jar_pictures, jar_words,
 };
 pub use zoo::{Motion, read_look};
 
-use fluids::Fluids;
+use fluids::{Fluids, REACH};
 use loading::{Area, habits, refresh_marked};
 use mobs::{banner_look, mobs_of, spawner_look, trial_look};
 use textures::is_invisible;
@@ -1206,7 +1208,7 @@ impl Java263Data {
             generator,
             features,
             structures,
-            fluids,
+            fluids: Arc::new(fluids),
             starts: StartCache::new(spec.min_y, spec.height),
             terrain: TerrainCache::default(),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
@@ -1822,7 +1824,7 @@ pub struct Java263Generator {
     generator: TerrainGenerator,
     features: FeatureEnv,
     structures: Option<StructureGenerator>,
-    fluids: Fluids,
+    fluids: Arc<Fluids>,
     starts: StartCache,
     terrain: TerrainCache,
     canopies: Vec<OnceLock<Option<far::Canopy>>>,
@@ -1831,6 +1833,11 @@ pub struct Java263Generator {
 }
 
 impl Java263Generator {
+    pub fn streams(self: &Arc<Self>) -> Streams {
+        let registry = self.data.registries.blocks.clone();
+        Streams::new(self.fluids.clone(), registry, Some(self.clone()))
+    }
+
     fn biome_entry(&self, id: chunker_worldgen::biome::BiomeId) -> BiomeEntry {
         let data = self.data.biomes.data(id);
         let name = self.data.biomes.name(id).to_string();
@@ -2068,7 +2075,7 @@ impl Java263Generator {
         }
         let base_x = tile_x * 2;
         let base_z = tile_z * 2;
-        let mut chunks = self.loaded_area(base_x as i32, base_z as i32, 2);
+        let mut chunks = self.loaded_area(base_x as i32, base_z as i32, 2, REACH);
         (0..4)
             .map(|position| {
                 let (ox, oz) = (position % 2, position / 2);
@@ -2156,7 +2163,7 @@ impl Java263Generator {
         let cx0 = base_chunk_x as i32;
         let cz0 = base_chunk_z as i32;
         let terrain_side = t + 4;
-        let chunks = self.loaded_area(cx0, cz0, t);
+        let chunks = self.loaded_area(cx0, cz0, t, REACH);
         let registry = &self.data.registries.blocks;
         let textures = self.data.textures.as_deref();
         let mut cache: HashMap<u16, VoxelBlock> = HashMap::new();
@@ -2363,20 +2370,21 @@ impl Java263Generator {
         chunks
     }
 
-    fn loaded_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+    fn loaded_area(&self, cx0: i32, cz0: i32, size: i32, reach: i32) -> Vec<ProtoChunk> {
         let mut chunks = self.decorated_area(cx0, cz0, size);
         self.each_region(&mut chunks, [cx0, cz0, size, 1], refresh_marked);
-        self.fluids.settle(Area {
+        let area = Area {
             env: &self.features,
             chunks: &mut chunks,
             corner: [cx0 - 2, cz0 - 2],
             side: size + 4,
-        });
+        };
+        self.fluids.settle(area, reach);
         chunks
     }
 
     fn generate_proto_full(&self, cx: i32, cz: i32) -> ProtoChunk {
-        self.loaded_area(cx, cz, 1).swap_remove(12)
+        self.loaded_area(cx, cz, 1, REACH).swap_remove(12)
     }
 
     fn spawn_density(&self, key: &str) -> Result<Df> {

@@ -25,6 +25,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Animals of 4,097 new Overworld chunks and 2,469 Nether chunks in the 21 versions. The spawn, light and set-up code of each official server ran on chunks made by MCSEEDR | Same kinds, numbers, places, turns and light. Same looks and gear, apart from the point about looks below |
 | Loading of new chunks: 48 areas of 12 by 12 chunks, half in the Overworld and half in the Nether, made by MCSEEDR and then loaded by the official code of 26.4.1 | Identical in all 93,753 blocks that changed |
+| Streams that run on from chunk to chunk in the 3D view: 6 areas of 14 by 14 chunks in the Overworld of 26.4.1, against one run over each whole area | 15,834 of 16,034 blocks of flowing water and lava identical. Of the others 191 are at four places where water meets lava and 9 beside plants of a neighbouring chunk |
 | Layout of the Overworld's biomes, built by the official classes of 26.1 to 26.4.1 in MCSEEDR's Java interpreter, against the tables of chunker | Identical |
 | Every file of the official 26.4.1 server against 26.4 | Same generator classes and world data. Only the version number inside the templates differs, so the 21 versions above stand for 26.4.1 too |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
@@ -48,7 +49,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Water and lava**
 
-- Fluids run until they come to rest, but at most 15 blocks from where they start.
+- In the 3D view water and lava run until they come to rest, however far that is. A chunk that is made alone, as the command line does, ends its streams 15 blocks from where they start.
 - The game lets rising lava wait for a random time and loads chunks in no fixed order. Where water and lava race each other, the stone between them can differ, also between two runs of the game.
 - Foam at shores, spray at waterfalls and the tint of shallow water are additions of the effects.
 

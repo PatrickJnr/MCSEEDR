@@ -91,29 +91,45 @@ impl Area<'_> {
         let index = (dz * self.side + dx) as usize;
         (inside && !self.chunks[index].is_outside_build_height(y)).then_some(index)
     }
+}
 
-    fn region<T>(
-        &mut self,
-        at: Spot,
-        work: impl FnOnce(&mut Region, BlockState, BlockPos) -> T,
-    ) -> Option<T> {
-        let (cx, cz) = (at[0] >> 4, at[2] >> 4);
-        let (dx, dz) = (cx - self.corner[0], cz - self.corner[1]);
-        let inner = 1..self.side - 1;
-        if !inner.contains(&dx) || !inner.contains(&dz) {
-            return None;
-        }
-        let around = std::array::from_fn::<usize, 9, _>(|index| {
-            let index = index as i32;
-            ((dz - 1 + index / 3) * self.side + dx - 1 + index % 3) as usize
-        });
-        let refs = self.chunks.get_disjoint_mut(around).ok()?;
-        let mut region = Region::new(self.env, cx, cz, refs.into(), [true; 9]);
-        region.lit = true;
-        let pos = BlockPos::new(at[0], at[1], at[2]);
-        let state = region.get(pos);
-        Some(work(&mut region, state, pos))
-    }
+pub(crate) fn lit_region<'a>(
+    env: &'a FeatureEnv,
+    [cx, cz]: [i32; 2],
+    around: Vec<&'a mut ProtoChunk>,
+) -> Region<'a> {
+    let mut region = Region::new(env, cx, cz, around, [true; 9]);
+    region.lit = true;
+    region
+}
+
+pub(crate) fn reshaped(
+    ground: &mut impl Ground,
+    [x, y, z]: Spot,
+    way: usize,
+) -> (Option<BlockState>, Vec<(BlockId, Spot)>) {
+    let mut reshaped = (None, Vec::new());
+    ground.region([x, y, z], &mut |region| {
+        let (pos, way) = (BlockPos::new(x, y, z), Direction::ALL[way]);
+        let mut kept: [Ticks<BlockId>; 9] = Default::default();
+        region.swap_block_ticks(&mut kept);
+        let (old, near) = (region.get(pos), region.get(pos.relative(way, 1)));
+        let new = update_shape(region, old, pos, way, near);
+        region.swap_block_ticks(&mut kept);
+        let ticks = kept.into_iter().flat_map(|ticks| ticks.list);
+        let ticks = ticks.map(|(block, x, y, z, _)| (block, [x, y, z]));
+        reshaped = ((new != old).then_some(new), ticks.collect());
+    });
+    reshaped
+}
+
+pub(crate) fn holds_on(ground: &mut impl Ground, [x, y, z]: Spot) -> bool {
+    let mut holds = true;
+    ground.region([x, y, z], &mut |region| {
+        let pos = BlockPos::new(x, y, z);
+        holds = can_survive(region, region.get(pos), pos);
+    });
+    holds
 }
 
 impl Ground for Area<'_> {
@@ -127,23 +143,19 @@ impl Ground for Area<'_> {
         }
     }
 
-    fn reshaped(&mut self, at: Spot, way: usize) -> (Option<BlockState>, Vec<(BlockId, Spot)>) {
-        let work = |region: &mut Region, state, pos: BlockPos| {
-            let way = Direction::ALL[way];
-            let mut kept: [Ticks<BlockId>; 9] = Default::default();
-            region.swap_block_ticks(&mut kept);
-            let near = region.get(pos.relative(way, 1));
-            let new = update_shape(region, state, pos, way, near);
-            region.swap_block_ticks(&mut kept);
-            let ticks = kept.into_iter().flat_map(|ticks| ticks.list);
-            let ticks = ticks.map(|(block, x, y, z, _)| (block, [x, y, z]));
-            ((new != state).then_some(new), ticks.collect())
-        };
-        self.region(at, work).unwrap_or_default()
-    }
-
-    fn holds_on(&mut self, at: Spot) -> bool {
-        self.region(at, |region, state, pos| can_survive(region, state, pos))
-            .unwrap_or(true)
+    fn region(&mut self, at: Spot, work: &mut dyn FnMut(&mut Region)) {
+        let center = [at[0] >> 4, at[2] >> 4];
+        let [dx, dz] = [center[0] - self.corner[0], center[1] - self.corner[1]];
+        let inner = 1..self.side - 1;
+        if !inner.contains(&dx) || !inner.contains(&dz) {
+            return;
+        }
+        let around = std::array::from_fn::<usize, 9, _>(|index| {
+            let index = index as i32;
+            ((dz - 1 + index / 3) * self.side + dx - 1 + index % 3) as usize
+        });
+        if let Ok(around) = self.chunks.get_disjoint_mut(around) {
+            work(&mut lit_region(self.env, center, around.into()));
+        }
     }
 }

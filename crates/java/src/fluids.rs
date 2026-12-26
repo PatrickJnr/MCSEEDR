@@ -1,11 +1,13 @@
-use crate::loading::Area;
+use crate::loading::{Area, holds_on, reshaped};
 use chunker_data::Identifier;
 use chunker_data::blocks::{BlockFlags, BlockId, BlockRegistry, BlockState, Fluid};
 use chunker_worldgen::block_set::StateSet;
 use chunker_worldgen::chunk::Ticks;
+use chunker_worldgen::feature::Region;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::sync::Arc;
 
 const DOWN: usize = 0;
 const UP: usize = 1;
@@ -23,9 +25,9 @@ const WAYS: [Spot; 6] = [
 ];
 const SIDES: [usize; 4] = [NORTH, SOUTH, WEST, EAST];
 const FULL: u8 = 8;
-const REACH: i32 = 15;
+pub(crate) const REACH: i32 = 15;
 const NO_HOLE: i32 = 1000;
-const MOST_TICKS: usize = 400_000;
+pub(crate) const MOST_TICKS: usize = 400_000;
 const WATER: usize = 0;
 const LAVA: usize = 1;
 
@@ -166,8 +168,8 @@ impl Fluids {
         }
     }
 
-    pub(crate) fn settle(&self, area: Area) {
-        let registry = &*area.env.blocks;
+    pub(crate) fn settle(self: &Arc<Self>, area: Area, reach: i32) {
+        let registry = area.env.blocks.clone();
         let mut start = Start::default();
         for chunk in area.chunks.iter() {
             let marks = chunk.marked().into_iter().map(|pos| [pos.x, pos.y, pos.z]);
@@ -181,7 +183,7 @@ impl Fluids {
                 .blocks
                 .extend(blocks.map(|tick| (tick.0, [tick.1, tick.2, tick.3])));
         }
-        let mut world = World::new(self, registry, area, REACH);
+        let mut world = World::new(self.clone(), registry.clone(), area, reach);
         world.run(start);
         let cut = world.cut_streams();
         let area = world.ground;
@@ -211,12 +213,10 @@ struct Start {
 pub(crate) trait Ground {
     fn state(&self, at: Spot) -> Option<BlockState>;
     fn put(&mut self, at: Spot, state: BlockState);
-    fn reshaped(&mut self, _at: Spot, _way: usize) -> (Option<BlockState>, Vec<(BlockId, Spot)>) {
-        (None, Vec::new())
-    }
-    fn holds_on(&mut self, _at: Spot) -> bool {
+    fn ready(&self, _at: Spot) -> bool {
         true
     }
+    fn region(&mut self, _at: Spot, _work: &mut dyn FnMut(&mut Region)) {}
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -227,15 +227,18 @@ enum Call {
 
 type Due = Reverse<(u32, bool, u32, Call, Spot)>;
 
-struct World<'a, G> {
-    rules: &'a Fluids,
-    registry: &'a BlockRegistry,
-    ground: G,
+pub(crate) struct World<G> {
+    rules: Arc<Fluids>,
+    registry: Arc<BlockRegistry>,
+    pub ground: G,
     reach: i32,
+    now: u32,
     calls: BinaryHeap<Due>,
     count: u32,
     waiting: FxHashSet<(Call, Spot)>,
-    origins: FxHashMap<Spot, [i32; 2]>,
+    parked: Vec<(Call, Spot)>,
+    pub origins: FxHashMap<Spot, [i32; 2]>,
+    stopped: Vec<Spot>,
 }
 
 fn liquid_of(flags: BlockFlags) -> Option<usize> {
@@ -269,17 +272,20 @@ fn beside([x, y, z]: Spot, [dx, dy, dz]: Spot) -> Spot {
     [x + dx, y + dy, z + dz]
 }
 
-impl<'a, G: Ground> World<'a, G> {
-    fn new(rules: &'a Fluids, registry: &'a BlockRegistry, ground: G, reach: i32) -> Self {
+impl<G: Ground> World<G> {
+    pub fn new(rules: Arc<Fluids>, registry: Arc<BlockRegistry>, ground: G, reach: i32) -> Self {
         Self {
             rules,
             registry,
             ground,
             reach,
+            now: 0,
             calls: BinaryHeap::new(),
             count: 0,
             waiting: FxHashSet::default(),
+            parked: Vec::new(),
             origins: FxHashMap::default(),
+            stopped: Vec::new(),
         }
     }
 
@@ -320,18 +326,38 @@ impl<'a, G: Ground> World<'a, G> {
             self.schedule(0, at, Call::Block(block), [at[0], at[2]]);
         }
         for at in start.springs {
-            if let Some((_, flags)) = self.get(at) {
-                self.schedule(0, at, Call::Fluid(flags.fluid() as u8), [at[0], at[2]]);
-            }
+            self.wake(at);
         }
-        for _ in 0..MOST_TICKS {
+        self.advance(MOST_TICKS);
+    }
+
+    pub fn wake(&mut self, at: Spot) {
+        if let Some((_, flags)) = self.get(at).filter(|(_, flags)| flags.has_fluid()) {
+            let call = Call::Fluid(flags.fluid() as u8);
+            self.schedule(self.now, at, call, [at[0], at[2]]);
+        }
+    }
+
+    pub fn unpark(&mut self) {
+        for (call, at) in std::mem::take(&mut self.parked) {
+            self.schedule(self.now, at, call, [at[0], at[2]]);
+        }
+    }
+
+    pub fn advance(&mut self, most: usize) -> bool {
+        for _ in 0..most {
             let Some(Reverse((time, _, _, call, at))) = self.calls.pop() else {
-                return;
+                return true;
             };
+            self.now = time;
             self.waiting.remove(&(call, at));
             let Some((state, flags)) = self.get(at) else {
                 continue;
             };
+            if !self.ground.ready(at) {
+                self.parked.push((call, at));
+                continue;
+            }
             match call {
                 Call::Fluid(kind) if flags.fluid() as u8 == kind => self.tick(time, at),
                 Call::Block(block) if self.registry.block_of(state) == block => {
@@ -340,6 +366,7 @@ impl<'a, G: Ground> World<'a, G> {
                 _ => {}
             }
         }
+        self.calls.is_empty()
     }
 
     fn habit(&self, state: BlockState, habit: u16) -> bool {
@@ -408,8 +435,12 @@ impl<'a, G: Ground> World<'a, G> {
                     })
             })
         };
-        let mut streams: Vec<Spot> = self.origins.keys().copied().filter(cut).collect();
+        let wet = |at: &&Spot| self.get(**at).is_some_and(|(_, flags)| flags.has_fluid());
+        let shortened = self.origins.keys().filter(|at| cut(at));
+        let stopped = self.stopped.iter().filter(wet);
+        let mut streams: Vec<Spot> = shortened.chain(stopped).copied().collect();
         streams.sort_unstable();
+        streams.dedup();
         streams
     }
 
@@ -489,7 +520,7 @@ impl<'a, G: Ground> World<'a, G> {
             self.schedule(time + FALL_DELAY, at, Call::Block(block), origin);
         }
         if self.habit(state, RESHAPES) {
-            let (new, calls) = self.ground.reshaped(at, way);
+            let (new, calls) = reshaped(&mut self.ground, at, way);
             for (block, at) in calls {
                 self.schedule(time + 1, at, Call::Block(block), origin);
             }
@@ -528,7 +559,7 @@ impl<'a, G: Ground> World<'a, G> {
                 self.place(time, at, self.left_by(flags), origin);
                 at = beside(at, WAYS[DOWN]);
             }
-        } else if self.habit(state, CLINGS | DRIES) && !self.ground.holds_on(at) {
+        } else if self.habit(state, CLINGS | DRIES) && !holds_on(&mut self.ground, at) {
             let left = if self.habit(state, DRIES) {
                 self.rules.dirt
             } else {
@@ -646,6 +677,10 @@ impl<'a, G: Ground> World<'a, G> {
 
     fn settled(&self, at: Spot, flags: BlockFlags, liquid: usize, origin: [i32; 2]) -> Option<u8> {
         let level = self.natural(at, flags, liquid)?;
+        self.within_reach(at, level, origin)
+    }
+
+    fn within_reach(&self, at: Spot, level: u8, origin: [i32; 2]) -> Option<u8> {
         if level == 0 || level == FULL {
             return Some(level);
         }
@@ -700,13 +735,13 @@ impl<'a, G: Ground> World<'a, G> {
         if is_source(flags, liquid) || !open(from_flags, flags, way) {
             return None;
         }
-        let level = self.settled(to, flags, liquid, origin)?;
+        let level = self.natural(to, flags, liquid)?;
         (self.holds(state) || self.soaks(state, liquid, level)).then_some(Entry {
             at: to,
             state,
             flags,
             way,
-            level,
+            level: self.within_reach(to, level, origin),
         })
     }
 
@@ -796,10 +831,14 @@ impl<'a, G: Ground> World<'a, G> {
     }
 
     fn flow_into(&mut self, time: u32, to: Entry, liquid: usize, origin: [i32; 2]) {
+        let Some(level) = to.level else {
+            self.stopped.push(beside(to.at, WAYS[to.way ^ 1]));
+            return;
+        };
         let state = if to.way == DOWN && liquid == LAVA && to.flags.is_water_fluid() {
             self.rules.stone
         } else if self.holds(to.state) {
-            self.rules.liquids[liquid].levels[usize::from(to.level)]
+            self.rules.liquids[liquid].levels[usize::from(level)]
         } else {
             self.rules.soaks[usize::from(to.state.0)]
         };
@@ -814,7 +853,7 @@ struct Entry {
     state: BlockState,
     flags: BlockFlags,
     way: usize,
-    level: u8,
+    level: Option<u8>,
 }
 
 fn yields(flags: BlockFlags, liquid: usize, way: usize) -> bool {
@@ -832,7 +871,6 @@ mod tests {
     use chunker_data::McVersion;
     use chunker_worldgen::chunk::{BlockEnv, ProtoChunk};
     use chunker_worldgen::feature::behaviour::Kind;
-    use std::sync::Arc;
 
     struct Yard {
         registry: Arc<BlockRegistry>,
@@ -887,7 +925,7 @@ mod tests {
                 marks: marks.map(|pos| [pos.x, pos.y, pos.z]).collect(),
                 ..Start::default()
             };
-            let mut world = World::new(&rules, &registry, self, REACH);
+            let mut world = World::new(Arc::new(rules), registry, self, REACH);
             world.run(start);
             world.cut_streams()
         }

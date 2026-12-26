@@ -37,10 +37,12 @@ Snapshots use the generator of a release with the data of their own jar. `crates
 2. Biomes, noise terrain, aquifers, ore veins
 3. Surface and carvers
 4. Structures and features, row by row
-5. Fluids: `fluids.rs` lets springs, aquifers and lava run with the game's rules
-6. Block entities, mobs, particles sources and light data for the renderer
+5. Loading: `loading.rs` and `fluids.rs` do what the game does when a player comes near. Blocks take the shape their neighbours give them, then water, lava, falling blocks and bubble columns move until everything rests
+6. Block entities and mobs for the renderer
 
 Finished chunks go to a disk cache, packed with lz4 and limited to 2 GB. `CHUNK_CACHE_REVISION` in `disk_cache.rs` must grow whenever the output of the generator changes.
+
+A stream can be longer than the ring of neighbours is wide. A tile therefore ends its streams 15 blocks from where they start and remembers these places. In the app `streams.rs` lets them run on as soon as the chunks around them are there, and the chunks they reach are drawn again. This part is not stored, because it depends on the chunks that are loaded.
 
 **Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It samples the same noise and surface rules at growing steps and adds tree tops that were grown with the biome's real trees, so the horizon shows the landscape of the seed.
 

@@ -3,14 +3,15 @@ use chunker_data::McVersion;
 use mcseedr_core::{AtlasImage, Cell, ChunkPos, Dimension, Seed, VoxelFluid, VoxelSource};
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
-    DEFAULT_CHUNK_CACHE_BYTES, Java263Data, Java263Generator, chunk_cache_key, jar_fingerprint,
+    DEFAULT_CHUNK_CACHE_BYTES, Flowed, Java263Data, Java263Generator, Streams, chunk_cache_key,
+    jar_fingerprint,
 };
 use mcseedr_renderer::{
     GpuMeshOptions, PackedMesh, RenderChunk, SolidTiles, mesh_gpu_chunk, mesh_id, mesh_lod_tile,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 pub const LOD_RANGE_MIN: i32 = 512;
 pub const LOD_RANGE_MAX: i32 = 32_768;
@@ -31,12 +32,14 @@ pub enum Job {
     Chunks(i64, i64),
     Mesh(i64, i64),
     Far(Far),
+    Streams,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Look {
     max_y: Option<i32>,
     smooth_lighting: bool,
+    turn: u32,
 }
 
 type Near = [Option<Arc<ChunkData>>; 9];
@@ -52,6 +55,12 @@ pub enum Done {
     Chunks(Vec<ChunkData>),
     Mesh(PackedMesh, Look),
     Far(PackedMesh, Vec<i16>),
+    Flowed(Flowed),
+}
+
+enum News {
+    Loaded(Arc<ChunkData>),
+    Dropped(ChunkPos),
 }
 
 pub struct WorldSpec {
@@ -93,7 +102,13 @@ pub struct World {
     jar_fingerprint: u64,
     solid: OnceLock<SolidTiles>,
     colors: OnceLock<Vec<[u8; 3]>>,
-    generator: OnceLock<Result<Java263Generator, String>>,
+    generator: OnceLock<Result<Arc<Java263Generator>, String>>,
+    streams: Mutex<Option<Streams>>,
+    news: Mutex<Vec<News>>,
+}
+
+fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl World {
@@ -106,6 +121,8 @@ impl World {
             solid: OnceLock::new(),
             colors: OnceLock::new(),
             generator: OnceLock::new(),
+            streams: Mutex::default(),
+            news: Mutex::default(),
             spec,
         }
     }
@@ -120,7 +137,7 @@ impl World {
             .get_or_init(|| atlas.map(tile_colors).unwrap_or_default())
     }
 
-    pub fn generator(&self) -> Result<&Java263Generator, String> {
+    pub fn generator(&self) -> Result<&Arc<Java263Generator>, String> {
         let open = || {
             let spec = &self.spec;
             let version = McVersion::parse(&spec.version_id)
@@ -133,6 +150,7 @@ impl World {
                 spec.textures.clone(),
             )
             .and_then(|data| data.generator(spec.seed, spec.dimension))
+            .map(Arc::new)
             .map_err(|err| format!("{err:#}"))
         };
         self.generator
@@ -164,6 +182,22 @@ impl World {
             self.disk.store(key, chunk);
         }
         Ok(chunks)
+    }
+
+    fn flow(&self) -> Result<Done, String> {
+        let mut streams = lock(&self.streams);
+        let streams = match &mut *streams {
+            Some(streams) => streams,
+            none => none.insert(self.generator()?.streams()),
+        };
+        let news = std::mem::take(&mut *lock(&self.news));
+        for news in news {
+            match news {
+                News::Loaded(chunk) => streams.add(chunk),
+                News::Dropped(at) => streams.remove(at),
+            }
+        }
+        Ok(Done::Flowed(streams.flow()))
     }
 
     fn mesh(&self, near: &Near, look: Look) -> PackedMesh {
@@ -221,6 +255,7 @@ impl Work for World {
         match (task.job, &task.near) {
             (Job::Chunks(x, z), _) => self.chunks(x, z).map(Done::Chunks),
             (Job::Far(tile), _) => self.far(tile),
+            (Job::Streams, _) => self.flow(),
             (Job::Mesh(..), Some(near)) => Ok(Done::Mesh(self.mesh(near, task.look), task.look)),
             (Job::Mesh(..), None) => Err("a chunk mesh was asked for without chunks".to_string()),
         }
@@ -443,6 +478,8 @@ pub struct Streamer {
     pool: Pool<World>,
     world: Option<Arc<World>>,
     chunks: FxHashMap<At, Arc<ChunkData>>,
+    flowing: bool,
+    turns: FxHashMap<At, u32>,
     meshes: FxHashMap<At, ChunkMesh>,
     far: FxHashMap<Far, FarTile>,
     far_drawn: FxHashSet<Far>,
@@ -459,6 +496,8 @@ impl Streamer {
             pool: Pool::new("world", threads, wake_window),
             world: None,
             chunks: FxHashMap::default(),
+            flowing: false,
+            turns: FxHashMap::default(),
             meshes: FxHashMap::default(),
             far: FxHashMap::default(),
             far_drawn: FxHashSet::default(),
@@ -490,6 +529,8 @@ impl Streamer {
     fn reset(&mut self, world: Option<Arc<World>>) {
         self.world = world.clone();
         self.chunks.clear();
+        self.flowing = false;
+        self.turns.clear();
         self.meshes.clear();
         self.far.clear();
         self.far_drawn.clear();
@@ -512,6 +553,13 @@ impl Streamer {
         &self.status
     }
 
+    fn tell(&self, news: impl IntoIterator<Item = News>) {
+        let wanted = self.flowing && !self.failed.contains(&Job::Streams);
+        if let Some(world) = self.world.as_ref().filter(|_| wanted) {
+            lock(&world.news).extend(news);
+        }
+    }
+
     fn collect(&mut self) -> bool {
         let reports = self.pool.collect();
         if reports.is_empty() {
@@ -522,15 +570,34 @@ impl Streamer {
                 Job::Chunks(..) => &mut self.status.chunk_ms,
                 Job::Mesh(..) => &mut self.status.mesh_ms,
                 Job::Far(..) => &mut self.status.far_ms,
+                Job::Streams => &mut 0.0,
             };
             *average += (report.millis - *average) * if *average == 0.0 { 1.0 } else { 0.05 };
             match (report.job, report.done) {
                 (_, Ok(Done::Chunks(chunks))) => {
-                    self.chunks.extend(
-                        chunks
-                            .into_iter()
-                            .map(|chunk| ((chunk.position.x, chunk.position.z), Arc::new(chunk))),
-                    );
+                    for chunk in chunks.into_iter().map(Arc::new) {
+                        let first = !self.flowing && !chunk.streams.is_empty();
+                        self.chunks
+                            .insert((chunk.position.x, chunk.position.z), chunk.clone());
+                        if first {
+                            self.flowing = true;
+                            let all = self.chunks.values().cloned();
+                            self.tell(all.map(News::Loaded));
+                        } else {
+                            self.tell([News::Loaded(chunk)]);
+                        }
+                    }
+                }
+                (_, Ok(Done::Flowed(flowed))) => {
+                    for at in flowed.redraw {
+                        *self.turns.entry((at.x, at.z)).or_default() += 1;
+                    }
+                    for chunk in flowed.chunks {
+                        let at = (chunk.position.x, chunk.position.z);
+                        self.chunks
+                            .entry(at)
+                            .and_modify(|old| *old = Arc::new(chunk));
+                    }
                 }
                 (Job::Mesh(x, z), Ok(Done::Mesh(mesh, look))) => {
                     let mesh = Arc::new(mesh);
@@ -558,13 +625,32 @@ impl Streamer {
         self.stamp += 1;
         self.meshes
             .retain(|at, _| view.holds(*at, view.radius + KEEP_CHUNKS));
-        self.chunks
+        self.turns
             .retain(|at, _| view.holds(*at, view.radius + KEEP_CHUNKS + 2));
+        let mut dropped = Vec::new();
+        self.chunks.retain(|at, _| {
+            let kept = view.holds(*at, view.radius + KEEP_CHUNKS + 2);
+            if !kept {
+                dropped.push(News::Dropped(ChunkPos::new(at.0, at.1)));
+            }
+            kept
+        });
+        self.tell(dropped);
         let look = Look {
             max_y: view.max_y,
             smooth_lighting: view.smooth_lighting,
+            turn: 0,
         };
         let mut tasks = Vec::new();
+        let news = |world: &Arc<World>| !lock(&world.news).is_empty();
+        if self.world.as_ref().is_some_and(news) && !self.failed.contains(&Job::Streams) {
+            tasks.push(Task {
+                job: Job::Streams,
+                rank: 0.0,
+                look,
+                near: None,
+            });
+        }
         self.plan_near(&view, look, &mut tasks);
         self.plan_far(&view, look, &mut tasks);
         tasks.sort_unstable_by(|a, b| b.rank.total_cmp(&a.rank));
@@ -602,6 +688,10 @@ impl Streamer {
             self.status.near_total += 1;
             let mesh = Job::Mesh(at.0, at.1);
             let lost = Job::Chunks(at.0.div_euclid(2), at.1.div_euclid(2));
+            let look = Look {
+                turn: self.turns.get(&at).copied().unwrap_or(0),
+                ..look
+            };
             let known = self.meshes.get(&at).map(|entry| entry.look);
             if known.is_some() || self.failed.contains(&mesh) || self.failed.contains(&lost) {
                 self.status.near_loaded += 1;
