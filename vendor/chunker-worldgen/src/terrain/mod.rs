@@ -39,6 +39,8 @@ use noise::NoiseTerrain;
 const SURFACE_DEPTH: i32 = 12;
 /// How many empty blocks have to follow above it.
 const SURFACE_CLEARANCE: i32 = 8;
+/// Solid blocks below each surface that get the material rules when only the surface is built.
+const SURFACE_RULES: i32 = 12;
 
 /// Biomes of the chunks around the one being generated (`WorldGenRegion` at `BIOMES` status).
 pub struct NeighborBiomes<'a> {
@@ -207,7 +209,7 @@ impl TerrainGenerator {
         if self.version >= McVersion::V26_4 {
             self.build_columns(chunk, neighbors.beardifier.clone(), true);
         } else {
-            self.build_steps(chunk, neighbors, (chunk.min_y, chunk.height));
+            self.build_steps(chunk, neighbors, (chunk.min_y, chunk.height), i32::MAX);
         }
     }
 
@@ -217,9 +219,10 @@ impl TerrainGenerator {
     pub fn build_surface_terrain(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes) {
         if let Some((min_y, height)) = self.surface_range(chunk) {
             if self.version >= McVersion::V26_4 {
-                self.build_columns_in(chunk, None, true, (min_y, height));
+                let beardifier = neighbors.beardifier.clone();
+                self.build_columns_in(chunk, beardifier, true, (min_y, height), SURFACE_RULES);
             } else {
-                self.build_steps(chunk, neighbors, (min_y, height));
+                self.build_steps(chunk, neighbors, (min_y, height), SURFACE_RULES);
             }
             let max_y = min_y + height - 1;
             let inside = (0..256).all(|i| {
@@ -264,7 +267,7 @@ impl TerrainGenerator {
     /// out when false (tests).
     pub fn build_columns(&self, chunk: &mut ProtoChunk, beardifier: Option<SamplerRef>, carve: bool) {
         let range = (chunk.min_y, chunk.height);
-        self.build_columns_in(chunk, beardifier, carve, range);
+        self.build_columns_in(chunk, beardifier, carve, range, i32::MAX);
     }
 
     /// [`Self::build_columns`] of the blocks between two heights (lowest Y, height).
@@ -274,6 +277,7 @@ impl TerrainGenerator {
         beardifier: Option<SamplerRef>,
         carve: bool,
         (min_y, height): (i32, i32),
+        depth: i32,
     ) {
         let t = profile::Timer::start();
         if let Some(mut nc) = self
@@ -285,7 +289,8 @@ impl TerrainGenerator {
             let t = t.lap(profile::Phase::Fill);
             let anchors = self.state.anchors;
             let mask = carve.then(|| {
-                let min_y = anchors.min_y.max(chunk.min_y);
+                let bottom = anchors.min_y.max(chunk.min_y);
+                let min_y = bottom.max(min_y - 1);
                 let max_y = (anchors.min_y + anchors.height - 1).min(chunk.max_y());
                 self.carving_mask(chunk.x, chunk.z, min_y, max_y, anchors)
             });
@@ -298,6 +303,7 @@ impl TerrainGenerator {
                     anchors,
                     mask: mask.as_ref().filter(|m| !m.is_empty()),
                     uncarvable: &self.uncarvable,
+                    depth,
                 },
             );
             columns.release(&mut nc);
@@ -316,7 +322,13 @@ impl TerrainGenerator {
 
     /// The terrain step up to 26.3: `doFill`, `buildSurface`, `generateCarvers`.
     /// Fills only the given heights (lowest Y, height).
-    fn build_steps(&self, chunk: &mut ProtoChunk, neighbors: &NeighborBiomes, (min_y, height): (i32, i32)) {
+    fn build_steps(
+        &self,
+        chunk: &mut ProtoChunk,
+        neighbors: &NeighborBiomes,
+        (min_y, height): (i32, i32),
+        depth: i32,
+    ) {
         let t = profile::Timer::start();
         let Some(mut nc) =
             self.noise
@@ -356,13 +368,14 @@ impl TerrainGenerator {
                     biome_getter: &mut getter,
                     possible_biomes: &possible,
                     gen_ctx,
+                    depth,
                 },
             );
         }
         let t = t.lap(profile::Phase::Surface);
         chunk.prime_heightmaps(&HeightmapKind::WORLDGEN);
 
-        self.generate_carvers(chunk, &mut nc, gen_ctx);
+        self.generate_carvers(chunk, &mut nc, gen_ctx, min_y);
         let t = t.lap(profile::Phase::Carvers);
         chunk.prime_heightmaps(&HeightmapKind::FINAL);
         t.lap(profile::Phase::Heightmaps);
@@ -374,9 +387,11 @@ impl TerrainGenerator {
         chunk: &mut ProtoChunk,
         nc: &mut noise::NoiseChunk,
         gen_ctx: GenerationContext,
+        bottom: i32,
     ) {
         let max_y = gen_ctx.min_y + gen_ctx.height - 1;
-        let mask = self.carving_mask(chunk.x, chunk.z, gen_ctx.min_y, max_y, gen_ctx);
+        let min_y = gen_ctx.min_y.max(bottom - 1);
+        let mask = self.carving_mask(chunk.x, chunk.z, min_y, max_y, gen_ctx);
         if !mask.is_empty() {
             self.apply_carving_mask(chunk, &mask, nc, gen_ctx, &mut SamplerContext::uncached());
         }

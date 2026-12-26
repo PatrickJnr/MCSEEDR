@@ -188,7 +188,7 @@ fn chunk(mesh: &GpuChunkMesh) -> RenderChunk {
     RenderChunk {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
         mesh: Arc::new(PackedMesh::new(mesh, &SolidTiles::default())),
-        fade_in: false,
+        area: None,
     }
 }
 

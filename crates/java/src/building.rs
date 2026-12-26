@@ -1,5 +1,5 @@
 use crate::Java263Generator;
-use crate::growth::{Field, Growth};
+use crate::growth::{Field, Growth, any_feature};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_worldgen::chunk::HeightmapKind;
 use chunker_worldgen::feature::kinds::Feature;
@@ -343,7 +343,8 @@ impl Java263Generator {
             LAND_STEP,
             &sites,
         );
-        let growth = self.grow(&field, chunk, size, &sites, &HashSet::new());
+        let ground = self.bare_chunks(&field, chunk, size);
+        let growth = self.grow(ground, chunk, size, &sites, &HashSet::new());
         self.scan(&field, growth, chunk, size)
     }
 
@@ -356,14 +357,22 @@ impl Java263Generator {
                 LAND_STEP,
                 &[],
             );
-            let spikes = self.named(&|feature| matches!(feature, Feature::EndSpike(_)));
-            let growth = self.grow(&field, chunk, size, &[], &spikes);
+            let spike = |feature: &Feature| matches!(feature, Feature::EndSpike(_));
+            let spikes = self.named(|placed| any_feature(placed, &spike));
+            let ground = self.bare_chunks(&field, chunk, size);
+            let growth = self.grow(ground, chunk, size, &[], &spikes);
             Arc::new(self.scan(&field, growth, chunk, size))
         };
         self.pillars.get_or_init(build).clone()
     }
 
-    fn scan(&self, field: &Field, mut growth: Growth, chunk: [i32; 2], size: i32) -> Building {
+    pub(crate) fn scan(
+        &self,
+        field: &Field,
+        mut growth: Growth,
+        chunk: [i32; 2],
+        size: i32,
+    ) -> Building {
         let registry = &self.data.registries.blocks;
         let path = registry.block_of(registry.vanilla_default("dirt_path"));
         let mut known = HashMap::new();

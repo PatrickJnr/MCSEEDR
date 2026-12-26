@@ -48,9 +48,15 @@ A stream can be longer than the ring of neighbours is wide. A tile therefore end
 
 | Distance | Step | Ground | Trees | Buildings |
 | --- | --- | --- | --- | --- |
-| up to 1 km | 1 to 4 | Noise and surface rules of the game, levelled around buildings as in the game | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
+| up to 256 blocks | 1 | Real surface chunks (`crust.rs`), meshed like loaded chunks | Part of the chunks | Part of the chunks |
+| up to 512 blocks | 2 | Real surface chunks, one column every 2 blocks | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
+| up to 1 km | 4 | Noise and surface rules of the game, levelled around buildings as in the game | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
 | up to 4 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
 | up to 32 km | 32 to 256 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
+
+A surface chunk runs the terrain steps of the game only near the surface, which is cheaper than a whole chunk. The chunks are cached, because neighbouring tiles share them. `crust.rs` fills everything that no daylight reaches with stone, so that the mesher drops it.
+
+When tiles change, `gpu/swap.rs` fades the old ones into the new ones. Every pixel shows exactly one of the two during that time, so no holes appear. A tile only turns coarser a little farther out than it turned finer, which keeps it from flipping back and forth.
 
 In the End, columns of up to 8 blocks use the grid of the game itself, so the far ground is the real one for about 2 km. The game's own features add the rest:
 
@@ -94,7 +100,8 @@ One frame consists of these passes:
 | Terrain | Chunks, far terrain, mobs, sky, stars, clouds, particles on the other side of the water surface |
 | Soft light | Ambient occlusion from the depth buffer |
 | See-through | Water, ice, glass, rain, the other particles |
-| Finish | Glow, light shafts, tone mapping, output |
+| Steady | Light shafts, then a blend with the earlier frames that smooths edges and flicker (`gpu/steady.rs`) |
+| Finish | Glow, tone mapping, output |
 
 Particles live in `crates/java/src/particles/`. `emit.rs` picks blocks around the viewer as the game does and says what they send out, `flier.rs` moves every particle on its own rules. Both run 20 times a second, and the picture shows places between two ticks. They see the world through the trait `Surroundings`, which `crates/ui/src/air.rs` answers from the loaded chunks. For pictures of a tour the particles start again from the same numbers, so that two runs give the same picture.
 

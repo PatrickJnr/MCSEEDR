@@ -5,6 +5,8 @@ use std::sync::mpsc;
 use std::task::{Context, Poll, Waker};
 use wgpu::{ErrorFilter, MapMode, PollType};
 
+const EXPOSURES: u32 = 8;
+
 pub struct Photo {
     device: wgpu::Device,
     buffer: wgpu::Buffer,
@@ -50,10 +52,16 @@ impl VoxelRenderer {
     ) -> Result<Photo, String> {
         let invalid = device.push_error_scope(ErrorFilter::Validation);
         let memory = device.push_error_scope(ErrorFilter::OutOfMemory);
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let stats = self.render(device, queue, &mut encoder, view, chunks, atlas, clip_of);
-        let copy = self.copy_viewport_to_buffer(device, &mut encoder);
-        queue.submit([encoder.finish()]);
+        let mut copy = None;
+        for part in 1..=EXPOSURES {
+            let descriptor = wgpu::CommandEncoderDescriptor::default();
+            let mut encoder = device.create_command_encoder(&descriptor);
+            let stats = self.render(device, queue, &mut encoder, view, chunks, atlas, clip_of);
+            if part == EXPOSURES && stats.ready {
+                copy = self.copy_viewport_to_buffer(device, &mut encoder);
+            }
+            queue.submit([encoder.finish()]);
+        }
         self.targets = None;
         if now(memory.pop()).is_some() {
             return Err("The graphics card has not enough memory for this size".to_string());
@@ -61,7 +69,6 @@ impl VoxelRenderer {
         if let Some(error) = now(invalid.pop()) {
             return Err(error.to_string());
         }
-        let copy = copy.filter(|_| stats.ready);
         let (buffer, size, stride) = copy.ok_or("The view is still being prepared")?;
         Ok(Photo {
             device: device.clone(),

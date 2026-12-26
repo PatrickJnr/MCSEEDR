@@ -184,7 +184,7 @@ fn quads(mesh: &GpuMesh) -> impl Iterator<Item = [Vertex; 4]> + '_ {
     })
 }
 
-fn facing(corners: &[BlockVertex; 4]) -> usize {
+pub(crate) fn facing(corners: &[BlockVertex; 4]) -> usize {
     let [a, b, c, d] = corners.map(|vertex| vertex.position);
     let across: [f32; 3] = std::array::from_fn(|axis| c[axis] - a[axis]);
     let other: [f32; 3] = std::array::from_fn(|axis| d[axis] - b[axis]);
@@ -199,29 +199,33 @@ fn facing(corners: &[BlockVertex; 4]) -> usize {
     found.unwrap_or_default()
 }
 
+pub(crate) fn layered(mesh: &GpuChunkMesh, solid: &SolidTiles) -> Vec<LayeredQuad> {
+    let mut found: Vec<LayeredQuad> =
+        Vec::with_capacity((mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) / 4);
+    let mut add = |layer: Option<Layer>, corners: [Vertex; 4]| {
+        let kind = kind_of(&corners);
+        let layer = layer.unwrap_or(match kind {
+            KIND_WATER_TOP | KIND_WATER_SIDE => Layer::Water,
+            _ => Layer::Blend,
+        });
+        let heights = corners.map(|vertex| vertex.position[1]);
+        let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let section = ((low + high) * 0.5 / SECTION_HEIGHT).floor() as i32;
+        let packed = corners.map(|vertex| pack_vertex(&vertex, kind));
+        found.push((layer, section, packed));
+    };
+    for corners in quads(&mesh.opaque) {
+        let covers = solid.covers(&corners);
+        let layer = if covers { Layer::Solid } else { Layer::Cutout };
+        add(Some(layer), corners);
+    }
+    quads(&mesh.translucent).for_each(|corners| add(None, corners));
+    found
+}
+
 impl PackedMesh {
     pub fn new(mesh: &GpuChunkMesh, solid: &SolidTiles) -> Self {
-        let mut found: Vec<LayeredQuad> =
-            Vec::with_capacity((mesh.opaque.vertices.len() + mesh.translucent.vertices.len()) / 4);
-        let mut add = |layer: Option<Layer>, corners: [Vertex; 4]| {
-            let kind = kind_of(&corners);
-            let layer = layer.unwrap_or(match kind {
-                KIND_WATER_TOP | KIND_WATER_SIDE => Layer::Water,
-                _ => Layer::Blend,
-            });
-            let heights = corners.map(|vertex| vertex.position[1]);
-            let low = heights.iter().copied().fold(f32::INFINITY, f32::min);
-            let high = heights.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-            let section = ((low + high) * 0.5 / SECTION_HEIGHT).floor() as i32;
-            let packed = corners.map(|vertex| pack_vertex(&vertex, kind));
-            found.push((layer, section, packed));
-        };
-        for corners in quads(&mesh.opaque) {
-            let covers = solid.covers(&corners);
-            let layer = if covers { Layer::Solid } else { Layer::Cutout };
-            add(Some(layer), corners);
-        }
-        quads(&mesh.translucent).for_each(|corners| add(None, corners));
         Self {
             origin: mesh.origin,
             bounds_min: mesh.bounds_min,
@@ -229,7 +233,7 @@ impl PackedMesh {
             mobs: mesh.mobs.clone(),
             sprays: mesh.sprays.clone(),
             light: mesh.light.clone(),
-            ..Self::grouped(found, |_| 0)
+            ..Self::grouped(layered(mesh, solid), |_| 0)
         }
     }
 

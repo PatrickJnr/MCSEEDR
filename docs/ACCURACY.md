@@ -74,9 +74,10 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Far terrain**
 
-- Beyond the loaded chunks the Overworld has its surface only: no caves, grass, flowers, waterfalls or mobs.
-- For about 1 km the trees of the game grow with the seed of the world, but on ground that is not carved and only known every 1 to 4 blocks. In open country nearly all stand where the chunks have them, in dense forests about every second one. Farther away trees stand in the right density only.
-- Villages, temples, monuments, outposts and other buildings are drawn for about 4 km from their real pieces. They are plain blocks without furniture, get coarser with the distance, and sit on the approximate ground. Those below the ground are left out.
+- Up to 256 blocks from the camera the far Overworld is built from the real surface chunks, with plants and buildings, and drawn like the loaded chunks. In four test places fewer than 1 in 5,000 visible blocks differ from finished chunks. Mobs are missing, caves are closed where daylight does not reach within 14 blocks, and ores are left out where hardly any bare stone shows.
+- Up to 512 blocks the ground, trees, boulders and houses are the real ones, on columns of 1 or 2 blocks. In most of the biomes tested all 4,096 columns of an area of 64 x 64 blocks match finished chunks, in the others at least 4,047.
+- Beyond 512 blocks the Overworld has an approximate surface without caves, grass, flowers, waterfalls or mobs. Up to 1 km the trees of the game grow on it with the seed of the world, so some stand elsewhere than in the chunks. Farther away trees stand in the right density only.
+- Villages, temples, monuments, outposts and other buildings are drawn for about 4 km from their real pieces. They are plain blocks without furniture, get coarser with the distance, and sit on the approximate ground beyond 512 blocks. Up to 256 blocks they are complete. Those below the ground are left out.
 - In the End the far ground is the real one for about 2 km, and chorus plants stand where the chunks have them. From 512 blocks on they are bare stems, from 1 km on they are left out.
 - In the Nether the far rock, its caves and its lava sea are the real ones. Lava falls, ores, vines, fire, small plants and the blobs of basalt, blackstone and gravel are left out, and glowstone does not light the rock around it. The far Nether ends after 768 blocks.
 

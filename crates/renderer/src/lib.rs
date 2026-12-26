@@ -24,7 +24,7 @@ pub use gpu::{
     Photo, RAIN_RADIUS, RainColumn, RenderChunk, SETUP_THREAD, VoxelRenderer,
 };
 pub use light::{ColumnLight, Lightmap};
-pub use lod::mesh_lod_tile;
+pub use lod::{mesh_far_chunks, mesh_lod_tile};
 pub use mesh::Vertex;
 pub use pack::{BlockVertex, PackedMesh, Section, SolidTiles, mesh_id};
 pub use player::{PlayerCape, PlayerPose, PlayerSkin, player_clip, render_player};

@@ -1018,6 +1018,8 @@ pub struct SurfaceInputs<'a> {
     pub biome_getter: &'a mut dyn FnMut(i32, i32, i32) -> BiomeId,
     pub possible_biomes: &'a FxHashSet<BiomeId>,
     pub gen_ctx: GenerationContext,
+    /// How many solid blocks below each surface get the rules.
+    pub depth: i32,
 }
 
 impl MaterialSystem {
@@ -1047,6 +1049,7 @@ impl MaterialSystem {
             biome_getter,
             possible_biomes,
             gen_ctx,
+            depth,
         } = inputs;
         let mut ctx = RuleContext::new(
             self,
@@ -1078,7 +1081,7 @@ impl MaterialSystem {
                 let mut stone_above = 0;
                 let mut water_height = i32::MIN;
                 let mut next_ceiling = i32::MAX;
-                let end_y = chunk.min_y;
+                let end_y = chunk.min_y.max(noise_volume.min_y);
                 let mut y = height;
                 while y >= end_y {
                     let old = chunk.get_block(bx, y, bz);
@@ -1105,6 +1108,10 @@ impl MaterialSystem {
                             }
                         }
                         stone_above += 1;
+                        if stone_above > depth {
+                            y -= 1;
+                            continue;
+                        }
                         let stone_below = y - next_ceiling + 1;
                         ctx.update_y(stone_above, stone_below, water_height, y);
                         if y >= min_y
@@ -1145,7 +1152,9 @@ impl MaterialSystem {
         under_fluid: bool,
     ) -> Option<BlockState> {
         let volume = DensityVolume::blocks(1, 1, 1, x, y, z);
-        let mut ctx = RuleContext::new(self, samplers, volume, biome_getter, gen_ctx, None);
+        // Only one block is asked for, so only the rules of its biome are worth compiling.
+        let here = FxHashSet::from_iter([biome_getter(x, y, z)]);
+        let mut ctx = RuleContext::new(self, samplers, volume, biome_getter, gen_ctx, Some(&here));
         let rule = ctx.compile();
         let lx = x & 15;
         let lz = z & 15;

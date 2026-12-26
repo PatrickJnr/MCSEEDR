@@ -130,9 +130,6 @@ fn fs_sky(in: ScreenPoint) -> @location(0) vec4<f32> {
         return vec4<f32>(underwater_light(ray), 0.0);
     }
     var colour = sky_colour(ray);
-    if (globals.sky_top.w == END) {
-        return vec4<f32>(colour + to_linear(end_colour(ray)) * 1.6, 0.0);
-    }
     if (globals.sky_top.w == OVERWORLD) {
         let clear = smoothstep(-0.03, 0.05, ray.y);
         let low = smoothstep(-0.02, 0.35, globals.sun.y);
@@ -158,7 +155,7 @@ fn vs_star(@location(0) corner: vec3<f32>, @location(1) seed: f32) -> Star {
     let ahead = dot(direction, globals.forward.xyz);
     let hidden = globals.map_block.w > 0.5 && direction.y < -0.0078;
     let across = vec2<f32>(dot(direction, globals.right.xyz) / globals.right.w, dot(direction, globals.up.xyz)) / globals.forward.w;
-    out.clip = select(vec4<f32>(across, 0.0, ahead), vec4<f32>(2.0, 2.0, 0.0, 1.0), ahead <= 0.001 || hidden || is_ortho());
+    out.clip = select(vec4<f32>(across + globals.steady.xy * ahead, 0.0, ahead), vec4<f32>(2.0, 2.0, 0.0, 1.0), ahead <= 0.001 || hidden || is_ortho());
     let strength = globals.map_sky.w;
     out.color = vec3<f32>(strength * strength);
     if (EFFECTS) {
@@ -196,7 +193,33 @@ fn fs_cloud(in: ScreenPoint, @builtin(sample_index) index: u32) -> CloudPixel {
     }
     let at = origin + ray * max(hit.distance, globals.depth.x * 1.5);
     let clip = globals.view_proj * vec4<f32>(at, 1.0);
-    return CloudPixel(cloud_shade(hit, ray), clamp(clip.z / clip.w, 0.0, 1.0));
+    return CloudPixel(cloud_shade(hit), clamp(clip.z / clip.w, 0.0, 1.0));
+}
+
+@fragment
+fn fs_cloud_lit(in: ScreenPoint) -> CloudPixel {
+    var origin = globals.camera.xyz;
+    var ray = screen_ray(in.ndc);
+    let uv = in.ndc * vec2<f32>(0.5, -0.5) + 0.5;
+    if (is_ortho()) {
+        origin = world_at(uv, 1.0);
+        ray = globals.forward.xyz;
+    }
+    var stop = 1e6;
+    if (globals.up.w < 0.5) {
+        let raw = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0).r;
+        let hit = world_at(uv, max(raw, 1e-6));
+        if (abs(hit.y - globals.cloud_place.x - CLOUD_HEIGHT * 0.5) < CLOUD_HEIGHT) {
+            stop = dot(hit - origin, ray);
+        }
+    }
+    let cloud = march_clouds(origin, ray, stop);
+    if (cloud.cover < 0.003) {
+        discard;
+    }
+    let at = origin + ray * max(cloud.distance, globals.depth.x * 1.5);
+    let clip = globals.view_proj * vec4<f32>(at, 1.0);
+    return CloudPixel(vec4<f32>(cloud.colour, cloud.cover * globals.cloud_color.a / 0.8), clamp(clip.z / clip.w, 0.0, 1.0));
 }
 
 struct Speck {

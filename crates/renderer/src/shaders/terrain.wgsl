@@ -25,10 +25,10 @@ struct Surface {
     @location(3) @interpolate(perspective, centroid) shade: vec4<f32>,
     @location(4) @interpolate(perspective, centroid) light: vec2<f32>,
     @location(5) @interpolate(flat) kind: u32,
-    @location(6) @interpolate(flat) fade: f32,
+    @location(6) @interpolate(flat) share: f32,
 };
 
-fn emit_surface(rel: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, shade: vec4<f32>, light: vec2<f32>, kind: u32, fade: f32) -> Surface {
+fn emit_surface(rel: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, shade: vec4<f32>, light: vec2<f32>, kind: u32, share: f32) -> Surface {
     var out: Surface;
     out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
     out.rel = rel;
@@ -40,7 +40,7 @@ fn emit_surface(rel: vec3<f32>, uv: vec2<f32>, color: vec4<f32>, shade: vec4<f32
     out.shade = shade;
     out.light = light;
     out.kind = kind;
-    out.fade = fade;
+    out.share = share;
     return out;
 }
 
@@ -148,7 +148,8 @@ fn terrain_colour(in: Surface, texel: vec4<f32>) -> vec4<f32> {
     let air = air_between(in.rel);
     let clear = lit.rgb * air.through;
     let seen = clear + air.glow;
-    return vec4<f32>(seen, lit.a * luma(clear) / max(luma(seen), 1e-4));
+    let share = select(0.0, lit.a, globals.effects.x > 0.0);
+    return vec4<f32>(seen, share * luma(clear) / max(luma(seen), 1e-4));
 }
 
 @fragment
@@ -166,12 +167,24 @@ struct Cutout {
 
 fn cut_out(in: Surface, texel: vec4<f32>, limit: f32) -> Cutout {
     let edge = max(fwidth(texel.a), 1e-4);
-    let coverage = clamp((texel.a - limit) / edge + 0.5, 0.0, 1.0) * in.fade;
-    let mask = cover_mask(coverage, in.clip.xy);
+    let coverage = clamp((texel.a - limit) / edge + 0.5, 0.0, 1.0);
+    let mask = cover_mask(coverage, in.clip.xy) & share_mask(in.share, in.clip.xy);
     if (mask == 0u) {
         discard;
     }
     return Cutout(terrain_colour(in, texel), mask);
+}
+
+@fragment
+fn fs_fading(in: Surface) -> Cutout {
+    let mask = share_mask(in.share, in.clip.xy);
+    if (mask == 0u) {
+        discard;
+    }
+    if (in.kind >= KIND_FAR) {
+        return Cutout(far_colour(in), mask);
+    }
+    return Cutout(terrain_colour(in, sprite(in.uv)), mask);
 }
 
 @fragment
@@ -220,15 +233,15 @@ fn fs_translucent(in: Surface, @builtin(front_facing) front: bool) -> @location(
     if (in.kind == KIND_PORTAL || in.kind == KIND_GATEWAY) {
         let deep = portal_colour(in.clip.xy, select(15, 16, in.kind == KIND_GATEWAY));
         if (!EFFECTS) {
-            return vec4<f32>(atmosphere(deep, in.rel), in.fade);
+            return vec4<f32>(atmosphere(deep, in.rel), share_size(in.share));
         }
-        return vec4<f32>(atmosphere(to_linear(deep) * 3.2, in.rel), in.fade);
+        return vec4<f32>(atmosphere(to_linear(deep) * 3.2, in.rel), share_size(in.share));
     }
     var texel = sprite(in.uv);
     if (in.kind >= KIND_FAR) {
         texel = block_sprite(in.rel.xz, u32(round(in.uv.x * 65535.0)));
     }
-    let alpha = texel.a * in.color.a * in.fade;
+    let alpha = texel.a * in.color.a * share_size(in.share);
     let kind = in.kind & (KIND_FAR - 1u);
     let watery = kind == KIND_WATER_TOP || kind == KIND_WATER_SIDE;
     if (alpha < 0.004 || !(front || watery)) {
@@ -249,7 +262,7 @@ fn fs_translucent(in: Surface, @builtin(front_facing) front: bool) -> @location(
     let lit = shade_surface(m, in.rel, in.clip.xy).rgb;
     let ray = view_ray(in.rel).xyz;
     let grazing = 1.0 - clamp(-dot(ray, m.normal), 0.0, 1.0);
-    let sheen = (0.03 + 0.55 * pow(grazing, 5.0)) * light_level(in.light.x) * in.fade;
+    let sheen = (0.03 + 0.55 * pow(grazing, 5.0)) * light_level(in.light.x) * share_size(in.share);
     let mirror = reflect(ray, m.normal);
     let sky = sky_colour(normalize(vec3<f32>(mirror.x, abs(mirror.y) + 0.02, mirror.z)));
     let cover = clamp(alpha + sheen, 0.0, 1.0);

@@ -19,7 +19,7 @@ struct WaterSurface {
     @location(3) @interpolate(perspective, centroid) info: vec4<f32>,
     @location(4) @interpolate(perspective, centroid) light: vec2<f32>,
     @location(5) @interpolate(flat) kind: u32,
-    @location(6) @interpolate(flat) fade: f32,
+    @location(6) @interpolate(flat) share: f32,
     @location(7) @interpolate(flat) flow: vec2<f32>,
 };
 
@@ -56,7 +56,7 @@ fn vs_water(in: BlockVertex) -> WaterSurface {
     out.info = info;
     out.light = in.light.xy;
     out.kind = kind;
-    out.fade = in.place.w;
+    out.share = in.place.w;
     out.flow = vec2<f32>(0.0);
     if (in.light.w > 0.0) {
         let angle = (in.light.w * 255.0 - 1.0) * (2.0 * PI / 254.0);
@@ -68,7 +68,9 @@ fn vs_water(in: BlockVertex) -> WaterSurface {
 fn ripple_layer(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, turn: vec2<f32>, size: f32, drift: vec2<f32>) -> vec3<f32> {
     let basis = mat2x2<f32>(turn.x, turn.y, -turn.y, turn.x);
     let s = textureSampleGrad(ripples, repeat_linear, (basis * p) / size + drift * globals.time.x, (basis * dx) / size, (basis * dy) / size);
-    return vec3<f32>(s.xy * basis, max(s.z - dot(s.xy, s.xy), 0.0));
+    let repeated = min(length(dx), length(dy)) / size;
+    let mean = s.xy * (1.0 - smoothstep(0.012, 0.045, repeated));
+    return vec3<f32>(mean * basis, max(s.z - dot(mean, mean), 0.0));
 }
 
 fn rain_rings(p: vec2<f32>) -> vec2<f32> {
@@ -119,8 +121,9 @@ fn open_sky(origin: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let away = max(globals.cloud_place.x - origin.y, 0.0) / up.y;
     let at = (origin.xz + up.xz * away + globals.cloud_place.yz) / (CLOUD_CELL * vec2<f32>(textureDimensions(cloud_mask)));
     let cover = textureSampleLevel(cloud_mask, repeat_linear, at, 0.8).r;
-    let cloud = cloud_shade(CloudHit(away, vec3<f32>(0.0, -1.0, 0.0), 0.0), up);
-    return mix(colour, cloud.rgb, clamp(cloud.a * cover, 0.0, 1.0));
+    let fade = 1.0 - clamp(away / globals.cloud_place.w, 0.0, 1.0);
+    let under = vec3<f32>(origin.x + up.x * away + globals.cloud_place.y, 0.8, origin.z + up.z * away + globals.cloud_place.z);
+    return mix(colour, cloud_light(under, up), clamp(cover * smoothstep(0.0, 0.5, fade), 0.0, 1.0));
 }
 
 fn glint(normal: vec3<f32>, ray: vec3<f32>, roughness: f32) -> f32 {
@@ -170,7 +173,9 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let dx = dpdx(p);
     let dy = dpdy(p);
     let slab = surface_normal(in.rel);
-    if (in.fade < 0.999 && pixel_noise(in.clip.xy) >= in.fade) {
+    let share = share_of(in.share);
+    let turn = rolling_noise(in.clip.xy);
+    if (turn < share.x || turn >= share.y) {
         discard;
     }
     let view = view_ray(in.rel);
@@ -185,8 +190,10 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let fine = ripple_layer(drift, dx, dy, vec2<f32>(0.7986, 0.6018), 5.3, vec2<f32>(-0.016, 0.021));
     let mid = ripple_layer(drift, dx, dy, vec2<f32>(1.0, 0.0), 13.0, vec2<f32>(0.013, 0.009));
     let broad = ripple_layer(drift, dx, dy, vec2<f32>(0.9397, -0.342), 41.0, vec2<f32>(0.005, -0.004));
-    var slope = (fine.xy * 0.28 + mid.xy * 0.5) * detail + broad.xy * 0.45;
-    var variance = (fine.z * 0.08 + mid.z * 0.25) * detail * detail + broad.z * 0.2;
+    let vast = ripple_layer(drift, dx, dy, vec2<f32>(0.4695, 0.8829), 127.0, vec2<f32>(0.0017, 0.0011));
+    let far = 0.45 * smoothstep(0.08, 0.7, min(length(dx), length(dy)));
+    var slope = (fine.xy * 0.28 + mid.xy * 0.5) * detail + broad.xy * 0.45 + vast.xy * far;
+    var variance = (fine.z * 0.08 + mid.z * 0.25) * detail * detail + broad.z * 0.2 + vast.z * far * far;
     if (globals.weather.x > 0.01 && in.light.x > 0.9) {
         slope = slope + rain_rings(p) * globals.weather.x * (1.0 - smoothstep(12.0, 40.0, view.w));
         variance = variance + 0.004 * globals.weather.x;
@@ -230,9 +237,10 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
             }
             colour = colour + outside * (1.0 - reflect_share);
         }
+        colour = colour * (1.0 + (texel.r - 0.72) * 1.6 * (1.0 - smoothstep(16.0, 64.0, view.w)));
         return vec4<f32>(atmosphere(colour, in.rel), 0.0);
     }
-    let sigma = water_absorption();
+    let sigma = water_absorption() * 2.4;
     let bed = world_at(seen_uv, max(raw, 1e-6));
     var path = select(400.0, distance(bed, in.rel), raw > 0.0);
     var drop = max(in.rel.y - bed.y, 0.0);
@@ -257,7 +265,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let near = 1.0 - smoothstep(24.0, 96.0, view.w);
     let deep = max(body * 0.5, vec3<f32>(0.01));
     let grain = 1.0 + (texel.r - 0.72) * 3.6 * near;
-    let veil = deep * (1.0 - exp(-(path + 0.4) * 0.135 * grain / deep));
+    let veil = deep * (1.0 - exp(-(path + 0.4) * 0.075 * grain / deep));
     let crest = clamp(slope.x * globals.light_dir.x + slope.y * globals.light_dir.z + 0.04, 0.0, 0.25);
     under = under + scatter_light * (veil + body * crest * 0.45);
     let white = (dome + beam * 0.7 + torch + faint) * vec3<f32>(0.86, 0.94, 0.98);

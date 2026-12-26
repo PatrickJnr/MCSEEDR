@@ -134,7 +134,7 @@ fn actor_texel(texel: vec2<f32>, face: vec4<f32>) -> vec4<f32> {
 }
 
 fn actor_surface(in: ActorSurface) -> Surface {
-    return Surface(in.clip, in.rel, in.texel, in.color, in.shade, in.light, KIND_PLAIN, in.fade);
+    return Surface(in.clip, in.rel, in.texel, in.color, in.shade, in.light, KIND_PLAIN, round(in.fade * 4095.0));
 }
 
 @fragment

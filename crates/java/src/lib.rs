@@ -1,4 +1,5 @@
 mod building;
+mod crust;
 mod disk_cache;
 mod display;
 mod environment;
@@ -39,11 +40,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState, Fluid};
 use chunker_data::spawns::SpawnTables;
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
+use chunker_worldgen::Detail;
 use chunker_worldgen::biome::climate::ParameterList;
 use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
-use chunker_worldgen::density::{Df, SamplerContext};
+use chunker_worldgen::density::{DensityFunction, Df, SamplerContext};
 use chunker_worldgen::entity::spawn_original_mobs;
 use chunker_worldgen::feature::{FeatureEnv, FeatureRegistry, Region as FeatureRegion, decorate};
 use chunker_worldgen::random_state::RandomState;
@@ -1225,9 +1227,9 @@ impl Java263Data {
             self.env.clone(),
         )?;
         let surface = (dimension == Dimension::Overworld)
-            .then(|| Identifier::vanilla("overworld/sloped_cheese"))
-            .and_then(|id| self.registries.density_function(&id).ok())
-            .map(|density| generator.state.sampler(&density))
+            .then_some(&generator.settings.router.final_density)
+            .and_then(between_cells)
+            .map(|density| generator.state.sampler(density))
             .unwrap_or_else(|| generator.noise.final_density.clone());
         let estimate = generator
             .state
@@ -1293,8 +1295,10 @@ impl Java263Data {
             starts: StartCache::new(spec.min_y, spec.height),
             sights: StartCache::new(spec.min_y, spec.height).without(hidden),
             terrain: TerrainCache::default(),
+            crusts: TerrainCache::default(),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
             landmarks: OnceLock::new(),
+            veins: OnceLock::new(),
             buildings: Default::default(),
             pillars: OnceLock::new(),
             surface,
@@ -1861,6 +1865,21 @@ pub struct SurfaceTile {
 
 const TERRAIN_CACHE_CELLS: usize = 1024;
 
+fn between_cells(density: &Df) -> Option<&Df> {
+    match &**density {
+        DensityFunction::Interpolated { input, .. } | DensityFunction::Upscale { input, .. } => {
+            Some(input)
+        }
+        DensityFunction::Reference { target: input, .. } | DensityFunction::Unary(_, input) => {
+            between_cells(input)
+        }
+        DensityFunction::Binary(_, one, other) => {
+            between_cells(one).or_else(|| between_cells(other))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct TerrainCell {
     claimed: AtomicBool,
@@ -1913,8 +1932,10 @@ pub struct Java263Generator {
     starts: StartCache,
     sights: StartCache,
     terrain: TerrainCache,
+    crusts: TerrainCache,
     canopies: Vec<OnceLock<Option<far::Canopy>>>,
     landmarks: OnceLock<HashSet<String>>,
+    veins: OnceLock<HashSet<String>>,
     buildings: building::Buildings,
     pillars: OnceLock<Arc<building::Building>>,
     surface: SamplerRef,
@@ -2007,6 +2028,7 @@ impl Java263Generator {
 
     fn build_proto<'a>(
         &self,
+        detail: Detail,
         chunk_cx: i32,
         chunk_cz: i32,
         neighbor: impl Fn(i32, i32) -> &'a BiomeResolver,
@@ -2020,15 +2042,21 @@ impl Java263Generator {
         );
         let mut beard = None;
         if let Some(structures) = &self.structures {
-            let own = self
-                .starts
-                .starts(structures, &self.generator, chunk_cx, chunk_cz);
-            let references =
-                self.starts
-                    .references(structures, &self.generator, chunk_cx, chunk_cz);
+            let references = if detail == Detail::Surface {
+                let corner = [chunk_cx, chunk_cz].map(|at| at * 16);
+                self.sites(corner, corner.map(|at| at + 15))
+            } else {
+                let own = self
+                    .starts
+                    .starts(structures, &self.generator, chunk_cx, chunk_cz);
+                let references =
+                    self.starts
+                        .references(structures, &self.generator, chunk_cx, chunk_cz);
+                chunk.structures_nbt = Some(structures_nbt(structures, &own, &references));
+                references
+            };
             beard = beardifier(structures, &references, chunk_cx, chunk_cz)
                 .map(|value| value.into_sampler());
-            chunk.structures_nbt = Some(structures_nbt(structures, &own, &references));
         }
         chunk.status = ChunkStatus::StructureReferences;
         let neighbors = NeighborBiomes {
@@ -2041,7 +2069,11 @@ impl Java263Generator {
         };
         self.generator.fill_biomes(&mut chunk, &neighbors);
         chunk.status = ChunkStatus::Biomes;
-        self.generator.build_terrain(&mut chunk, &neighbors);
+        if detail == Detail::Surface {
+            self.generator.build_surface_terrain(&mut chunk, &neighbors);
+        } else {
+            self.generator.build_terrain(&mut chunk, &neighbors);
+        }
         chunk.status = ChunkStatus::Terrain;
         chunk
     }
@@ -2081,7 +2113,7 @@ impl Java263Generator {
             bail!("chunk coordinate is outside the supported range");
         }
         let mut chunk = self.generate_proto_full(chunk_x as i32, chunk_z as i32);
-        self.extract_chunk(&mut chunk, chunk_x, chunk_z)
+        self.extract_chunk(&mut chunk, chunk_x, chunk_z, [self.min_y, self.height])
     }
 
     pub fn verify_structure_location(
@@ -2169,7 +2201,8 @@ impl Java263Generator {
             .map(|position| {
                 let (ox, oz) = (position % 2, position / 2);
                 let proto = &mut chunks[(oz + 2) * 6 + ox + 2];
-                self.extract_chunk(proto, base_x + ox as i64, base_z + oz as i64)
+                let at = [base_x + ox as i64, base_z + oz as i64];
+                self.extract_chunk(proto, at[0], at[1], [self.min_y, self.height])
             })
             .collect()
     }
@@ -2369,12 +2402,20 @@ impl Java263Generator {
     }
 
     fn terrain_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+        self.built_area(Detail::Terrain, cx0, cz0, size)
+    }
+
+    fn built_area(&self, detail: Detail, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
         let side = size + 6;
-        let cells = self.terrain.area(cx0 - 3, cz0 - 3, side);
+        let cache = match detail {
+            Detail::Surface => &self.crusts,
+            _ => &self.terrain,
+        };
+        let cells = cache.area(cx0 - 3, cz0 - 3, side);
         let cell = |x: i32, z: i32| &cells[((z + 3) * side + x + 3) as usize];
         let terrain = |x: i32, z: i32| {
             cell(x, z).terrain.get_or_init(|| {
-                self.build_proto(cx0 + x, cz0 + z, |dx, dz| {
+                self.build_proto(detail, cx0 + x, cz0 + z, |dx, dz| {
                     let (x, z) = (x + dx, z + dz);
                     cell(x, z).biomes.get_or_init(|| {
                         self.generator
@@ -2629,14 +2670,15 @@ impl Java263Generator {
         chunk: &mut ProtoChunk,
         chunk_x: i64,
         chunk_z: i64,
+        [min_y, height]: [i32; 2],
     ) -> Result<ChunkData> {
         let cx = chunk_x as i32;
         let cz = chunk_z as i32;
         let registry = &self.data.registries.blocks;
         let mut state_lookup: HashMap<u16, u16> = HashMap::new();
         let mut state_ids: Vec<u16> = Vec::new();
-        let mut blocks = Vec::with_capacity((self.height as usize) * 256);
-        for y in self.min_y..self.min_y + self.height {
+        let mut blocks = Vec::with_capacity((height as usize) * 256);
+        for y in min_y..min_y + height {
             for z in 0..16 {
                 for x in 0..16 {
                     let state = chunk.get_block(x, y, z);
@@ -2672,9 +2714,9 @@ impl Java263Generator {
 
         let mut biome_lookup: HashMap<u16, u16> = HashMap::new();
         let mut biome_ids: Vec<u16> = Vec::new();
-        let mut biome_quarts = Vec::with_capacity(((self.height >> 2) as usize) * 16);
-        let q_min_y = self.min_y >> 2;
-        for qy in 0..(self.height >> 2) {
+        let mut biome_quarts = Vec::with_capacity(((height >> 2) as usize) * 16);
+        let q_min_y = min_y >> 2;
+        for qy in 0..(height >> 2) {
             for qz in 0..4 {
                 for qx in 0..4 {
                     let biome = chunk.noise_biome(cx * 4 + qx, q_min_y + qy, cz * 4 + qz);
@@ -2712,12 +2754,12 @@ impl Java263Generator {
             if (bx >> 4) != cx || (bz >> 4) != cz {
                 continue;
             }
-            if by < self.min_y || by >= self.min_y + self.height {
+            if by < min_y || by >= min_y + height {
                 continue;
             }
             let local_x = (bx & 15) as usize;
             let local_z = (bz & 15) as usize;
-            let index = ((by - self.min_y) as usize) * 256 + local_z * 16 + local_x;
+            let index = ((by - min_y) as usize) * 256 + local_z * 16 + local_x;
             let Some(&palette_index) = blocks.get(index) else {
                 continue;
             };
@@ -2769,8 +2811,8 @@ impl Java263Generator {
         Ok(ChunkData {
             position: ChunkPos::new(chunk_x, chunk_z),
             dimension: self.dimension,
-            min_y: self.min_y,
-            height: self.height,
+            min_y,
+            height,
             blocks,
             block_palette,
             biome_quarts,
@@ -3433,6 +3475,7 @@ mod tests {
                 &mut nether.terrain_area(-250, -512, 1).swap_remove(12),
                 -250,
                 -512,
+                [nether.min_y, nether.height],
             )
             .unwrap();
         assert!(count(&chunk, "minecraft:basalt") > count(&terrain, "minecraft:basalt"));

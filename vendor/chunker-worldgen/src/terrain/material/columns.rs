@@ -21,6 +21,8 @@ pub struct FillInputs<'a> {
     pub mask: Option<&'a CarvingMask>,
     /// `#minecraft:uncarvable`.
     pub uncarvable: &'a StateSet,
+    /// How many solid blocks below each surface get the rules.
+    pub depth: i32,
 }
 
 fn set_block(chunk: &mut ProtoChunk, x: i32, y: i32, z: i32, state: BlockState) {
@@ -150,7 +152,11 @@ impl MaterialSystem {
             }
             let solid_below = index - next_ceiling + 1;
             ctx.update_y(solid_above, solid_below, fluid_height, y);
-            let mut block = ctx.try_apply(rule, bx, y, bz);
+            let mut block = if solid_above > inputs.depth {
+                Some(self.default_block)
+            } else {
+                ctx.try_apply(rule, bx, y, bz)
+            };
             if carved
                 && !block.is_some_and(|b| inputs.uncarvable.contains(b))
                 && let Some(substance) = aquifer.compute_substance(ctx.samplers, bx, y, bz, 0.0)

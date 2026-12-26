@@ -92,6 +92,16 @@ impl Act {
 
 #[derive(Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct Burst {
+    count: u32,
+    seconds: f64,
+    glide: [f64; 3],
+    turn: [f64; 2],
+    swaps: bool,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 struct Shot {
     name: String,
     seed: Option<String>,
@@ -126,6 +136,7 @@ struct Shot {
     keys: bool,
     act: Vec<Act>,
     settle: Option<f32>,
+    burst: Option<Burst>,
 }
 
 #[derive(Deserialize)]
@@ -143,6 +154,8 @@ pub(super) struct Tour {
     script: VecDeque<Vec<egui::Event>>,
     frames: Vec<f32>,
     reported: u32,
+    taken: u32,
+    advance: bool,
     done: bool,
     saving: Arc<AtomicBool>,
 }
@@ -158,6 +171,8 @@ impl TourFile {
             script: VecDeque::new(),
             frames: Vec::new(),
             reported: 0,
+            taken: 0,
+            advance: false,
             done: false,
             saving: Arc::new(AtomicBool::new(false)),
         }
@@ -209,6 +224,7 @@ impl McseedrApp {
                 tour.applied_at = Instant::now();
                 tour.settled_at = None;
                 tour.reported = 0;
+                tour.taken = 0;
             } else if !std::mem::replace(&mut tour.done, true) {
                 eprintln!("TOUR DONE");
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -217,7 +233,28 @@ impl McseedrApp {
         self.tour = Some(tour);
     }
 
+    fn advance_burst(&mut self, burst: &Burst) {
+        self.scene_clock = self.scene_clock.map(|clock| clock + burst.seconds);
+        self.prefs.chunk_animation = burst.swaps;
+        let mut pose = self.rig.now();
+        for (at, by) in pose.at.iter_mut().zip(burst.glide) {
+            *at += by;
+        }
+        pose.yaw += burst.turn[0];
+        pose.pitch += burst.turn[1];
+        self.rig.place(self.rig.mode(), pose);
+    }
+
     fn advance_shot(&mut self, ctx: &egui::Context, tour: &mut Tour, shot: &mut Shot) -> bool {
+        if std::mem::take(&mut tour.advance)
+            && let Some(burst) = &shot.burst
+        {
+            self.advance_burst(burst);
+            shot.settle = Some(0.0);
+            tour.applied_at = Instant::now() - Duration::from_secs(1);
+            tour.settled_at = None;
+            return true;
+        }
         let waited = tour.applied_at.elapsed().as_secs_f32();
         let gpu = self.gpu_stats.read();
         let queued = gpu.queued_uploads;
@@ -284,7 +321,11 @@ impl McseedrApp {
         );
         tour.saving.store(true, Ordering::Release);
         let saving = tour.saving.clone();
-        let path = tour.out.join(format!("{}.png", shot.name));
+        let count = shot.burst.as_ref().map_or(0, |burst| burst.count);
+        let path = tour.out.join(match count {
+            0 => format!("{}.png", shot.name),
+            _ => format!("{}-{:02}.png", shot.name, tour.taken),
+        });
         let repaint = ctx.clone();
         ctx.request_screenshot(move |image| {
             if let Err(err) = write_color_image_png(&image, &path) {
@@ -293,7 +334,9 @@ impl McseedrApp {
             saving.store(false, Ordering::Release);
             repaint.request_repaint();
         });
-        false
+        tour.taken += 1;
+        tour.advance = tour.taken < count;
+        tour.advance
     }
 
     fn apply_shot(&mut self, ctx: &egui::Context, shot: &Shot) {

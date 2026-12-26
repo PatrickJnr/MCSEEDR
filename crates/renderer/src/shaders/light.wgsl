@@ -116,12 +116,13 @@ fn shade_surface(m: Material, rel: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     let wrap = clamp(mix(facing, facing * 0.62 + 0.38, m.foliage), 0.0, 1.0);
     let through = m.foliage * (clamp(-facing, 0.0, 1.0) * 0.35 + pow(clamp(dot(ray, l), 0.0, 1.0), 5.0) * 0.9);
     var beam = globals.light_color.rgb * visible * mix(1.0, m.occlusion, 0.35);
-    if (globals.fog_color.w > 0.5) {
-        let deep = max(globals.anchor.w - rel.y, 0.0);
-        beam = beam * exp(-water_absorption() * deep) * (0.55 + 2.4 * caustics(rel) * clamp(facing, 0.0, 1.0));
-    }
     let corner = m.occlusion * m.occlusion;
-    let ambient = ambient_light(normal, m.sky) * (corner * mix(m.face, 1.0, 0.25));
+    var ambient = ambient_light(normal, m.sky) * (corner * mix(m.face, 1.0, 0.25));
+    if (globals.fog_color.w > 0.5) {
+        let kept = exp(-water_absorption() * max(globals.anchor.w - rel.y, 0.0));
+        beam = beam * kept * (0.55 + 2.4 * caustics(rel) * clamp(facing, 0.0, 1.0));
+        ambient = ambient * kept;
+    }
     let torch = torch_light(m.block) * mix(corner, 1.0, 0.25) * mix(m.face, 1.0, 0.4);
     let wet = globals.weather.z * smoothstep(0.85, 0.97, m.sky) * clamp(m.normal.y, 0.0, 1.0) * (1.0 - m.foliage);
     let albedo = m.albedo * mix(1.0, 0.55, wet);

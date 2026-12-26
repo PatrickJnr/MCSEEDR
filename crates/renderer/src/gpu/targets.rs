@@ -25,6 +25,7 @@ pub(super) struct Targets {
     pub(super) far: TextureView,
     pub(super) soft: [TextureView; 2],
     pub(super) resolved: TextureView,
+    pub(super) steady: [TextureView; 2],
     pub(super) bloom: Vec<TextureView>,
     pub(super) bloom_from: usize,
     pub(super) output: wgpu::Texture,
@@ -33,9 +34,10 @@ pub(super) struct Targets {
     pub(super) scene: wgpu::BindGroup,
     pub(super) scene_unblurred: wgpu::BindGroup,
     pub(super) from_soft: wgpu::BindGroup,
-    pub(super) from_resolved: wgpu::BindGroup,
+    pub(super) from_resolved: [wgpu::BindGroup; 2],
+    pub(super) from_steady: [wgpu::BindGroup; 2],
     pub(super) from_bloom: Vec<wgpu::BindGroup>,
-    pub(super) present: wgpu::BindGroup,
+    pub(super) present: [wgpu::BindGroup; 2],
     pub(super) blit: wgpu::BindGroup,
 }
 
@@ -117,6 +119,8 @@ impl Targets {
         let far = view("scene depth", size, TextureFormat::R32Float, 1);
         let soft = ["soft light", "soft light blurred"].map(|label| view(label, half, SCENE, 1));
         let resolved = view("scene", size, SCENE, 1);
+        let steady =
+            ["steady scene", "steady scene swapped"].map(|label| view(label, size, SCENE, 1));
         let bloom_from = (size[1].max(1).ilog2() as usize).clamp(10, 12) - 10;
         let bloom: Vec<TextureView> = (1..=BLOOM_LEVELS + bloom_from as u32)
             .map(|level| {
@@ -154,9 +158,12 @@ impl Targets {
             scene: scene(&soft[1]),
             scene_unblurred: scene(&blank),
             from_soft: source(&soft[0], &blank),
-            from_resolved: source(&resolved, &blank),
+            from_resolved: [1, 0].map(|before: usize| source(&resolved, &steady[before])),
+            from_steady: steady.each_ref().map(|view| source(view, &blank)),
             from_bloom: bloom.iter().map(|view| source(view, &blank)).collect(),
-            present: source(&resolved, &bloom[bloom_from]),
+            present: steady
+                .each_ref()
+                .map(|view| source(view, &bloom[bloom_from])),
             blit: source(&output_view, &blank),
             size,
             mirror_size,
@@ -169,6 +176,7 @@ impl Targets {
             far,
             soft,
             resolved,
+            steady,
             bloom,
             bloom_from,
             output,

@@ -8,18 +8,106 @@ fn fs_depth(in: ScreenPoint) -> @location(0) vec4<f32> {
     return vec4<f32>(textureLoad(depth_samples, vec2<i32>(in.clip.xy), 0), 0.0, 0.0, 1.0);
 }
 
-fn resolved(pixel: vec2<i32>) -> vec3<f32> {
+fn resolved(pixel: vec2<i32>) -> vec4<f32> {
     var sum = vec4<f32>(0.0);
+    var fleeting = 0.0;
     for (var i = 0; i < 4; i = i + 1) {
-        let c = textureLoad(color_samples, pixel, i).rgb;
-        sum = sum + vec4<f32>(c, 1.0) * select(1.0, 1.0 / (1.0 + luma(c)), EFFECTS);
+        let c = textureLoad(color_samples, pixel, i);
+        sum = sum + vec4<f32>(c.rgb, 1.0) * select(1.0, 1.0 / (1.0 + luma(c.rgb)), EFFECTS);
+        fleeting = fleeting + c.a * 0.25;
     }
-    return sum.rgb / sum.a;
+    return vec4<f32>(sum.rgb / sum.a, fleeting);
 }
 
 @fragment
 fn fs_resolve(in: ScreenPoint) -> @location(0) vec4<f32> {
-    return vec4<f32>(resolved(vec2<i32>(in.clip.xy)), 1.0);
+    return resolved(vec2<i32>(in.clip.xy));
+}
+
+fn squeezed(c: vec3<f32>) -> vec3<f32> {
+    let v = select(c, c / (1.0 + luma(c)), EFFECTS);
+    return vec3<f32>(dot(v, vec3<f32>(0.25, 0.5, 0.25)), dot(v, vec3<f32>(0.5, 0.0, -0.5)), dot(v, vec3<f32>(-0.25, 0.5, -0.25)));
+}
+
+fn widened(v: vec3<f32>) -> vec3<f32> {
+    let c = max(vec3<f32>(v.x + v.y - v.z, v.x + v.z, v.x - v.y - v.z), vec3<f32>(0.0));
+    return select(c, c / max(1.0 - luma(c), 1e-3), EFFECTS);
+}
+
+fn earlier(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<f32>(textureDimensions(source_extra));
+    let at = uv * size;
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let first = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let last = f * f * (-0.5 + 0.5 * f);
+    let third = f * (0.5 + f * (2.0 - 1.5 * f));
+    let inner = 1.0 - first - last;
+    let low = (middle - 1.0) / size;
+    let mid = (middle + third / inner) / size;
+    let high = (middle + 2.0) / size;
+    var sum = vec4<f32>(textureSampleLevel(source_extra, clamp_linear, mid, 0.0).rgb, 1.0) * (inner.x * inner.y);
+    sum = sum + vec4<f32>(textureSampleLevel(source_extra, clamp_linear, vec2<f32>(low.x, mid.y), 0.0).rgb, 1.0) * (first.x * inner.y);
+    sum = sum + vec4<f32>(textureSampleLevel(source_extra, clamp_linear, vec2<f32>(high.x, mid.y), 0.0).rgb, 1.0) * (last.x * inner.y);
+    sum = sum + vec4<f32>(textureSampleLevel(source_extra, clamp_linear, vec2<f32>(mid.x, low.y), 0.0).rgb, 1.0) * (inner.x * first.y);
+    sum = sum + vec4<f32>(textureSampleLevel(source_extra, clamp_linear, vec2<f32>(mid.x, high.y), 0.0).rgb, 1.0) * (inner.x * last.y);
+    return max(sum.rgb / sum.a, vec3<f32>(0.0));
+}
+
+fn shaft_light(clip: vec2<f32>) -> vec3<f32> {
+    if (!EFFECTS || globals.effects.z <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let depth = linear_depth(textureLoad(scene_depth, vec2<i32>(clip), 0).r);
+    let tone = select(vec3<f32>(1.0), underwater_light(vec3<f32>(0.0, 1.0, 0.0)) * 5.0, globals.fog_color.w > 0.5);
+    return globals.light_color.rgb * tone * (soft_light(clip, depth).y * globals.effects.z);
+}
+
+@fragment
+fn fs_steady(in: ScreenPoint) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.clip.xy);
+    let shafts = shaft_light(in.clip.xy);
+    let now = textureLoad(source, pixel, 0) + vec4<f32>(shafts, 0.0);
+    let weight = globals.steady.z;
+    let mode = globals.steady.w;
+    if (weight >= 1.0) {
+        return vec4<f32>(now.rgb, 1.0);
+    }
+    if (mode > 1.5) {
+        return vec4<f32>(mix(textureLoad(source_extra, pixel, 0).rgb, now.rgb, weight), 1.0);
+    }
+    let edge = vec2<i32>(globals.screen.xy) - 1;
+    var sum = vec3<f32>(0.0);
+    var squares = vec3<f32>(0.0);
+    var raw = 0.0;
+    for (var y = -1; y < 2; y = y + 1) {
+        for (var x = -1; x < 2; x = x + 1) {
+            let at = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), edge);
+            let c = squeezed(textureLoad(source, at, 0).rgb + shafts);
+            sum = sum + c;
+            squares = squares + c * c;
+            raw = max(raw, textureLoad(depth_samples, at, 0));
+        }
+    }
+    let mean = sum / 9.0;
+    let spread = sqrt(max(squares / 9.0 - mean * mean, vec3<f32>(0.0)));
+    var before = vec3<f32>(0.0);
+    if (mode > 0.5) {
+        before = textureLoad(source_extra, pixel, 0).rgb;
+    } else {
+        let past = globals.past * vec4<f32>(world_at(in.clip.xy * globals.screen.zw, raw), 1.0);
+        let ndc = past.xy / max(past.w, 1e-4) + globals.steady.xy;
+        if (past.w <= 0.0 || max(abs(ndc.x), abs(ndc.y)) >= 1.0) {
+            return vec4<f32>(now.rgb, 1.0);
+        }
+        before = earlier(ndc * vec2<f32>(0.5, -0.5) + 0.5);
+    }
+    let away = squeezed(before) - mean;
+    let room = spread * select(1.25, 2.0, mode > 0.5) + 5e-4;
+    let over = max(abs(away.x) / room.x, max(abs(away.y) / room.y, abs(away.z) / room.z));
+    let held = mean + away / max(over, 1.0);
+    let mixed = mix(held, squeezed(now.rgb), max(weight, clamp(now.a, 0.0, 1.0) * 0.9));
+    return vec4<f32>(widened(mixed), 1.0);
 }
 
 @fragment
@@ -27,7 +115,7 @@ fn fs_mirror(in: ScreenPoint) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.clip.xy);
     let raw = textureLoad(depth_samples, pixel, 0);
     let away = view_ray(world_at(in.clip.xy * globals.screen.zw, max(raw, 1e-6))).w;
-    return vec4<f32>(resolved(pixel), select(1.0 / max(away, 0.1), 0.0, raw <= 0.0));
+    return vec4<f32>(resolved(pixel).rgb, select(1.0 / max(away, 0.1), 0.0, raw <= 0.0));
 }
 
 @fragment
@@ -133,7 +221,8 @@ fn light_shafts(uv: vec2<f32>, raw: f32, noise: f32) -> f32 {
         sum = sum + lit * (along - previous);
         previous = along;
     }
-    let scatter = 0.10 + 0.9 * pow(clamp(mu * 0.5 + 0.5, 0.0, 1.0), 5.0);
+    let toward = clamp(mu * 0.5 + 0.5, 0.0, 1.0);
+    let scatter = select(0.95 * pow(toward, 9.0), 0.10 + 0.9 * pow(toward, 5.0), submerged);
     return sum / limit * scatter;
 }
 
@@ -141,7 +230,7 @@ fn light_shafts(uv: vec2<f32>, raw: f32, noise: f32) -> f32 {
 fn fs_half(in: ScreenPoint) -> @location(0) vec4<f32> {
     let uv = pixel_center(in.ndc * vec2<f32>(0.5, -0.5) + 0.5);
     let raw = raw_depth(uv);
-    let noise = pixel_noise(in.clip.xy);
+    let noise = rolling_noise(in.clip.xy);
     let depth = linear_depth(raw);
     var occlusion = 1.0;
     if (raw > 0.0 && globals.effects.x > 0.0) {
@@ -234,20 +323,31 @@ fn compress(c: vec3<f32>) -> vec3<f32> {
     return mix(even, each, smoothstep(0.6, 0.9, warmth));
 }
 
+fn crisp(pixel: vec2<i32>) -> vec3<f32> {
+    let edge = vec2<i32>(globals.screen.xy) - 1;
+    let centre = squeezed(textureLoad(source, pixel, 0).rgb);
+    var low = centre;
+    var high = centre;
+    var around = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i = i + 1) {
+        let way = (i & 1) * 2 - 1;
+        let step = select(vec2<i32>(way, 0), vec2<i32>(0, way), i > 1);
+        let c = squeezed(textureLoad(source, clamp(pixel + step, vec2<i32>(0), edge), 0).rgb);
+        around = around + c;
+        low = min(low, c);
+        high = max(high, c);
+    }
+    return widened(clamp(centre + (centre - around * 0.25) * 0.5, low, high));
+}
+
 @fragment
 fn fs_present(in: ScreenPoint) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(in.clip.xy);
-    var colour = textureLoad(source, pixel, 0).rgb;
     if (!EFFECTS) {
-        return vec4<f32>(clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        return vec4<f32>(clamp(textureLoad(source, pixel, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
+    var colour = crisp(pixel);
     let uv = in.clip.xy * globals.screen.zw;
-    if (globals.effects.z > 0.0) {
-        let depth = linear_depth(textureLoad(scene_depth, pixel, 0).r);
-        let shaft = soft_light(in.clip.xy, depth).y * globals.effects.z;
-        let tone = select(vec3<f32>(1.0), underwater_light(vec3<f32>(0.0, 1.0, 0.0)) * 5.0, globals.fog_color.w > 0.5);
-        colour = colour + globals.light_color.rgb * tone * shaft;
-    }
     colour = colour + textureSampleLevel(source_extra, clamp_linear, uv, 0.0).rgb * globals.effects.y;
     let centered = in.ndc * vec2<f32>(0.62, 0.55);
     colour = colour * (1.0 - 0.16 * smoothstep(0.35, 1.1, length(centered)));
@@ -255,8 +355,8 @@ fn fs_present(in: ScreenPoint) -> @location(0) vec4<f32> {
     colour = max(mix(vec3<f32>(gray), colour, 1.08), vec3<f32>(0.0));
     let display = to_gamma(compress(colour));
     let curved = mix(display, display * display * (3.0 - 2.0 * display), 0.16);
-    let grain = (pixel_noise(in.clip.xy) - 0.5) / 255.0;
-    return vec4<f32>(clamp(curved + grain, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    let dither = (grain(in.clip.xy) + grain(in.clip.yx + 71.0) - 1.0) / 255.0;
+    return vec4<f32>(clamp(curved + dither, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 
 override BLIT_LINEAR: bool = false;

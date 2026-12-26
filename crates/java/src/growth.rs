@@ -4,6 +4,7 @@ use chunker_data::blocks::{BlockId, BlockRegistry, BlockState};
 use chunker_worldgen::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 use chunker_worldgen::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::feature::kinds::Feature;
+use chunker_worldgen::feature::placement::Placement;
 use chunker_worldgen::feature::{PlacedFeature, Region, decorate};
 use chunker_worldgen::structure::build::{PieceStates, decorate_step, writable_area};
 use chunker_worldgen::structure::cache::Reference;
@@ -12,6 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const SHELL: i32 = 6;
+const PIT: i32 = 8;
 const CORE: [f32; 2] = [0.25, 0.75];
 const BUD: [f32; 2] = [0.0625, 0.9375];
 pub(crate) const ALL_FACES: u8 = 0b11_1111;
@@ -101,6 +103,7 @@ pub(crate) struct Field {
     pub side: i32,
     pub sea: i32,
     pub slabs: Vec<Vec<Slab>>,
+    pub floods: Vec<i32>,
     pub biomes: Vec<BiomeId>,
 }
 
@@ -126,7 +129,18 @@ pub(crate) struct Growth {
     side: i32,
     chunks: Vec<ProtoChunk>,
     before: Vec<ProtoChunk>,
+    tops: Vec<i32>,
+    floors: Vec<i32>,
     built: HashSet<[i32; 2]>,
+}
+
+fn heights(chunks: &mut [ProtoChunk], kind: HeightmapKind) -> Vec<i32> {
+    let mut heights = Vec::with_capacity(chunks.len() * 256);
+    for chunk in chunks {
+        let [x, z] = [chunk.x * 16, chunk.z * 16];
+        heights.extend((0..256).map(|i| chunk.height_at(kind, x + i % 16, z + i / 16) + 1));
+    }
+    heights
 }
 
 pub(crate) fn any_feature(placed: &PlacedFeature, wanted: &impl Fn(&Feature) -> bool) -> bool {
@@ -182,6 +196,16 @@ impl Growth {
         &mut self.chunks[(v * self.side + u) as usize]
     }
 
+    fn column(&self, x: i32, z: i32) -> usize {
+        let [u, v] = [(x >> 4) - self.first[0], (z >> 4) - self.first[1]];
+        ((v * self.side + u) * 256 + (z & 15) * 16 + (x & 15)) as usize
+    }
+
+    pub fn dug(&self, slab: Slab, [x, z]: [i32; 2]) -> Slab {
+        let top = self.tops[self.column(x, z)];
+        Slab { top, ..slab }
+    }
+
     pub fn height(&mut self, kind: HeightmapKind, x: i32, z: i32) -> i32 {
         self.chunk(x, z).height_at(kind, x, z)
     }
@@ -195,9 +219,9 @@ impl Growth {
         registry: &BlockRegistry,
         wood: &impl Fn(BlockState) -> bool,
         [x, z]: [i32; 2],
-        floor: i32,
     ) -> Option<Crown> {
         let built = self.built.contains(&[x, z]);
+        let floor = self.floors[self.column(x, z)];
         let chunk = self.chunk(x, z);
         let highest = chunk.height_at(HeightmapKind::MotionBlocking, x, z);
         if highest < floor || built {
@@ -225,10 +249,9 @@ impl Growth {
         registry: &BlockRegistry,
         wood: &impl Fn(BlockState) -> bool,
         [x, z, step]: [i32; 3],
-        floor: i32,
     ) -> Option<(BlockState, [f32; 2])> {
         let crowns: Vec<Crown> = (0..step * step)
-            .filter_map(|i| self.crown(registry, wood, [x + i % step, z + i / step], floor))
+            .filter_map(|i| self.crown(registry, wood, [x + i % step, z + i / step]))
             .collect();
         blend(&crowns, step * step)
     }
@@ -237,20 +260,20 @@ impl Growth {
         &mut self,
         registry: &BlockRegistry,
         [x, z, step]: [i32; 3],
-        y: i32,
-        liquid: bool,
+        y: Option<i32>,
     ) -> Option<BlockState> {
         let mut counts: Vec<(BlockState, i32)> = Vec::new();
         for i in 0..step * step {
-            let state = self.block(x + i % step, y, z + i / step);
+            let [x, z] = [x + i % step, z + i / step];
+            let y = y.unwrap_or(self.tops[self.column(x, z)] - 1);
+            let state = self.block(x, y, z);
             match counts.iter_mut().find(|(known, _)| *known == state) {
                 Some((_, count)) => *count += 1,
                 None => counts.push((state, 1)),
             }
         }
         let (state, _) = counts.into_iter().max_by_key(|(_, count)| *count)?;
-        let flags = registry.flags(state);
-        (!flags.is_air() && (liquid || !flags.has_fluid())).then_some(state)
+        (!registry.flags(state).is_air()).then_some(state)
     }
 
     pub fn risen(
@@ -287,15 +310,16 @@ impl Growth {
         &mut self,
         wood: &impl Fn(BlockState) -> bool,
         [x, z]: [i32; 2],
-        span: std::ops::Range<i32>,
+        roof: i32,
     ) -> Vec<Crown> {
         let mut trunks: Vec<Crown> = Vec::new();
         if self.built.contains(&[x, z]) {
             return trunks;
         }
+        let floor = self.floors[self.column(x, z)];
         let chunk = self.chunk(x, z);
         let end = chunk.height_at(HeightmapKind::MotionBlocking, x, z) + 1;
-        for y in span.start..span.end.min(end) {
+        for y in floor..roof.min(end) {
             let block = chunk.get_block(x, y, z);
             match trunks.last_mut() {
                 Some(trunk) if trunk.top == y && trunk.block == block => trunk.top += 1,
@@ -351,17 +375,43 @@ impl Growth {
 }
 
 impl Java263Generator {
-    pub(crate) fn named(&self, wanted: &impl Fn(&Feature) -> bool) -> HashSet<String> {
+    pub(crate) fn named(&self, wanted: impl Fn(&PlacedFeature) -> bool) -> HashSet<String> {
         let steps = self.features.features.steps.iter();
         steps
             .flat_map(|step| &step.features)
-            .filter(|placed| any_feature(placed, wanted))
+            .filter(|placed| wanted(placed))
             .filter_map(|placed| placed.id.clone())
             .collect()
     }
 
     pub(crate) fn landmarks(&self) -> &HashSet<String> {
-        self.landmarks.get_or_init(|| self.named(&stands_out))
+        let open = self.dimension == Dimension::Overworld;
+        let deep = |rule: &Placement| matches!(rule, Placement::HeightRange(_));
+        self.landmarks.get_or_init(|| {
+            self.named(|placed| {
+                any_feature(placed, &stands_out) || (open && !placed.placement.iter().any(deep))
+            })
+        })
+    }
+
+    pub(crate) fn veins(&self) -> &HashSet<String> {
+        self.veins.get_or_init(|| {
+            let vein = |feature: &Feature| matches!(feature, Feature::Ore(_));
+            let veins = self.named(|placed| any_feature(placed, &vein));
+            self.landmarks().iter().cloned().chain(veins).collect()
+        })
+    }
+
+    pub(crate) fn bare_chunks(
+        &self,
+        field: &Field,
+        [cx, cz]: [i32; 2],
+        size: i32,
+    ) -> Vec<ProtoChunk> {
+        let side = size + 4;
+        (0..side * side)
+            .map(|i| self.bare_chunk(field, [cx - 2 + i % side, cz - 2 + i / side]))
+            .collect()
     }
 
     fn bare_chunk(&self, field: &Field, [cx, cz]: [i32; 2]) -> ProtoChunk {
@@ -406,45 +456,48 @@ impl Java263Generator {
         chunk
     }
 
+    pub(crate) fn plant(
+        &self,
+        chunks: &mut [ProtoChunk],
+        [cx, cz, size]: [i32; 3],
+        sites: &[Reference],
+        features: &HashSet<String>,
+    ) {
+        let pieces = PieceStates::default();
+        self.each_region(chunks, [cx, cz, size, 1], |region| {
+            let near = sites_near(sites, region.center_x, region.center_z);
+            if near.is_empty() && features.is_empty() {
+                return;
+            }
+            region.piece_states = pieces.clone();
+            let area = writable_area(region);
+            let place = |region: &mut Region, step, random: &mut _, seed| {
+                if let Some(structures) = &self.structures {
+                    decorate_step(region, structures, &near, step, random, seed, area, None);
+                }
+            };
+            decorate(region, place, Some(&|name| features.contains(name)));
+        });
+    }
+
     pub(crate) fn grow(
         &self,
-        field: &Field,
+        mut chunks: Vec<ProtoChunk>,
         [cx, cz]: [i32; 2],
         size: i32,
         sites: &[Reference],
         features: &HashSet<String>,
     ) -> Growth {
-        let side = size + 4;
-        let first = [cx - 2, cz - 2];
-        let mut chunks: Vec<ProtoChunk> = (0..side * side)
-            .map(|i| self.bare_chunk(field, [first[0] + i % side, first[1] + i / side]))
-            .collect();
+        let mut tops = heights(&mut chunks, HeightmapKind::OceanFloor);
+        let floors = heights(&mut chunks, HeightmapKind::MotionBlocking);
         let mut built = HashSet::new();
-        if let Some(structures) = self.structures.as_ref().filter(|_| !sites.is_empty()) {
-            let pieces = PieceStates::default();
-            self.each_region(&mut chunks, [cx, cz, size, 1], |region| {
-                let near = sites_near(sites, region.center_x, region.center_z);
-                if near.is_empty() {
-                    return;
-                }
-                region.piece_states = pieces.clone();
-                let area = writable_area(region);
-                let place = |region: &mut Region, step, random: &mut _, seed| {
-                    decorate_step(region, structures, &near, step, random, seed, area, None);
-                };
-                decorate(region, place, Some(&|_| false));
-            });
-            for chunk in &mut chunks {
-                if sites_near(sites, chunk.x, chunk.z).is_empty() {
-                    continue;
-                }
-                let [x, z] = [chunk.x * 16, chunk.z * 16];
-                for (x, z) in (0..256).map(|i| (x + i % 16, z + i / 16)) {
-                    let floor = field.top(x, z).map_or(self.min_y, |top| top.max(field.sea));
-                    if chunk.height_at(HeightmapKind::MotionBlocking, x, z) >= floor {
-                        built.insert([x, z]);
-                    }
-                }
+        if !sites.is_empty() {
+            self.plant(&mut chunks, [cx, cz, size], sites, &HashSet::new());
+            let raised = heights(&mut chunks, HeightmapKind::MotionBlocking);
+            for (index, _) in (raised.iter().zip(&floors).enumerate()).filter(|(_, (a, b))| a > b) {
+                let chunk = &chunks[index / 256];
+                let [x, z] = [index % 16, index / 16 % 16].map(|at| at as i32);
+                built.insert([chunk.x * 16 + x, chunk.z * 16 + z]);
             }
         }
         let mut before = Vec::new();
@@ -452,19 +505,28 @@ impl Java263Generator {
             if self.dimension == Dimension::Nether {
                 before.clone_from(&chunks);
             }
-            self.each_region(&mut chunks, [cx, cz, size, 1], |region| {
-                decorate(
-                    region,
-                    |_, _, _, _| {},
-                    Some(&|name| features.contains(name)),
-                );
-            });
+            self.plant(&mut chunks, [cx, cz, size], &[], features);
+        }
+        if self.dimension == Dimension::Overworld {
+            let registry = &self.data.registries.blocks;
+            for (index, top) in tops.iter_mut().enumerate() {
+                let chunk = &chunks[index / 256];
+                let [x, z] = [index % 16, index / 16 % 16].map(|at| at as i32);
+                let [x, z] = [chunk.x * 16 + x, chunk.z * 16 + z];
+                let open = |y: i32| registry.flags(chunk.get_block(x, y, z)).is_air();
+                let end = (*top - PIT).max(self.min_y);
+                while *top > end && open(*top - 1) && !built.contains(&[x, z]) {
+                    *top -= 1;
+                }
+            }
         }
         Growth {
-            first,
-            side,
+            first: [cx - 2, cz - 2],
+            side: size + 4,
             chunks,
             before,
+            tops,
+            floors,
             built,
         }
     }

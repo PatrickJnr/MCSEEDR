@@ -10,7 +10,8 @@ use mcseedr_java::{
     jar_fingerprint,
 };
 use mcseedr_renderer::{
-    GpuMeshOptions, PackedMesh, RenderChunk, SolidTiles, mesh_gpu_chunk, mesh_id, mesh_lod_tile,
+    GpuChunkMesh, GpuMeshOptions, PackedMesh, RenderChunk, SolidTiles, mesh_far_chunks,
+    mesh_gpu_chunk, mesh_id, mesh_lod_tile,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::PathBuf;
@@ -24,8 +25,11 @@ const FAR_CELLS: i64 = 32;
 const FAR_TOP: u8 = 10;
 const FAR_SPARE: usize = 512;
 const NEAR_LEVEL: u8 = 2;
+const GROUP_LEVEL: u8 = 3;
+const ALL_SIDES: u8 = 0x3F;
 const KEEP_CHUNKS: i32 = 3;
 const REPLAN_BLOCKS: f64 = 8.0;
+const STAY: f64 = 1.08;
 
 type At = (i64, i64);
 type Far = (u8, i64, i64);
@@ -204,24 +208,64 @@ impl World {
     }
 
     fn mesh(&self, near: &Near, look: Look) -> PackedMesh {
+        let near = near.each_ref();
+        let near = near.map(|chunk| chunk.as_deref().map(|chunk| chunk as &dyn VoxelSource));
+        PackedMesh::new(&self.mesh_of(near, look), self.solid())
+    }
+
+    fn solid(&self) -> &SolidTiles {
         let atlas = self.spec.textures.as_ref().map(|entry| &entry.atlas);
-        let sources = std::array::from_fn(|index| {
-            near[index]
-                .as_deref()
-                .map(|chunk| chunk as &dyn VoxelSource)
-        });
+        self.solid
+            .get_or_init(|| atlas.map(SolidTiles::of).unwrap_or_default())
+    }
+
+    fn mesh_of(&self, near: [Option<&dyn VoxelSource>; 9], look: Look) -> GpuChunkMesh {
+        let atlas = self.spec.textures.as_ref().map(|entry| &entry.atlas);
         let options = GpuMeshOptions {
             max_y: look.max_y,
             mapping: atlas.map(|atlas| atlas.mapping()),
             smooth_lighting: look.smooth_lighting,
         };
-        let solid = self
-            .solid
-            .get_or_init(|| atlas.map(SolidTiles::of).unwrap_or_default());
-        PackedMesh::new(&mesh_gpu_chunk(&sources, &options), solid)
+        mesh_gpu_chunk(&near, &options)
     }
 
-    fn far(&self, (level, x, z): Far) -> Result<Done, String> {
+    fn ring(&self, x: i64, z: i64, look: Look) -> Result<Done, String> {
+        let across = FAR_CELLS / 16;
+        let chunks = self.generator()?.far_chunks(x * across, z * across);
+        let chunks = chunks.map_err(|err| format!("{err:#}"))?;
+        let [across, row] = [across, across + 2].map(|side| side as usize);
+        let look = Look {
+            max_y: None,
+            ..look
+        };
+        let place = |x: usize, z: usize| (z + 1) * row + x + 1;
+        let inner = (0..across).flat_map(|z| (0..across).map(move |x| place(x, z)));
+        let meshes: Vec<GpuChunkMesh> = inner
+            .map(|at| {
+                let near = std::array::from_fn(|slot| at + (slot / 3) * row + slot % 3 - row - 1);
+                self.mesh_of(near.map(|at| Some(&chunks[at] as &dyn VoxelSource)), look)
+            })
+            .collect();
+        let side = across * 16;
+        let tops = (0..side * side).map(|cell| {
+            let [x, z] = [cell % side, cell / side];
+            let top = chunks[place(x / 16, z / 16)].surface_y(x as i32 % 16, z as i32 % 16);
+            top.map_or(VOID, |top| top as i16 + 1)
+        });
+        let tops = tops.collect();
+        let ground = |[x, y, z]: [i32; 3]| {
+            let chunk = &chunks[place(x as usize / 16, z as usize / 16)];
+            let cell = chunk.cell(x % 16, y, z % 16);
+            cell.is_some_and(|cell| cell.traits.occlusion == ALL_SIDES)
+        };
+        let mesh = mesh_far_chunks(&meshes, self.solid(), ground);
+        Ok(Done::Far(mesh, tops))
+    }
+
+    fn far(&self, (level, x, z): Far, look: Look) -> Result<Done, String> {
+        if level == 0 && self.spec.dimension == Dimension::Overworld {
+            return self.ring(x, z, look);
+        }
         let size = FAR_CELLS << level;
         let tile = self
             .generator()?
@@ -251,7 +295,7 @@ impl Work for World {
     fn run(&self, task: Task) -> Result<Done, String> {
         match (task.job, &task.near) {
             (Job::Chunks(x, z), _) => self.chunks(x, z).map(Done::Chunks),
-            (Job::Far(tile), _) => self.far(tile),
+            (Job::Far(tile), _) => self.far(tile, task.look),
             (Job::Streams, _) => self.flow(),
             (Job::Mesh(..), Some(near)) => Ok(Done::Mesh(self.mesh(near, task.look), task.look)),
             (Job::Mesh(..), None) => Err("a chunk mesh was asked for without chunks".to_string()),
@@ -269,7 +313,6 @@ pub struct StreamView {
     pub far_detail: f64,
     pub max_y: Option<i32>,
     pub smooth_lighting: bool,
-    pub fade_in: bool,
 }
 
 impl StreamView {
@@ -359,6 +402,7 @@ struct FarTile {
 
 struct FarPlan<'a> {
     tiles: &'a mut FxHashMap<Far, FarTile>,
+    before: &'a FxHashSet<Far>,
     view: StreamView,
     range: f64,
     stamp: u64,
@@ -373,6 +417,15 @@ fn children((level, x, z): Far) -> [Far; 4] {
         let index = index as i64;
         (level - 1, x * 2 + index % 2, z * 2 + index / 2)
     })
+}
+
+fn far_group((level, x, z): Far) -> Far {
+    let up = GROUP_LEVEL.saturating_sub(level);
+    if level < NEAR_LEVEL {
+        (GROUP_LEVEL, x >> up, z >> up)
+    } else {
+        (level, x, z)
+    }
 }
 
 fn far_box((level, x, z): Far) -> ([f64; 2], f64) {
@@ -406,9 +459,25 @@ impl FarPlan<'_> {
         if level > NEAR_LEVEL && x.max(z) < real {
             return true;
         }
+        if level <= NEAR_LEVEL && self.under_chunks(tile, middle) {
+            return false;
+        }
         let [x, z] = self.gaps(tile, [self.view.eye[0], self.view.eye[2]]);
         let above = (self.view.eye[1] - 80.0).max(0.0) * 0.7;
-        x.hypot(z).hypot(above) < self.view.far_detail * f64::from(1u32 << level)
+        let split = children(tile)
+            .iter()
+            .any(|child| self.before.contains(child));
+        let reach = self.view.far_detail * if split { STAY } else { 1.0 };
+        x.hypot(z).hypot(above) < reach * f64::from(1u32 << level)
+    }
+
+    fn under_chunks(&self, tile: Far, middle: [f64; 2]) -> bool {
+        let (corner, size) = far_box(tile);
+        let [x, z] = [0, 1].map(|axis| {
+            let from = corner[axis] - middle[axis];
+            from.abs().max((from + size).abs())
+        });
+        x.hypot(z) <= f64::from(self.view.radius) * 16.0
     }
 
     fn loaded(&mut self, tile: Far) -> bool {
@@ -657,13 +726,14 @@ impl Streamer {
         let near = self.meshes.iter().map(|(at, entry)| RenderChunk {
             id: mesh_id(0, at.0, at.1),
             mesh: entry.mesh.clone(),
-            fade_in: view.fade_in,
+            area: None,
         });
         let far = self.far_drawn.iter().filter_map(|tile| {
+            let size = FAR_CELLS << tile.0;
             Some(RenderChunk {
                 id: mesh_id(tile.0 + 1, tile.1, tile.2),
                 mesh: self.far.get(tile)?.mesh.clone(),
-                fade_in: false,
+                area: Some([tile.1 * size, tile.2 * size, size]),
             })
         });
         self.drawn = Arc::new(near.chain(far).collect());
@@ -733,6 +803,7 @@ impl Streamer {
         let range = f64::from(view.far_range.unwrap_or(0));
         let mut plan = FarPlan {
             tiles: &mut self.far,
+            before: &self.far_drawn,
             view: *view,
             range,
             stamp: self.stamp,
@@ -757,7 +828,7 @@ impl Streamer {
                 self.status.far_loaded += 1;
                 continue;
             }
-            let (corner, size) = far_box(tile);
+            let (corner, size) = far_box(far_group(tile));
             tasks.push(Task {
                 job: Job::Far(tile),
                 rank: view.rank(f64::from(1u32 << tile.0), corner, size),
@@ -951,13 +1022,13 @@ mod tests {
             far_detail: 64.0,
             max_y: None,
             smooth_lighting: true,
-            fade_in: false,
         }
     }
 
     fn plan(tiles: &mut FxHashMap<Far, FarTile>, view: StreamView) -> (Vec<Far>, Vec<Far>, usize) {
         let mut plan = FarPlan {
             tiles,
+            before: &FxHashSet::default(),
             view,
             range: 4000.0,
             stamp: 1,

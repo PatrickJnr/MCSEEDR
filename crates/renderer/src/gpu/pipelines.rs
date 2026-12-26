@@ -119,6 +119,7 @@ impl Layouts {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Pipe {
     Solid,
+    Fading,
     Cutout,
     Actor,
     ActorBlend,
@@ -139,6 +140,7 @@ pub(super) enum Pipe {
     Mirror,
     MirrorDown,
     Resolve,
+    Steady,
     Half,
     HalfBlur,
     BloomFirst,
@@ -147,8 +149,9 @@ pub(super) enum Pipe {
     Present,
 }
 
-const PIPES: [Pipe; 27] = [
+const PIPES: [Pipe; 29] = [
     Pipe::Solid,
+    Pipe::Fading,
     Pipe::Cutout,
     Pipe::Actor,
     Pipe::ActorBlend,
@@ -169,6 +172,7 @@ const PIPES: [Pipe; 27] = [
     Pipe::Mirror,
     Pipe::MirrorDown,
     Pipe::Resolve,
+    Pipe::Steady,
     Pipe::Half,
     Pipe::HalfBlur,
     Pipe::BloomFirst,
@@ -208,10 +212,17 @@ const fn mix(src_factor: BlendFactor, dst_factor: BlendFactor) -> BlendState {
 
 const ADD: BlendState = mix(BlendFactor::One, BlendFactor::One);
 const OVER: BlendState = mix(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
-const MULTIPLY: BlendState = mix(BlendFactor::Dst, BlendFactor::Zero);
+const MULTIPLY: BlendState = BlendState {
+    color: mix(BlendFactor::Dst, BlendFactor::Zero).color,
+    alpha: mix(BlendFactor::Zero, BlendFactor::Zero).alpha,
+};
 const VEIL: BlendState = BlendState {
     color: OVER.color,
     alpha: mix(BlendFactor::Zero, BlendFactor::One).alpha,
+};
+const FLEETING: BlendState = BlendState {
+    color: OVER.color,
+    alpha: mix(BlendFactor::One, BlendFactor::OneMinusSrcAlpha).alpha,
 };
 
 fn build(
@@ -367,7 +378,7 @@ impl Pipelines {
             buffers: &strips,
             strip: true,
             cull: false,
-            blend: Some(OVER),
+            blend: Some(FLEETING),
             depth: Some((false, nearer)),
             ..surface
         };
@@ -392,6 +403,10 @@ impl Pipelines {
         };
         let recipe = match pipe {
             Pipe::Solid => surface,
+            Pipe::Fading => Recipe {
+                fragment: Some("fs_fading"),
+                ..surface
+            },
             Pipe::Cutout => Recipe {
                 fragment: Some("fs_cutout"),
                 ..surface
@@ -442,13 +457,14 @@ impl Pipelines {
             Pipe::Glass => Recipe {
                 fragment: Some("fs_translucent"),
                 cull: false,
-                blend: Some(OVER),
+                blend: Some(VEIL),
                 depth: Some((false, nearer)),
                 ..surface
             },
             Pipe::Cloud => Recipe {
-                fragment: Some("fs_cloud"),
-                blend: Some(OVER),
+                fragment: Some(if effects { "fs_cloud_lit" } else { "fs_cloud" }),
+                groups: [globals, None, effects.then_some(scene).flatten(), None],
+                blend: Some(VEIL),
                 depth: Some((false, nearer)),
                 samples: SAMPLES,
                 ..screen
@@ -467,6 +483,7 @@ impl Pipelines {
             Pipe::Line => Recipe {
                 vertex: "vs_line",
                 fragment: Some("fs_line"),
+                blend: Some(VEIL),
                 ..effect
             },
             Pipe::CastSolid => Recipe {
@@ -502,6 +519,11 @@ impl Pipelines {
                 groups: [globals, samples, None, None],
                 ..screen
             },
+            Pipe::Steady => Recipe {
+                fragment: Some("fs_steady"),
+                groups: [globals, samples, scene, source],
+                ..screen
+            },
             Pipe::Half => Recipe {
                 fragment: Some("fs_half"),
                 groups: [globals, shadow, scene, None],
@@ -531,7 +553,7 @@ impl Pipelines {
             },
             Pipe::Present => Recipe {
                 fragment: Some("fs_present"),
-                groups: [globals, None, scene, source],
+                groups: [globals, None, None, source],
                 format: Some(OUTPUT),
                 ..screen
             },

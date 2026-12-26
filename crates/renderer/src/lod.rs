@@ -1,8 +1,8 @@
 use crate::pack::{
     BlockVertex, KIND_FAR, KIND_LAVA, KIND_LEAVES, KIND_PLAIN, KIND_WATER_TOP, Layer, LayeredQuad,
-    PackedMesh, mesh_id,
+    PackedMesh, SolidTiles, facing, layered, mesh_id,
 };
-use crate::voxel::{FACES, unit_byte};
+use crate::voxel::{FACES, GpuChunkMesh, unit_byte};
 use mcseedr_core::{LodBox, LodColumn, LodLayer, LodTile, TRAIT_LEAVES, VoxelBlock, VoxelFluid};
 
 const UP: usize = 2;
@@ -13,9 +13,13 @@ const SPLIT_SPAN: i32 = 128;
 const CLEAR_WATER: f32 = 40.0;
 const RAVINE: f32 = 96.0;
 const SOIL: f32 = 4.0;
-const FULL_TREES: i32 = 4;
+const FULL_TREES: i32 = 16;
 const SEAM: f32 = 0.004;
 const LIT: i32 = 4;
+const FACING_UP: usize = 4;
+const FACING_DOWN: usize = 6;
+const HEM_DEPTH: i32 = 5;
+const HEM_INSET: f32 = 0.03;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -104,6 +108,17 @@ impl Solid {
             ],
         }
     }
+}
+
+fn bare(span: [f32; 2], covers: impl Iterator<Item = [f32; 2]>) -> Vec<[f32; 2]> {
+    covers
+        .filter(|[low, high]| *low < span[1] && *high > span[0])
+        .fold(vec![span], |open, [low, high]| {
+            open.into_iter()
+                .flat_map(|[from, to]| [[from, to.min(low)], [from.max(high), to]])
+                .filter(|[from, to]| from < to)
+                .collect()
+        })
 }
 
 struct Wall {
@@ -276,6 +291,7 @@ impl Shape {
             };
             let flat = |solid: &Solid| look(solid, UP, solid.top);
             let under = ground.as_ref().filter(|solid| solid.bottom.is_finite());
+            let under = under.or(cover.as_ref());
             let found = [
                 ground.as_ref().filter(clear).map(flat),
                 column
@@ -318,8 +334,7 @@ impl Shape {
                     } else {
                         rim
                     };
-                    let [next_ground, next_cover] =
-                        Solid::pair(tile.layer(sheet, to_x, to_z), step);
+                    let [next_ground, _] = Solid::pair(tile.layer(sheet, to_x, to_z), step);
                     let buried = |solid: &&Solid| {
                         let mut next = (0..tile.sheets())
                             .filter_map(|other| tile.layer(other, to_x, to_z).ground);
@@ -341,18 +356,90 @@ impl Shape {
                         }
                     }
                     if let Some(cover) = &cover {
-                        let blocked = next_cover.filter(|next| next.bottom < cover.top);
-                        let floor = blocked.or(next_ground);
-                        let floor = floor.map_or(cover.bottom, |next| next.top.min(cover.top));
-                        let seen = floor.max(cover.bottom);
-                        let low = (floor - apron).max(cover.bottom);
-                        self.wall(cover, 2, face, at, [low, seen, cover.top]);
+                        let beside =
+                            (0..tile.sheets())
+                                .filter(|_| apron == 0.0)
+                                .flat_map(|other| {
+                                    let next = tile.layer(other, to_x, to_z);
+                                    let solids = [next.ground, next.cover].into_iter().flatten();
+                                    solids.map(|solid| [solid.bottom, solid.top])
+                                });
+                        let open = bare([cover.bottom, cover.top], beside);
+                        for (index, [low, high]) in open.into_iter().enumerate() {
+                            self.wall(cover, 2 + index.min(1) as i32, face, at, [low, low, high]);
+                        }
                     }
                 }
             }
             self.build_walls();
         }
     }
+}
+
+fn hem(
+    corners: &[BlockVertex; 4],
+    extent: f32,
+    ground: &impl Fn([i32; 3]) -> bool,
+) -> Vec<[BlockVertex; 4]> {
+    let top = corners[0].position[1];
+    let middle = |axis: usize| (corners[0].position[axis] + corners[2].position[axis]) * 0.5;
+    let [x, z] = [middle(0), middle(2)].map(|at| at.floor() as i32);
+    let edges = SIDES.into_iter().filter_map(|(dx, dz, face)| {
+        let (axis, along) = if dx != 0 { (0, 2) } else { (2, 0) };
+        let outward = (dx + dz) as f32;
+        let edge = if outward > 0.0 { extent } else { 0.0 };
+        let mut ends = corners.iter().filter(|end| end.position[axis] == edge);
+        let (a, b) = (ends.next()?, ends.next()?);
+        let turned = a.position[along] > b.position[along];
+        let ends = if turned { [b, a] } else { [a, b] };
+        let below = top.ceil() as i32 - 2;
+        let depth = (0..HEM_DEPTH).take_while(|depth| ground([x, below - depth, z]));
+        let floor = (below - depth.count() as i32 + 1) as f32;
+        Some(FACES[face].corners.map(|unit| {
+            let mut end = *ends[usize::from(unit[along] > 0.5)];
+            end.position[axis] -= outward * HEM_INSET;
+            if unit[1] < 0.5 {
+                end.position[1] = floor;
+            }
+            end
+        }))
+    });
+    edges.collect()
+}
+
+pub fn mesh_far_chunks(
+    meshes: &[GpuChunkMesh],
+    solid: &SolidTiles,
+    ground: impl Fn([i32; 3]) -> bool,
+) -> PackedMesh {
+    let across = meshes.len().isqrt() as i32;
+    let extent = (across * CHUNK) as f32;
+    let corner = meshes.first().map_or([0.0; 3], |mesh| mesh.origin);
+    let mut quads = Vec::new();
+    for (cell, mesh) in (0..).zip(meshes) {
+        let shift: [f32; 3] = std::array::from_fn(|axis| match axis {
+            1 => mesh.origin[1] as f32,
+            _ => (mesh.origin[axis] - corner[axis]) as f32,
+        });
+        for (layer, _, mut corners) in layered(mesh, solid) {
+            let facing = facing(&corners);
+            if facing == FACING_DOWN && corners[0].position[1] == 0.0 {
+                continue;
+            }
+            for vertex in &mut corners {
+                for (at, shift) in vertex.position.iter_mut().zip(shift) {
+                    *at += shift;
+                }
+            }
+            if layer == Layer::Solid && facing == FACING_UP {
+                let walls = hem(&corners, extent, &ground).into_iter();
+                quads.extend(walls.map(|corners| (layer, cell, corners)));
+            }
+            quads.push((layer, cell, corners));
+        }
+    }
+    let origin = [corner[0], corner[2]].map(|edge| edge as i64);
+    assembled(quads, origin, Some(across), extent)
 }
 
 pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
@@ -378,10 +465,19 @@ pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
         shape.solid_box(solid);
     }
     let origin = [tile.origin_x, tile.origin_z];
-    let mesh = PackedMesh::grouped(shape.quads, |cell| {
-        if !split {
+    assembled(shape.quads, origin, split.then_some(across), extent as f32)
+}
+
+fn assembled(
+    quads: Vec<LayeredQuad>,
+    origin: [i64; 2],
+    across: Option<i32>,
+    extent: f32,
+) -> PackedMesh {
+    let mesh = PackedMesh::grouped(quads, |cell| {
+        let Some(across) = across else {
             return 0;
-        }
+        };
         let [x, z] = origin.map(|edge| edge.div_euclid(i64::from(CHUNK)));
         mesh_id(
             0,
@@ -397,7 +493,7 @@ pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
     PackedMesh {
         origin: [origin[0] as f64, 0.0, origin[1] as f64],
         bounds_min: [0.0, low, 0.0],
-        bounds_max: [extent as f32, high, extent as f32],
+        bounds_max: [extent, high, extent],
         ..mesh
     }
 }
@@ -586,7 +682,7 @@ mod tests {
             ..LodColumn::default()
         };
         let lowest = |step: i32| {
-            let mesh = mesh_lod_tile(&tile(4, step, grove));
+            let mesh = mesh_lod_tile(&tile(16, step, grove));
             let tree = mesh.blocks.as_chunks::<4>().0.iter();
             tree.filter(|corners| corners.iter().any(|corner| corner.position[1] == 80.0))
                 .flatten()

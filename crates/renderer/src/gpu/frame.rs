@@ -1,3 +1,4 @@
+use super::steady;
 use crate::camera::{Camera, normalize};
 use crate::light::Lightmap;
 use crate::pack::FACINGS;
@@ -18,6 +19,7 @@ const CLOUD_SPAN: f64 = 3072.0;
 const SEA_LEVEL: f64 = 63.0;
 
 pub(super) type Matrix = [[f64; 4]; 4];
+const NOISE_TURN: f64 = 0.618_033_988_75;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Effects {
@@ -183,6 +185,8 @@ pub(super) struct Uniforms {
     water: [f32; 4],
     weather: [f32; 4],
     effects: [f32; 4],
+    pub(super) past: [[f32; 4]; 4],
+    pub(super) steady: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,6 +221,7 @@ pub(super) struct Frame {
     pub(super) uniforms: Uniforms,
     pub(super) cascades: Option<[Cascade; CASCADES]>,
     pub(super) anchor: [f64; 3],
+    pub(super) matrix: Matrix,
     pub(super) planes: [[f64; 4]; 6],
 }
 
@@ -306,7 +311,7 @@ fn invert(matrix: &Matrix) -> Matrix {
     right
 }
 
-fn single(matrix: &Matrix) -> [[f32; 4]; 4] {
+pub(super) fn single(matrix: &Matrix) -> [[f32; 4]; 4] {
     matrix.map(|column| column.map(|value| value as f32))
 }
 
@@ -459,7 +464,7 @@ impl Frame {
     pub(super) fn new(
         view: &FrameGlobals,
         size: [u32; 2],
-        frame: u64,
+        step: u32,
         mirrored_at: Option<f64>,
     ) -> Self {
         let camera = &view.camera;
@@ -506,6 +511,13 @@ impl Frame {
         let mut view_proj = multiply(&projection, &look);
         if let Some(level) = mirrored_at {
             cut_below(&mut view_proj, level - anchor[1]);
+        }
+        let matrix = view_proj;
+        let [aside, upward] = steady::shift(step);
+        let shift = [2.0 * aside / width, 2.0 * upward / height];
+        for column in &mut view_proj {
+            column[0] += shift[0] * column[3];
+            column[1] += shift[1] * column[3];
         }
         let row = |index: usize| -> [f64; 4] { std::array::from_fn(|col| view_proj[col][index]) };
         let (x, y, z, w) = (row(0), row(1), row(2), row(3));
@@ -589,7 +601,7 @@ impl Frame {
                 time as f32,
                 flag(view.animate, 1.0),
                 ((ticks % 24000.0) / 24000.0) as f32,
-                (frame % 1024) as f32,
+                (f64::from(step) * NOISE_TURN).fract() as f32,
             ],
             sky_top: with(
                 view.sky_color,
@@ -656,6 +668,8 @@ impl Frame {
                 ),
                 0.0,
             ],
+            past: single(&matrix),
+            steady: [shift[0] as f32, shift[1] as f32, 1.0, 0.0],
         };
         let viewer = match view.ortho_half_height {
             Some(_) => Viewer::Toward(basis.forward.map(|part| -part)),
@@ -666,6 +680,7 @@ impl Frame {
             uniforms,
             cascades,
             anchor,
+            matrix,
             planes,
         }
     }

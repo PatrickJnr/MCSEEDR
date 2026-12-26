@@ -70,13 +70,15 @@ impl egui_wgpu::CallbackTrait for ViewportCallback {
                 let view = FrameGlobals {
                     size: photo_size(globals.size, order.lines),
                     exact: true,
+                    chunk_animation: false,
                     ..globals.clone()
                 };
                 (order.done)(renderer.photograph(device, queue, &view, chunks, atlas, &clip_of));
             }
             let stats = renderer.render(device, queue, encoder, globals, chunks, atlas, &clip_of);
+            let settling = stats.settling;
             self.stats.write(stats);
-            if textures.is_some_and(|textures| textures.clips_pending()) {
+            if settling || textures.is_some_and(|textures| textures.clips_pending()) {
                 self.ctx.request_repaint();
             }
         }

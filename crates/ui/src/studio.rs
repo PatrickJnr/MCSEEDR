@@ -366,7 +366,7 @@ impl McseedrApp {
         chunks.extend(self.studio.mesh.clone().map(|mesh| RenderChunk {
             id: CHUNK,
             mesh,
-            fade_in: false,
+            area: None,
         }));
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,

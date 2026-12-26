@@ -119,7 +119,6 @@ impl McseedrApp {
             far_detail: NEAR_DETAIL,
             max_y: self.applied_cut,
             smooth_lighting: self.prefs.smooth_lighting,
-            fade_in: self.prefs.chunk_animation,
         };
         if let Some(tall) = self.rig.ortho() {
             let step = PIXELS_PER_CELL * 2.0 * tall / f64::from(self.view_height.max(1.0));
@@ -333,7 +332,9 @@ impl McseedrApp {
 
     fn scene(&self, ctx: &egui::Context, rect: egui::Rect, lens: &Lens) -> FrameGlobals {
         let pixels = rect.size() * ctx.pixels_per_point();
-        let time = ctx.input(|input| input.time);
+        let time = self
+            .scene_clock
+            .unwrap_or_else(|| ctx.input(|input| input.time));
         let dimension = self.dimension;
         let colors = &self.environment;
         let state =
@@ -421,7 +422,7 @@ impl McseedrApp {
                 Some(_) => back.abs() * 4.0 + 2000.0,
                 None => f64::from(reach).max(512.0) * 2.0,
             },
-            time: self.scene_clock.unwrap_or(time),
+            time,
             animate: self.prefs.animations,
             chunk_animation: self.prefs.chunk_animation,
             dimension,

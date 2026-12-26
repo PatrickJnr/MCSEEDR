@@ -5,6 +5,8 @@ mod frame;
 mod photo;
 mod pipelines;
 mod specks;
+mod steady;
+mod swap;
 mod targets;
 mod textures;
 mod timing;
@@ -22,6 +24,7 @@ use frame::{CASCADES, Cascade, Frame, SHADOW_SIZE, Uniforms};
 use mcseedr_core::{AtlasImage, Dimension};
 use pipelines::{Layouts, Pipe, Pipelines, SHADER};
 use std::sync::{Arc, OnceLock};
+use steady::Steady;
 use targets::{DEPTH, Targets, scene_size};
 use textures::{Textures, bind_all};
 use timing::Timing;
@@ -42,6 +45,7 @@ const OPAQUE: [(Layer, Option<bool>); 3] = [
 #[derive(Clone, Debug, Default)]
 pub struct FrameStats {
     pub ready: bool,
+    pub settling: bool,
     pub visible_chunks: usize,
     pub gpu_chunks: usize,
     pub queued_uploads: usize,
@@ -76,6 +80,7 @@ pub struct VoxelRenderer {
     chunks: Chunks,
     actors: Actors,
     targets: Option<Targets>,
+    steady: Steady,
     stars: wgpu::Buffer,
     star_quads: u32,
     timing: Timing,
@@ -288,6 +293,7 @@ impl VoxelRenderer {
             chunks: Chunks::new(device, wgpu::BufferUsages::empty()),
             actors: Actors::new(),
             targets: None,
+            steady: Steady::default(),
             stars: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("stars"),
                 contents: bytemuck::cast_slice(&star_data),
@@ -356,13 +362,16 @@ impl VoxelRenderer {
         {
             let targets = Targets::new(device, &self.layouts, size, reflections);
             self.targets = Some(targets);
+            self.steady = Steady::default();
         }
         let Some(targets) = &self.targets else {
             return stats;
         };
         self.drawn = true;
 
-        let mut frame = Frame::new(view, targets.size, self.frame, None);
+        let (step, turn) = (self.steady.step(), self.steady.turn);
+        let mut frame = Frame::new(view, targets.size, step, None);
+        self.steady.follow(view, &mut frame);
         self.chunks
             .place(device, queue, view, &frame, &mut activity);
         activity.sorted = self.chunks.sort_see_through(device, queue, view);
@@ -388,7 +397,7 @@ impl VoxelRenderer {
             .water_level(view.camera.eye)
             .filter(|_| reflections > 0.0 && !submerged);
         let mut mirror = level.map(|level| {
-            let mirror = Frame::new(view, targets.mirror_size, self.frame, Some(level));
+            let mirror = Frame::new(view, targets.mirror_size, step, Some(level));
             frame.use_mirror(&mirror, level);
             mirror
         });
@@ -412,7 +421,9 @@ impl VoxelRenderer {
                         Herd::default()
                     };
                     let viewer = cascades[index].viewer();
-                    let lists = self.chunks.lists(layers, false, viewer, touches);
+                    let lists = self
+                        .chunks
+                        .lists(layers, |tile| tile.solid, viewer, touches);
                     (index, lists, herd)
                 })
                 .collect(),
@@ -421,14 +432,16 @@ impl VoxelRenderer {
         let reflected = mirror.as_ref().map(|mirror| {
             let herd = self.actors.list(|low, high| mirror.sees(low, high));
             let sees = |low, high| mirror.sees(low, high);
-            let batches = self.chunks.lists(OPAQUE, false, mirror.viewer, sees);
+            let batches = self.chunks.lists(OPAQUE, |_| true, mirror.viewer, sees);
             (batches, herd)
         });
         let herd = self.actors.list(|low, high| frame.sees(low, high));
         let [settled, fading, cutout] = OPAQUE;
         let layers = [settled, fading, cutout, (Layer::Water, None)];
         let sees = |low, high| frame.sees(low, high);
-        let [settled, fading, cutout, water] = self.chunks.lists(layers, true, frame.viewer, sees);
+        let [settled, fading, cutout, water] =
+            self.chunks
+                .lists(layers, |tile| tile.visible, frame.viewer, sees);
         let opaque = ([settled, fading, cutout], herd);
         self.chunks.upload_commands(device, queue);
         self.actors.upload(device, queue);
@@ -446,11 +459,14 @@ impl VoxelRenderer {
         let clouds = overworld && !submerged && view.cloud_color[3] > 0.0;
         let draw_clouds = |pass: &mut wgpu::RenderPass<'_>| {
             pass.set_pipeline(pipelines.get(Pipe::Cloud));
+            if enabled {
+                pass.set_bind_group(2, &targets.scene, &[]);
+            }
             pass.draw(0..3, 0..1);
         };
         let draw_opaque = |pass: &mut wgpu::RenderPass<'_>,
                            (batches, herd): &([Batch; 3], Herd)| {
-            let pipes = [Pipe::Solid, Pipe::Cutout, Pipe::Cutout];
+            let pipes = [Pipe::Solid, Pipe::Fading, Pipe::Cutout];
             let mut drawn = 0;
             for (pipe, batch) in pipes.into_iter().zip(batches) {
                 pass.set_pipeline(pipelines.get(pipe));
@@ -642,7 +658,7 @@ impl VoxelRenderer {
             draw_clouds(&mut pass);
         }
         pass.set_pipeline(pipelines.get(Pipe::Glass));
-        stats.see_through_triangles += scene.draw_see_through(&mut pass);
+        stats.see_through_triangles += scene.draw_see_through(&mut pass, !enabled);
         if clouds && !below {
             draw_clouds(&mut pass);
         }
@@ -660,10 +676,24 @@ impl VoxelRenderer {
             false,
             [globals, Some(&targets.samples), None, None],
         );
+        screen_pass(
+            encoder,
+            timing,
+            "steady",
+            pipelines.get(Pipe::Steady),
+            &targets.steady[turn],
+            false,
+            [
+                globals,
+                Some(&targets.samples),
+                Some(&targets.scene),
+                Some(&targets.from_resolved[turn]),
+            ],
+        );
         if enabled && effects.bloom {
             for (index, target) in targets.bloom.iter().enumerate() {
                 let (pipe, source) = match index {
-                    0 => (Pipe::BloomFirst, &targets.from_resolved),
+                    0 => (Pipe::BloomFirst, &targets.from_steady[turn]),
                     _ => (Pipe::BloomDown, &targets.from_bloom[index - 1]),
                 };
                 screen_pass(
@@ -695,11 +725,12 @@ impl VoxelRenderer {
             pipelines.get(Pipe::Present),
             &targets.output_view,
             false,
-            [globals, None, Some(&targets.scene), Some(&targets.present)],
+            [globals, None, None, Some(&targets.present[turn])],
         );
         timing.finish(encoder);
 
         stats.ready = true;
+        stats.settling = self.steady.settling() || activity.moving > 0;
         stats.visible_chunks = scene.placed.iter().filter(|chunk| chunk.visible).count();
         stats.triangles += stats.see_through_triangles;
         stats.sorted_chunks = activity.sorted;

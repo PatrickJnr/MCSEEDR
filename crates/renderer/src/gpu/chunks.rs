@@ -1,7 +1,8 @@
 use super::arena::{Arena, Spot};
 use super::frame::{Frame, FrameGlobals, Viewer};
+use super::swap::{self, Area, Show};
 use crate::pack::{BlockVertex, FACINGS, MOST_SECTIONS, PackedMesh};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,14 +12,16 @@ const UPLOAD_TIME: Duration = Duration::from_millis(4);
 const UPLOADS_PER_FRAME: usize = 64;
 const SORT_TIME: Duration = Duration::from_millis(1);
 const RISE: f32 = 2.5;
-const FADE_IN: f32 = 0.6;
-const FADE_OUT: f32 = 0.22;
+const FADE: f64 = 0.7;
+const LONGEST_FRAME: f64 = 0.1;
+const PAUSE: f64 = 0.5;
+const SHARES: f32 = 4095.0;
 
 #[derive(Clone)]
 pub struct RenderChunk {
     pub id: u64,
     pub mesh: Arc<PackedMesh>,
-    pub fade_in: bool,
+    pub area: Option<Area>,
 }
 
 struct GpuChunk {
@@ -28,10 +31,10 @@ struct GpuChunk {
     ordered: Vec<Range<u32>>,
     sorted_from: [f64; 3],
     hidden: u64,
+    veiled: Vec<(usize, f32)>,
     bounds: ([f64; 3], [f64; 3]),
-    shown_at: Option<Instant>,
-    left_at: Option<Instant>,
-    seen: u64,
+    show: Show,
+    rises: bool,
 }
 
 pub(super) struct Placed {
@@ -39,7 +42,9 @@ pub(super) struct Placed {
     pub(super) slot: u32,
     pub(super) distance: f64,
     pub(super) visible: bool,
-    pub(super) settled: bool,
+    pub(super) solid: bool,
+    settled: bool,
+    part: Option<usize>,
     hidden: u64,
     bounds: ([f64; 3], [f64; 3]),
 }
@@ -101,7 +106,7 @@ pub(super) struct Chunks {
     blocks: Arena,
     commands: Vec<[u32; 5]>,
     command_buffer: Option<wgpu::Buffer>,
-    stamp: u64,
+    clock: f64,
     indices: wgpu::Buffer,
     index_quads: u32,
     instances: wgpu::Buffer,
@@ -181,18 +186,8 @@ fn back_to_front(mesh: &PackedMesh, ranges: &[Range<u32>], eye: [f64; 3]) -> Vec
         .collect()
 }
 
-impl GpuChunk {
-    fn fade(&self, now: Instant, animated: bool) -> f32 {
-        if !animated {
-            return if self.left_at.is_some() { 0.0 } else { 1.0 };
-        }
-        let since = |at: Instant| now.duration_since(at).as_secs_f32();
-        let shown = self.shown_at.map_or(1.0, |at| since(at) / FADE_IN);
-        let gone = self
-            .left_at
-            .map_or(0.0, |at| (since(at) - FADE_IN) / FADE_OUT);
-        shown.min(1.0) * (1.0 - gone.clamp(0.0, 1.0))
-    }
+fn packed([from, to]: [f32; 2]) -> f32 {
+    (from * SHARES).round() * (SHARES + 1.0) + (to * SHARES).round()
 }
 
 impl Chunks {
@@ -203,7 +198,7 @@ impl Chunks {
             blocks: Arena::new("chunk blocks", size_of::<BlockVertex>(), usage),
             commands: Vec::new(),
             command_buffer: None,
-            stamp: 0,
+            clock: 0.0,
             indices: quad_indices(device, quads),
             index_quads: quads,
             instances: instance_buffer(device, room),
@@ -227,30 +222,49 @@ impl Chunks {
         chunks: &[RenderChunk],
         view: &FrameGlobals,
     ) -> Activity {
-        let now = Instant::now();
+        let started = Instant::now();
         let mut activity = Activity::default();
-        self.stamp += 1;
+        let passed = view.time - self.clock;
+        self.clock = view.time;
+        for live in self.live.values_mut() {
+            live.show.wanted = false;
+        }
         let mut waiting = Vec::new();
         for chunk in chunks {
-            match self.live.get_mut(&chunk.id) {
-                Some(live) => {
-                    live.seen = self.stamp;
-                    live.left_at = None;
-                    if !Arc::ptr_eq(&live.mesh, &chunk.mesh) {
-                        waiting.push(chunk);
-                    }
-                }
-                None => waiting.push(chunk),
+            let known = self.live.get_mut(&chunk.id).is_some_and(|live| {
+                live.show.wanted = true;
+                Arc::ptr_eq(&live.mesh, &chunk.mesh)
+            });
+            if !known {
+                waiting.push(chunk);
             }
         }
+        if passed > PAUSE && waiting.len() == chunks.len() {
+            for (_, old) in self.live.drain() {
+                self.blocks.release(old.blocks);
+            }
+        }
+        let beneath: FxHashSet<u64> = if waiting.is_empty() {
+            FxHashSet::default()
+        } else {
+            let shown = self.live.values();
+            let shown = shown.filter(|live| live.show.share()[1] > 0.0);
+            shown
+                .flat_map(|live| live.mesh.sections.iter().map(|part| part.hidden_by))
+                .collect()
+        };
         let eye = view.camera.eye;
         waiting.sort_by_cached_key(|chunk| {
             let mesh = &chunk.mesh;
             distance_to_box(eye, world_box(mesh, mesh.bounds_min, mesh.bounds_max)) as u64
         });
+        let mut absent = Vec::new();
         for (index, chunk) in waiting.iter().enumerate() {
-            if index >= UPLOADS_PER_FRAME || index > 0 && now.elapsed() > UPLOAD_TIME {
+            if index >= UPLOADS_PER_FRAME || index > 0 && started.elapsed() > UPLOAD_TIME {
                 activity.queued = waiting.len() - index;
+                let rest = waiting[index..].iter();
+                let rest = rest.filter(|chunk| !self.live.contains_key(&chunk.id));
+                absent = rest.filter_map(|chunk| chunk.area).collect();
                 break;
             }
             let quads = (chunk.mesh.blocks.len() / 4) as u32;
@@ -258,12 +272,15 @@ impl Chunks {
                 self.index_quads = quads.next_power_of_two();
                 self.indices = quad_indices(device, self.index_quads);
             }
-            let shown_at = match self.live.remove(&chunk.id) {
+            let (show, rises) = match self.live.remove(&chunk.id) {
                 Some(old) => {
                     self.blocks.release(old.blocks);
-                    old.shown_at
+                    (old.show, old.rises)
                 }
-                None => chunk.fade_in.then_some(now),
+                None => {
+                    let rises = chunk.area.is_none() && !beneath.contains(&chunk.id);
+                    (Show::new(chunk.area), rises)
+                }
             };
             let mesh = chunk.mesh.clone();
             let fresh = GpuChunk {
@@ -274,34 +291,33 @@ impl Chunks {
                 ordered: Vec::new(),
                 sorted_from: [f64::INFINITY; 3],
                 hidden: 0,
+                veiled: Vec::new(),
                 bounds: world_box(&mesh, mesh.bounds_min, mesh.bounds_max),
-                shown_at,
-                left_at: None,
-                seen: self.stamp,
+                show,
+                rises,
                 mesh,
             };
             activity.uploaded += 1;
             activity.uploaded_bytes += chunk.mesh.byte_size() as u64;
             self.live.insert(chunk.id, fresh);
         }
-        let mut gone = Vec::new();
-        for (id, live) in &mut self.live {
-            if live.seen == self.stamp || live.left_at.is_none() && activity.queued > 0 {
-                continue;
-            }
-            live.left_at.get_or_insert(now);
-            if live.fade(now, view.chunk_animation) <= 0.0 {
-                gone.push(*id);
-            }
-        }
+        let passed = if view.chunk_animation {
+            (passed.clamp(0.0, LONGEST_FRAME) / FADE) as f32
+        } else {
+            1.0
+        };
+        let shows = self.live.values_mut().map(|live| &mut live.show);
+        let turned = swap::step(&mut shows.collect::<Vec<_>>(), &absent, passed);
+        let gone = self.live.iter().filter(|(_, live)| live.show.gone());
+        let gone: Vec<u64> = gone.map(|(id, _)| *id).collect();
         for old in gone.iter().filter_map(|id| self.live.remove(id)) {
             self.blocks.release(old.blocks);
         }
-        if activity.uploaded > 0 || !gone.is_empty() {
+        if activity.uploaded > 0 || turned || !gone.is_empty() {
             self.generation += 1;
         }
         self.uploaded_total += activity.uploaded;
-        activity.upload_ms = now.elapsed().as_secs_f32() * 1000.0;
+        activity.upload_ms = started.elapsed().as_secs_f32() * 1000.0;
         activity
     }
 
@@ -313,40 +329,56 @@ impl Chunks {
         frame: &Frame,
         activity: &mut Activity,
     ) {
-        let now = Instant::now();
         self.places.clear();
         self.placed.clear();
         self.commands.clear();
         if self.covered_at != Some(self.generation) {
-            self.cover(now, view.chunk_animation);
+            self.cover();
         }
+        let eye = view.camera.eye;
         for (id, chunk) in &self.live {
-            let mesh = &chunk.mesh;
-            let fade = chunk.fade(now, view.chunk_animation);
-            let bounds = chunk.bounds;
-            let shown =
-                chunk.hidden == 0 || chunk.hidden.count_ones() as usize != mesh.sections.len();
-            let remaining = 1.0 - fade;
-            let rise = if chunk.left_at.is_some() {
-                0.0
+            activity.moving += usize::from(!chunk.show.settled());
+            let (mesh, [from, to]) = (&chunk.mesh, chunk.show.share());
+            let sections =
+                (0..mesh.sections.len().min(MOST_SECTIONS)).fold(0, |all, at| all | 1 << at);
+            let rise = if chunk.rises {
+                (1.0 - to).powi(3) * RISE
             } else {
-                remaining * remaining * remaining * RISE
+                0.0
             };
-            let offset = |i: usize| (mesh.origin[i] - frame.anchor[i]) as f32;
-            let distance = distance_to_box(view.camera.eye, bounds);
-            let within = distance <= view.far;
-            self.placed.push(Placed {
-                id: *id,
-                slot: self.places.len() as u32,
-                distance,
-                visible: fade > 0.0 && shown && within && frame.sees(bounds.0, bounds.1),
-                settled: fade >= 1.0,
-                hidden: chunk.hidden,
-                bounds,
-            });
-            activity.moving += usize::from(fade < 1.0 || chunk.left_at.is_some());
-            self.places
-                .push([offset(0), offset(1) - rise, offset(2), fade]);
+            let offset = |axis: usize| (mesh.origin[axis] - frame.anchor[axis]) as f32;
+            let mut put = |[from, to]: [f32; 2], part, hidden: u64, bounds| {
+                if to <= from {
+                    return;
+                }
+                let distance = distance_to_box(eye, bounds);
+                let sight = distance <= view.far && frame.sees(bounds.0, bounds.1);
+                self.placed.push(Placed {
+                    id: *id,
+                    slot: self.places.len() as u32,
+                    distance,
+                    visible: sight && (hidden == 0 || hidden != sections),
+                    solid: swap::is_solid([from, to]),
+                    settled: [from, to] == [0.0, 1.0],
+                    part,
+                    hidden,
+                    bounds,
+                });
+                let place = [offset(0), offset(1) - rise, offset(2)];
+                self.places
+                    .push([place[0], place[1], place[2], packed([from, to])]);
+            };
+            let veiled = chunk
+                .veiled
+                .iter()
+                .fold(0, |mask, (part, _)| mask | 1 << part);
+            put([from, to], None, chunk.hidden | veiled, chunk.bounds);
+            for (part, above) in &chunk.veiled {
+                let share = [from, to].map(|at| above + (1.0 - above) * at);
+                let section = &mesh.sections[*part];
+                let bounds = world_box(mesh, section.low, section.high);
+                put(share, Some(*part), sections & !(1 << part), bounds);
+            }
         }
         if activity.moving > 0 {
             self.covered_at = None;
@@ -362,40 +394,45 @@ impl Chunks {
 
     pub(super) fn herds(&self) -> impl Iterator<Item = (&PackedMesh, [f32; 4])> {
         self.placed.iter().filter_map(|placed| {
-            let mesh = &*self.live[&placed.id].mesh;
-            let place = self.places[placed.slot as usize];
-            (!mesh.mobs.is_empty() && place[3] > 0.0).then_some((mesh, place))
+            let chunk = &self.live[&placed.id];
+            let [x, y, z, _] = self.places[placed.slot as usize];
+            let [from, to] = chunk.show.share();
+            (!chunk.mesh.mobs.is_empty()).then_some((&*chunk.mesh, [x, y, z, to - from]))
         })
     }
 
-    fn cover(&mut self, now: Instant, animated: bool) {
-        let settled = |id: u64| {
-            let chunk = self.live.get(&id);
-            chunk.is_some_and(|chunk| chunk.left_at.is_none() && chunk.fade(now, animated) >= 1.0)
+    fn cover(&mut self) {
+        let above = |id: u64| {
+            let near = self.live.get(&id).filter(|_| id != 0);
+            near.map_or(0.0, |near| near.show.share()[1])
         };
-        let covered: Vec<(u64, u64)> = self
-            .live
-            .iter()
-            .filter_map(|(id, chunk)| {
-                let parts = chunk.mesh.sections.iter().take(64).enumerate();
-                let hidden = parts
-                    .filter(|(_, part)| part.hidden_by != 0 && settled(part.hidden_by))
-                    .fold(0, |mask, (index, _)| mask | 1 << index);
-                (hidden != chunk.hidden).then_some((*id, hidden))
-            })
-            .collect();
-        self.generation += u64::from(!covered.is_empty());
-        self.covered_at = Some(self.generation);
-        for (id, hidden) in covered {
-            if let Some(chunk) = self.live.get_mut(&id) {
-                chunk.hidden = hidden;
+        let mut covered = Vec::new();
+        for (id, chunk) in &self.live {
+            let (mut hidden, mut veiled) = (0, Vec::new());
+            for (index, part) in chunk.mesh.sections.iter().take(MOST_SECTIONS).enumerate() {
+                match above(part.hidden_by) {
+                    0.0 => {}
+                    1.0 => hidden |= 1 << index,
+                    share => veiled.push((index, share)),
+                }
+            }
+            if hidden != chunk.hidden || veiled != chunk.veiled {
+                covered.push((*id, hidden, veiled));
             }
         }
+        for (id, hidden, veiled) in covered {
+            if let Some(chunk) = self.live.get_mut(&id) {
+                self.generation += u64::from(chunk.hidden != hidden);
+                (chunk.hidden, chunk.veiled) = (hidden, veiled);
+            }
+        }
+        self.covered_at = Some(self.generation);
     }
 
     pub(super) fn water_level(&self, eye: [f64; 3]) -> Option<f64> {
         let mut levels: Vec<(f64, f64)> = Vec::new();
-        for placed in self.placed.iter().filter(|placed| placed.visible) {
+        let whole = |placed: &&Placed| placed.visible && placed.part.is_none();
+        for placed in self.placed.iter().filter(whole) {
             let mesh = &self.live[&placed.id].mesh;
             let level = mesh.origin[1] + f64::from(mesh.water_level[0]);
             if mesh.water_level[1] == 0.0 || level > eye[1] - 0.05 {
@@ -422,7 +459,8 @@ impl Chunks {
         let started = Instant::now();
         let eye = view.camera.eye;
         let mut sorted = 0;
-        for placed in self.placed.iter().filter(|placed| placed.visible) {
+        let whole = |placed: &&Placed| placed.visible && placed.part.is_none();
+        for placed in self.placed.iter().filter(whole) {
             let Some(chunk) = self.live.get_mut(&placed.id) else {
                 continue;
             };
@@ -481,13 +519,13 @@ impl Chunks {
     pub(super) fn lists<const N: usize>(
         &mut self,
         wanted: [(Layer, Option<bool>); N],
-        in_view: bool,
+        drawn: impl Fn(&Placed) -> bool,
         viewer: Viewer,
         accept: impl Fn([f64; 3], [f64; 3]) -> bool,
     ) -> [Batch; N] {
         let mut lists = wanted.map(|_| Commands::default());
         for placed in &self.placed {
-            if in_view && !placed.visible || !accept(placed.bounds.0, placed.bounds.1) {
+            if !drawn(placed) || !accept(placed.bounds.0, placed.bounds.1) {
                 continue;
             }
             let chunk = &self.live[&placed.id];
@@ -582,10 +620,22 @@ impl Chunks {
         batch.triangles
     }
 
-    pub(super) fn draw_see_through(&self, pass: &mut wgpu::RenderPass<'_>) -> u64 {
+    pub(super) fn draw_see_through(&self, pass: &mut wgpu::RenderPass<'_>, water: bool) -> u64 {
         let mut drawn = 0;
         for placed in self.placed.iter().rev().filter(|placed| placed.visible) {
             let chunk = &self.live[&placed.id];
+            if let Some(part) = placed.part {
+                let [start, count] = chunk.mesh.sections[part].water;
+                if let Some(spot) = chunk.blocks.as_ref().filter(|_| water && count > 0) {
+                    let base = (spot.quads.start * 4) as i32;
+                    let quads = start * 6..(start + count) * 6;
+                    pass.set_vertex_buffer(0, self.blocks.buffer(spot.page).slice(..));
+                    pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(quads, base, placed.slot..placed.slot + 1);
+                    drawn += u64::from(count) * 2;
+                }
+                continue;
+            }
             let count: u32 = chunk
                 .ordered
                 .iter()

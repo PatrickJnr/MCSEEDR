@@ -34,6 +34,8 @@ struct Globals {
     water: vec4<f32>,
     weather: vec4<f32>,
     effects: vec4<f32>,
+    past: mat4x4<f32>,
+    steady: vec4<f32>,
 };
 
 override EFFECTS: bool = true;
@@ -71,6 +73,16 @@ fn luma(c: vec3<f32>) -> f32 {
 
 fn pixel_noise(pixel: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(pixel, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+fn grain(pixel: vec2<f32>) -> f32 {
+    var at = fract(pixel.xyx * 0.1031);
+    at = at + dot(at, at.yzx + 33.33);
+    return fract((at.x + at.y) * at.z);
+}
+
+fn rolling_noise(pixel: vec2<f32>) -> f32 {
+    return fract(pixel_noise(pixel) + globals.time.w);
 }
 
 fn hash_cell(p: vec2<f32>) -> vec2<f32> {
@@ -124,7 +136,8 @@ fn view_ray(rel: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(delta / distance, distance);
 }
 
-fn screen_ray(ndc: vec2<f32>) -> vec3<f32> {
+fn screen_ray(shifted: vec2<f32>) -> vec3<f32> {
+    let ndc = shifted - globals.steady.xy;
     if (is_ortho()) {
         let level = normalize(vec3<f32>(globals.forward.x + 1e-4, 0.0, globals.forward.z));
         return normalize(level + vec3<f32>(0.0, ndc.y * 0.7 + 0.45, 0.0));
@@ -177,7 +190,7 @@ fn sprite(uv: vec2<f32>) -> vec4<f32> {
 fn sprite_texel(texel: vec2<f32>, raw_dx: vec2<f32>, raw_dy: vec2<f32>) -> vec4<f32> {
     let size = vec2<f32>(textureDimensions(atlas));
     let longest = max(max(length(raw_dx), length(raw_dy)), 1e-5);
-    let shrink = min(1.0, 14.0 / longest);
+    let shrink = min(select(1.0, 0.8, EFFECTS), 14.0 / longest);
     let dx = raw_dx * shrink;
     let dy = raw_dy * shrink;
     let width = max(sqrt(dx * dx + dy * dy), vec2<f32>(1e-5));
@@ -185,8 +198,23 @@ fn sprite_texel(texel: vec2<f32>, raw_dx: vec2<f32>, raw_dy: vec2<f32>) -> vec4<
 }
 
 fn cover_mask(coverage: f32, pixel: vec2<f32>) -> u32 {
-    let count = u32(clamp(floor(coverage * 4.0 + pixel_noise(pixel)), 0.0, 4.0));
+    let count = u32(clamp(floor(coverage * 4.0 + rolling_noise(pixel)), 0.0, 4.0));
     return 0xfu >> (4u - count);
+}
+
+fn share_of(place: f32) -> vec2<f32> {
+    let start = floor(place / 4096.0);
+    return vec2<f32>(start, place - start * 4096.0) / 4095.0;
+}
+
+fn share_size(place: f32) -> f32 {
+    let share = share_of(place);
+    return share.y - share.x;
+}
+
+fn share_mask(place: f32, pixel: vec2<f32>) -> u32 {
+    let share = share_of(place);
+    return cover_mask(share.y, pixel) & ~cover_mask(share.x, pixel);
 }
 
 fn screen_corner(index: u32) -> vec2<f32> {
