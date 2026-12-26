@@ -87,7 +87,15 @@ $portable = "$upload/MCSEEDR-windows-x64-portable.zip"
 Move-Item "$releases/GrimTech.MCSEEDR-win-Portable.zip" $portable
 
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-$archive = [IO.Compression.ZipFile]::Open($portable, 'Update')
+$archive = $null
+for ($try = 1; -not $archive; $try++) {
+    try {
+        $archive = [IO.Compression.ZipFile]::Open($portable, 'Update')
+    } catch {
+        if ($try -eq 30) { throw }
+        Start-Sleep -Seconds 1
+    }
+}
 try {
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$stage/README.txt", 'README.txt')
     $names = @($archive.Entries | ForEach-Object { $_.FullName })
