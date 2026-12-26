@@ -4,7 +4,7 @@ use egui::RichText;
 
 const GPU_SAMPLES: usize = 180;
 const RECENT_LIMIT: usize = 12;
-const FIRST_WORLD: (&str, &str) = ("dasboot", "26.3");
+const FIRST_SEED: &str = "dasboot";
 pub(super) const HOME_PAGE: &str = "https://github.com/PatrickJnr/MCSEEDR";
 
 pub(super) struct VersionAssets {
@@ -34,7 +34,8 @@ pub(super) enum Picked {
 }
 
 pub(super) fn first_world() -> (String, String) {
-    (FIRST_WORLD.0.to_string(), FIRST_WORLD.1.to_string())
+    let version = default_version(Edition::Java);
+    (FIRST_SEED.to_string(), version.id.to_string())
 }
 
 fn watch_settings(ctx: egui::Context) -> mpsc::Receiver<()> {
