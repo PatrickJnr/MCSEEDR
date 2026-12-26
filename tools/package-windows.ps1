@@ -4,48 +4,106 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
+$env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
+$env:DOTNET_NOLOGO = '1'
+$env:MCSEEDR_TEST_FEED = $null
+
+if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
+    throw 'The installer is made with Velopack, which needs the .NET SDK 8 or newer. Get it from https://dotnet.microsoft.com/download'
+}
+if ([IO.File]::ReadAllText("$root/Cargo.toml") -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'workspace version not found' }
+$version = $Matches[1]
+$tag = "v$version"
+$released = git rev-parse -q --verify "refs/tags/$tag^{commit}"
+if ($released -and $released -ne (git rev-parse HEAD)) {
+    throw "$tag is already tagged at another commit. Raise the version in Cargo.toml and add it to CHANGELOG.md first."
+}
+$changes = [IO.File]::ReadAllText("$root/CHANGELOG.md")
+$section = [regex]::Match($changes, "(?ms)^## $([regex]::Escape($version))(?![\w.])[^\r\n]*\r?\n(.*?)(?=^## |\z)")
+if (-not $section.Success) { throw "CHANGELOG.md has no section for $version" }
+
 if (-not $SkipBuild) {
     cargo build --workspace --release
     if ($LASTEXITCODE -ne 0) { throw 'cargo build --workspace --release failed' }
 }
-$cargo = Get-Content (Join-Path $root 'Cargo.toml') -Raw
-if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'workspace version not found' }
-$version = $Matches[1]
-$stage = Join-Path $root "target/package/MCSEEDR-$version-windows-x64"
+
+$stage = "$root/target/package/$tag"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 $files = @(
-    @{ Source = 'target/release/mcseedr-ui.exe'; Name = 'mcseedr-ui.exe' },
-    @{ Source = 'target/release/mcseedr.exe'; Name = 'mcseedr.exe' },
-    @{ Source = 'native/dxc/x64/dxcompiler.dll'; Name = 'dxcompiler.dll' },
-    @{ Source = 'tools/package/README.txt'; Name = 'README.txt' },
-    @{ Source = 'LICENSE'; Name = 'LICENSE' },
-    @{ Source = 'THIRD_PARTY_NOTICES.md'; Name = 'THIRD_PARTY_NOTICES.md' }
+    'target/release/mcseedr-ui.exe',
+    'target/release/mcseedr.exe',
+    'native/dxc/x64/dxcompiler.dll',
+    'tools/package/README.txt',
+    'LICENSE',
+    'THIRD_PARTY_NOTICES.md'
 )
 foreach ($file in $files) {
-    $source = Join-Path $root $file.Source
-    if (-not (Test-Path $source)) { throw "missing package input $($file.Source)" }
-    Copy-Item $source (Join-Path $stage $file.Name)
+    if (-not (Test-Path $file)) { throw "missing package input $file" }
+    Copy-Item $file $stage
 }
-$dist = Join-Path $root 'dist'
-New-Item -ItemType Directory -Path $dist -Force | Out-Null
-$zip = Join-Path $dist "MCSEEDR-$version-windows-x64.zip"
-Get-ChildItem -Path $dist -Force | Where-Object { $_.FullName -ne $zip } | Remove-Item -Recurse -Force
-if (Test-Path $zip) { Remove-Item $zip -Force }
-Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
-$expectedNames = @('mcseedr-ui.exe', 'mcseedr.exe', 'dxcompiler.dll', 'README.txt', 'LICENSE', 'THIRD_PARTY_NOTICES.md') | Sort-Object
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+$program = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage/mcseedr-ui.exe"))
+if (-not $program.Contains('https://github.com/PatrickJnr/MCSEEDR/releases')) {
+    throw 'mcseedr-ui.exe does not look for updates in the official place'
+}
+
+$releases = "$root/dist/releases"
+$upload = "$root/dist/$tag"
+$notes = "$root/dist/notes-$tag.md"
+New-Item -ItemType Directory -Path $releases -Force | Out-Null
+if (Test-Path $upload) { Remove-Item $upload -Recurse -Force }
+New-Item -ItemType Directory -Path $upload | Out-Null
+[IO.File]::WriteAllText($notes, $section.Groups[1].Value.Trim() + "`n")
+
+dotnet tool restore
+if ($LASTEXITCODE -ne 0) { throw 'dotnet tool restore failed' }
+$options = @(
+    '--packId', 'GrimTech.MCSEEDR',
+    '--packVersion', $version,
+    '--packDir', $stage,
+    '--mainExe', 'mcseedr-ui.exe',
+    '--packTitle', 'MCSEEDR',
+    '--packAuthors', 'GrimTech',
+    '--runtime', 'win-x64',
+    '--icon', 'assets/branding/icon/mcseedr-icon.ico',
+    '--releaseNotes', $notes,
+    '--outputDir', $releases
+)
+dotnet vpk --skip-updates --yes --legacyConsole pack @options
+if ($LASTEXITCODE -ne 0) { throw 'vpk pack failed' }
+
+$assets = ([IO.File]::ReadAllText("$releases/releases.win.json") | ConvertFrom-Json).Assets
+if ($assets[0].Version -ne $version) {
+    throw "dist/releases already holds $($assets[0].Version), which is higher than $version"
+}
+foreach ($asset in $assets | Where-Object { $_.Version -eq $version }) {
+    $package = "$releases/$($asset.FileName)"
+    if ((Get-FileHash $package -Algorithm SHA256).Hash -ne $asset.SHA256) { throw "$package does not match its hash in the feed" }
+    Copy-Item $package $upload
+}
+Copy-Item "$releases/releases.win.json" $upload
+Move-Item "$releases/GrimTech.MCSEEDR-win-Setup.exe" "$upload/MCSEEDR-windows-x64-setup.exe"
+$portable = "$upload/MCSEEDR-windows-x64-portable.zip"
+Move-Item "$releases/GrimTech.MCSEEDR-win-Portable.zip" $portable
+
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$archive = [IO.Compression.ZipFile]::Open($portable, 'Update')
 try {
-    $actualNames = @($archive.Entries | ForEach-Object { $_.FullName } | Sort-Object)
-    if (Compare-Object $expectedNames $actualNames) { throw "archive contents mismatch: $($actualNames -join ', ')" }
+    [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$stage/README.txt", 'README.txt')
+    $names = @($archive.Entries | ForEach-Object { $_.FullName })
 } finally {
     $archive.Dispose()
 }
-$leftover = @(Get-ChildItem -Path $dist -Force | Where-Object { $_.Name -ne (Split-Path -Leaf $zip) })
-if ($leftover.Count -gt 0) { throw "dist contains extra files: $($leftover.Name -join ', ')" }
-$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
-$size = (Get-Item $zip).Length
-Write-Output "package: $zip"
-Write-Output "size: $size bytes"
-Write-Output "sha256: $hash"
+$expected = @('.portable', 'MCSEEDR.exe', 'Update.exe', 'README.txt', 'current/sq.version')
+$expected += $files | ForEach-Object { 'current/' + (Split-Path -Leaf $_) }
+if (Compare-Object $expected $names) { throw "the portable zip holds other files than expected: $($names -join ', ')" }
+
+Write-Output ''
+Write-Output "MCSEEDR $version is packed in dist\$tag. All of these files belong to the release:"
+Get-ChildItem $upload | ForEach-Object {
+    $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    '{0,6:N1} MB  {1}  {2}' -f ($_.Length / 1MB), $hash, $_.Name
+}
+Write-Output ''
+if ($section.Value -match 'not released yet') { Write-Output "CHANGELOG.md still says that $version is not released yet." }
+Write-Output 'Nothing has been published. Test the update with tools\test-update.ps1, then follow docs\RELEASING.md.'

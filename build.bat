@@ -22,6 +22,6 @@ if not errorlevel 1 set "shell=pwsh"
 %shell% -NoProfile -ExecutionPolicy Bypass -File "tools\package-windows.ps1"
 set "code=%errorlevel%"
 :done
-if "%code%"=="0" (echo Build finished. The zip is in the dist folder.) else echo Build failed with code %code%.
+if "%code%"=="0" (echo Build finished. The setup, the portable zip and the update files are in the dist folder.) else echo Build failed with code %code%.
 if /i not "%~1"=="/nopause" pause
 exit /b %code%
