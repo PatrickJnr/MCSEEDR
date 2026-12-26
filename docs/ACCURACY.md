@@ -61,6 +61,6 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Maps of other versions**
 
-- Java before 1.18 and Bedrock have biome maps. Structure positions come from Cubiomes and are candidates, not confirmed buildings. Bedrock 1.16 and 1.17 are listed but have no data.
+- Java before 1.18 and Bedrock have biome maps. Structure positions come from Cubiomes and are candidates, not confirmed buildings. Bedrock 1.16 and 1.17 have slime chunks only.
 
 [VERSION_SUPPORT.md](VERSION_SUPPORT.md) shows what each version offers.

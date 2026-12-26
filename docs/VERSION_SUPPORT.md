@@ -99,8 +99,8 @@ These builds were tried, with 27 places in three dimensions each:
 
 | Version | Backend | Biomes | Terrain | Heightmaps | Caves | Structures | Structure viability | Features | Overworld | Nether | End | Slime chunks | Spawn | Block rendering |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Bedrock 1.16 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
-| Bedrock 1.17 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported |
+| Bedrock 1.16 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.17 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
 | Bedrock 1.18 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
 | Bedrock 1.19 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
 | Bedrock 1.20 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |

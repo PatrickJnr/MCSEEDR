@@ -657,8 +657,15 @@ impl McseedrApp {
     }
 
     pub(super) fn biome_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        if self.chart.atlas.source().is_none() {
-            empty_state(ui, icons::TREE, "Open a world first.");
+        let missing = match self.chart.atlas.source() {
+            None => Some("Open a world first."),
+            Some(source) if source.only_slime() => {
+                Some("The biomes of this version are not known.")
+            }
+            Some(_) => None,
+        };
+        if let Some(missing) = missing {
+            empty_state(ui, icons::TREE, missing);
             return;
         }
         self.learn_biomes(ctx);

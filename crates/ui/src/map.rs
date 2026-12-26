@@ -22,6 +22,7 @@ const PAINTS_PER_FRAME: u32 = 40;
 const FADE_SECONDS: f32 = 0.18;
 const VOID: i16 = i16::MIN;
 const VOID_COLOR: [u8; 3] = [14, 10, 24];
+const BLANK: [u8; 3] = [52, 57, 66];
 const FLAT: u8 = 128;
 const TOP: usize = 2;
 const CONTOUR_STEP: i16 = 8;
@@ -224,6 +225,10 @@ impl Source {
         }
     }
 
+    pub(super) fn only_slime(&self) -> bool {
+        matches!(self, Self::Classic(classic) if classic.only_slime())
+    }
+
     fn tile(&self, (level, x, z): TileKey) -> Result<MapTile, String> {
         let step = 1 << level;
         let min = [x, z].map(|at| at * CELLS * step - step);
@@ -247,6 +252,7 @@ impl Source {
                     name: biome.name,
                 })
                 .collect()),
+            Self::Classic(classic) if classic.only_slime() => Ok(Vec::new()),
             Self::Classic(_) => {
                 let mut found = FxHashSet::default();
                 for level in [5, 8] {
@@ -477,7 +483,14 @@ impl Classic {
         Some(heights.collect())
     }
 
+    fn only_slime(&self) -> bool {
+        !self.version.capability(Aspect::Biomes).is_supported()
+    }
+
     fn tile(&self, min: [i32; 2], step: i32) -> Result<MapTile, String> {
+        if self.only_slime() {
+            return Ok(MapTile::blank());
+        }
         let ids = self.biome_ids(min, SIDE, step)?;
         let heights = self.heights(min, step);
         let mut biomes = Biomes::new();
@@ -601,6 +614,20 @@ impl Classic {
 }
 
 impl MapTile {
+    fn blank() -> Self {
+        let biome = BiomeTone {
+            name: "unknown biome".to_string(),
+            color: BLANK,
+        };
+        Self {
+            land: vec![BLANK; AREA],
+            shade: vec![FLAT; AREA],
+            height: vec![VOID; AREA],
+            biome: vec![0; AREA],
+            biomes: vec![biome],
+        }
+    }
+
     fn paint(&self, (level, x, z): TileKey, paint: &Paint, source: &Source) -> egui::ColorImage {
         let step = 1 << level;
         let min = [x, z].map(|at| at * CELLS * step - step);
@@ -608,7 +635,7 @@ impl MapTile {
             .only
             .as_ref()
             .map(|name| self.biomes.iter().position(|biome| biome.name == *name));
-        let slime = paint.slime && step <= 8;
+        let slime = (paint.slime || source.only_slime()) && step <= 8;
         let mut slime_chunks: FxHashMap<(i32, i32), bool> = FxHashMap::default();
         let band = |index: usize| self.height[index].div_euclid(CONTOUR_STEP);
         let pixels = (0..AREA).map(|index| {
@@ -1113,5 +1140,22 @@ mod tests {
             let slime = is_bedrock_slime_chunk(x.div_euclid(16), z.div_euclid(16));
             assert_eq!(plain.pixels()[index] != slimy.pixels()[index], slime);
         }
+    }
+
+    #[test]
+    fn versions_without_biomes_show_their_slime_chunks() {
+        let version = find(Edition::Bedrock, "1.16").expect("version");
+        let seed = Seed::parse(Edition::Bedrock, "-99").expect("seed");
+        let source = Source::classic(version, seed, Dimension::Overworld);
+        let tile = source.tile((0, 0, 0)).expect("tile");
+        let shown = tile.paint((0, 0, 0), &Paint::default(), &source);
+        let [r, g, b] = BLANK;
+        for (index, pixel) in shown.pixels().iter().enumerate() {
+            let [x, z] = [index as i32 % SIDE, index as i32 / SIDE].map(|cell| cell - 1);
+            let slime = is_bedrock_slime_chunk(x.div_euclid(16), z.div_euclid(16));
+            assert_eq!(*pixel != Color32::from_rgb(r, g, b), slime);
+        }
+        assert!(source.biome_names().expect("names").is_empty());
+        assert!(source.sites([0, 0]).expect("sites").is_empty());
     }
 }

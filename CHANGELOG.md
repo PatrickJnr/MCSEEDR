@@ -49,7 +49,7 @@
 
 ### Maps
 
-- Biomes, structures and slime chunks for Java from Beta 1.7, biomes and slime chunks for Bedrock 1.18 to 1.21.
+- Biomes, structures and slime chunks for Java from Beta 1.7, biomes and slime chunks for Bedrock 1.18 to 1.21, slime chunks for Bedrock 1.16 and 1.17.
 
 ### Command line
 

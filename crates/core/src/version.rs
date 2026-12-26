@@ -143,15 +143,15 @@ impl CapabilitySet {
     }
 }
 
-const fn unsupported_caps() -> CapabilitySet {
+const fn bedrock_slime_caps() -> CapabilitySet {
     CapabilitySet::all(CapabilityLevel::Unsupported)
+        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
 }
 
 const fn bedrock_biomes_caps() -> CapabilitySet {
-    CapabilitySet::all(CapabilityLevel::Unsupported)
+    bedrock_slime_caps()
         .with(Aspect::Biomes, CapabilityLevel::Compatible)
         .with(Aspect::Overworld, CapabilityLevel::Compatible)
-        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
 }
 
 const fn cubiomes_caps(nether: bool, end: bool, modern_viability: bool) -> CapabilitySet {
@@ -283,8 +283,8 @@ macro_rules! bedrock_pending {
             label: $label,
             backend: "none",
             backend_key: None,
-            notes: "Pre-1.18 Bedrock uses a different biome generator and 32-bit seeds; no Bedrock backend is enabled for this version.",
-            capabilities: unsupported_caps(),
+            notes: "Slime chunks only. Bedrock before 1.18 uses an older biome generator and 32-bit seeds, and no available library reproduces it.",
+            capabilities: bedrock_slime_caps(),
         }
     };
 }
@@ -814,13 +814,10 @@ mod tests {
         for id in ["1.16", "1.17"] {
             let entry = find(Edition::Bedrock, id).unwrap();
             assert_eq!(entry.backend, "none");
-            assert!(
-                entry
-                    .capabilities
-                    .levels()
-                    .iter()
-                    .all(|level| *level == CapabilityLevel::Unsupported)
-            );
+            for aspect in ALL_ASPECTS {
+                let known = entry.capability(aspect).is_supported();
+                assert_eq!(known, aspect == Aspect::SlimeChunks, "{id} {aspect:?}");
+            }
         }
         for id in ["1.18", "1.19", "1.20", "1.21"] {
             let entry = find(Edition::Bedrock, id).unwrap();

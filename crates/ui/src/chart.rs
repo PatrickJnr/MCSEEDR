@@ -937,7 +937,9 @@ impl McseedrApp {
             let tip = "A line for every 8 blocks of height";
             toggle(ui, &mut self.prefs.map_contours, "Height lines", tip);
         }
-        if self.dimension == Dimension::Overworld {
+        let source = self.chart.atlas.source();
+        let always = source.is_some_and(|source| source.only_slime());
+        if self.dimension == Dimension::Overworld && !always {
             let tip = "Chunks where slimes appear underground. Zoom in to see them.";
             toggle(ui, &mut self.prefs.map_slime, "Slime chunks", tip);
         }
