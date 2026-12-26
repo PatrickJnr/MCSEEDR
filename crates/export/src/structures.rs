@@ -1,7 +1,8 @@
 use crate::{default_jars_dir, server_jar_ready};
 use chunker_data::McVersion;
 use mcseedr_core::{
-    Aspect, Dimension, Edition, Seed, StructureKind, VersionEntry, default_cache_dir, find,
+    Aspect, CANDIDATE, Dimension, Edition, STRUCTURE_START, Seed, StructureKind, VersionEntry,
+    default_cache_dir, find,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, is_structure_supported, structure_config, structure_pos,
@@ -76,7 +77,7 @@ pub fn structure_rows_for_saved_seed(
                     x: site.x,
                     z: site.z,
                     distance: site.distance,
-                    status: "jar structure start",
+                    status: STRUCTURE_START,
                 });
             }
         }
@@ -117,7 +118,7 @@ pub fn structure_rows_for_saved_seed(
                     x: position.x,
                     z: position.z,
                     distance,
-                    status: "ring-viable",
+                    status: CANDIDATE,
                 });
                 found += 1;
             }
@@ -213,7 +214,7 @@ pub fn structure_rows_for_saved_seed(
                         x: position.x,
                         z: position.z,
                         distance,
-                        status: "biome-viable",
+                        status: CANDIDATE,
                     });
                 }
             }

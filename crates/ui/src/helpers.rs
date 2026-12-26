@@ -263,7 +263,7 @@ pub(super) fn search_structures(
         let status = if kind.is_world_spawn() {
             "jar world spawn"
         } else {
-            "jar structure start"
+            STRUCTURE_START
         };
         let rows = sites
             .into_iter()
@@ -327,7 +327,7 @@ pub(super) fn search_structures(
                 y: None,
                 z: position.z,
                 distance,
-                status: "ring-viable",
+                status: CANDIDATE,
             });
         }
         rows.sort_by(|a, b| {
@@ -396,7 +396,7 @@ pub(super) fn search_structures(
                     y: None,
                     z: position.z,
                     distance,
-                    status: "biome-viable",
+                    status: CANDIDATE,
                 });
             }
         }

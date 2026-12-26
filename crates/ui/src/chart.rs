@@ -26,6 +26,16 @@ pub(super) struct Mark {
     pub(super) y: Option<f64>,
     pub(super) z: f64,
     pub(super) found: bool,
+    pub(super) guess: bool,
+}
+
+impl Mark {
+    fn label(&self) -> String {
+        match self.guess {
+            true => format!("{}  ·  candidate", self.name),
+            false => self.name.clone(),
+        }
+    }
 }
 
 pub(super) struct Here {
@@ -296,6 +306,13 @@ impl Chart {
             let ring = Stroke::new(1.5, c_accent());
             painter.rect_stroke(back, radius, ring, egui::StrokeKind::Outside);
         }
+        if mark.guess {
+            let edge = back.expand(1.0);
+            let mut path = vec![edge.left_top(), edge.right_top()];
+            path.extend([edge.right_bottom(), edge.left_bottom(), edge.left_top()]);
+            let stroke = Stroke::new(1.0, Color32::from_white_alpha(190));
+            painter.extend(egui::Shape::dashed_line(&path, stroke, 3.0, 2.5));
+        }
         let sign = |icon: &str, color: Color32| {
             let font = FontId::proportional(size);
             painter.text(at, Align2::CENTER_CENTER, icon, font, color);
@@ -453,6 +470,7 @@ impl McseedrApp {
     }
 
     pub(super) fn marks(&self, sites: Vec<&map::Site>) -> Vec<Mark> {
+        let guess = !self.has_terrain();
         let shown = |kind: StructureKind| !self.prefs.map_hidden.contains(&kind);
         let sites = sites
             .into_iter()
@@ -464,6 +482,7 @@ impl McseedrApp {
                 y: site.y.map(|y| y as f64),
                 z: site.z as f64 + 0.5,
                 found: false,
+                guess,
             });
         let places = self.own_places().map(|place| Mark {
             look: Look::Place,
@@ -472,6 +491,7 @@ impl McseedrApp {
             y: Some(place.y),
             z: place.z,
             found: false,
+            guess: false,
         });
         let mut marks: Vec<Mark> = sites.collect();
         marks.extend(self.search.marks(self.dimension));
@@ -574,14 +594,19 @@ impl McseedrApp {
         }
         if let Some((mark, at)) = hovered {
             self.chart.draw_mark(&painter, mark, *at, 21.0);
-            draw_label(&painter, *at, &mark.name);
+            draw_label(&painter, *at, &mark.label());
+        }
+        let corner = pos2(rect.right() - 18.0, rect.bottom() - 56.0);
+        let told = !self.shell.hidden() || self.shell.exposed();
+        if told && marks.iter().any(|(mark, _)| mark.guess) {
+            let text = "Dashed icons are candidates, not confirmed";
+            draw_pill(&painter, corner, Align2::RIGHT_BOTTOM, text, c_text());
         }
         if !self.shell.hidden() {
             draw_scale(&painter, rect, view);
             if self.prefs.map_sites && !near {
-                let at = pos2(rect.right() - 18.0, rect.bottom() - 56.0);
                 let text = "Zoom in to see structures";
-                draw_pill(&painter, at, Align2::RIGHT_BOTTOM, text, c_muted());
+                draw_pill(&painter, corner, Align2::RIGHT_BOTTOM, text, c_muted());
             }
         }
         self.chart.under = pointer.map(|pointer| view.to_world(rect, pointer));
@@ -604,6 +629,7 @@ impl McseedrApp {
                     y: None,
                     z,
                     found: false,
+                    guess: false,
                 },
                 |(mark, _)| mark.clone(),
             ));
@@ -661,6 +687,9 @@ impl McseedrApp {
                 .size(12.0)
                 .color(c_accent()),
         );
+        if mark.guess {
+            note(ui, CANDIDATE);
+        }
         ui.add_space(4.0);
         let mut done = false;
         if self.has_terrain() && menu_item(ui, icons::CUBE, "Go there in 3D", "", false) {
@@ -894,6 +923,9 @@ impl McseedrApp {
             };
             note(ui, text);
             return;
+        }
+        if !self.has_terrain() {
+            note(ui, CANDIDATE_NOTE);
         }
         ui.horizontal(|ui| {
             if btn("Show all").small().clicked(ui) {

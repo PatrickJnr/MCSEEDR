@@ -3,7 +3,7 @@ use crate::{
     structure_pos,
 };
 use crossbeam_channel::{Receiver, SendTimeoutError, Sender, bounded};
-use mcseedr_core::{Aspect, Dimension, Seed, StructureKind, VersionEntry};
+use mcseedr_core::{Aspect, CANDIDATE, Dimension, Seed, StructureKind, VersionEntry};
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -342,7 +342,7 @@ impl SeedWorker {
                         x: position.x,
                         z: position.z,
                         distance,
-                        status: "biome-viable",
+                        status: CANDIDATE,
                     });
                 }
             }

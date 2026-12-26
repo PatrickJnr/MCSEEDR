@@ -58,8 +58,9 @@ use egui_phosphor::regular as icons;
 use mcseedr_core::cache as cache_data;
 use mcseedr_core::version::ALL_ASPECTS;
 use mcseedr_core::{
-    Aspect, CapabilityLevel, ChunkPos, Dimension, Edition, Seed, StructureKind, VersionEntry,
-    default_cache_dir, default_version, find, for_edition, jar_version_ids, snapshot_release,
+    Aspect, CANDIDATE, CANDIDATE_NOTE, CapabilityLevel, ChunkPos, Dimension, Edition,
+    STRUCTURE_START, Seed, StructureKind, VersionEntry, default_cache_dir, default_version, find,
+    for_edition, jar_version_ids, snapshot_release,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, SeedSearchEvent, SeedSearchHandle, SeedSearchRequest,

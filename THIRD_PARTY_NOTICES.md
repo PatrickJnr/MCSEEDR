@@ -6,7 +6,7 @@ MCSEEDR is not affiliated with Mojang or Microsoft. No Minecraft files are part 
 
 ## Vendored Cubiomes
 
-The C sources and tables under `native/cubiomes` come from the xpple Cubiomes fork (`https://github.com/xpple/cubiomes`) of Cubiomes (`https://github.com/Cubitect/cubiomes`), snapshot commit `c46948910da94c7a1cd4747ac1db78474dc1a531`. Small MSVC portability fixes were applied to `rng.h`, `finders.c` and `terrainnoise.c`. The upstream license is preserved at `native/cubiomes/LICENSE` and reproduced here:
+The C sources and tables under `native/cubiomes` come from the xpple Cubiomes fork (`https://github.com/xpple/cubiomes`) of Cubiomes (`https://github.com/Cubitect/cubiomes`), snapshot commit `c46948910da94c7a1cd4747ac1db78474dc1a531`. Small MSVC portability fixes were applied to `rng.h`, `finders.c` and `terrainnoise.c`. In `finders.c` the check for End cities of Java 1.13 to 1.18 uses the 32-bit arithmetic of the game. The upstream license is preserved at `native/cubiomes/LICENSE` and reproduced here:
 
 ```text
 MIT License

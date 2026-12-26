@@ -154,19 +154,15 @@ const fn bedrock_biomes_caps() -> CapabilitySet {
         .with(Aspect::Overworld, CapabilityLevel::Compatible)
 }
 
-const fn cubiomes_caps(nether: bool, end: bool, modern_viability: bool) -> CapabilitySet {
+const fn cubiomes_caps(nether: bool, end: bool) -> CapabilitySet {
     let mut caps = CapabilitySet::all(CapabilityLevel::Unsupported)
         .with(Aspect::Biomes, CapabilityLevel::Compatible)
         .with(Aspect::Terrain, CapabilityLevel::Approximate)
         .with(Aspect::Structures, CapabilityLevel::Compatible)
         .with(Aspect::Overworld, CapabilityLevel::Compatible)
         .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
-        .with(Aspect::Spawn, CapabilityLevel::Approximate);
-    caps = if modern_viability {
-        caps.with(Aspect::StructureViability, CapabilityLevel::Approximate)
-    } else {
-        caps.with(Aspect::StructureViability, CapabilityLevel::Compatible)
-    };
+        .with(Aspect::Spawn, CapabilityLevel::Approximate)
+        .with(Aspect::StructureViability, CapabilityLevel::Approximate);
     if nether {
         caps = caps.with(Aspect::Nether, CapabilityLevel::Compatible);
     }
@@ -248,7 +244,7 @@ impl VersionEntry {
 const CUBIOMES_NOTE: &str = "Biomes, version-appropriate structure search, slime chunks, rough spawn and Approximate surface-height relief maps from Cubiomes. No block terrain, caves, features or block rendering.";
 
 macro_rules! cubiomes {
-    ($id:literal, $label:literal, $key:literal, $nether:literal, $end:literal, $modern:literal) => {
+    ($id:literal, $label:literal, $key:literal, $nether:literal, $end:literal) => {
         VersionEntry {
             id: $id,
             edition: Edition::Java,
@@ -256,7 +252,7 @@ macro_rules! cubiomes {
             backend: "cubiomes",
             backend_key: Some($key),
             notes: CUBIOMES_NOTE,
-            capabilities: cubiomes_caps($nether, $end, $modern),
+            capabilities: cubiomes_caps($nether, $end),
         }
     };
 }
@@ -290,27 +286,27 @@ macro_rules! bedrock_pending {
 }
 
 pub static VERSIONS: &[VersionEntry] = &[
-    cubiomes!("b1.7", "Beta 1.7", "Beta 1.7", false, false, false),
-    cubiomes!("b1.8", "Beta 1.8", "Beta 1.8", false, false, false),
-    cubiomes!("1.0", "1.0", "1.0", false, false, false),
-    cubiomes!("1.1", "1.1", "1.1", false, false, false),
-    cubiomes!("1.2", "1.2 (1.2.5)", "1.2", false, false, false),
-    cubiomes!("1.3", "1.3 (1.3.2)", "1.3", false, false, false),
-    cubiomes!("1.4", "1.4 (1.4.7)", "1.4", false, false, false),
-    cubiomes!("1.5", "1.5 (1.5.2)", "1.5", false, false, false),
-    cubiomes!("1.6", "1.6 (1.6.4)", "1.6", false, false, false),
-    cubiomes!("1.7", "1.7 (1.7.10)", "1.7", false, false, false),
-    cubiomes!("1.8", "1.8 (1.8.9)", "1.8", false, false, false),
-    cubiomes!("1.9", "1.9 (1.9.4)", "1.9", false, true, false),
-    cubiomes!("1.10", "1.10 (1.10.2)", "1.10", false, true, false),
-    cubiomes!("1.11", "1.11 (1.11.2)", "1.11", false, true, false),
-    cubiomes!("1.12", "1.12 (1.12.2)", "1.12", false, true, false),
-    cubiomes!("1.13", "1.13 (1.13.2)", "1.13", false, true, false),
-    cubiomes!("1.14", "1.14 (1.14.4)", "1.14", false, true, false),
-    cubiomes!("1.15", "1.15 (1.15.2)", "1.15", false, true, false),
-    cubiomes!("1.16.1", "1.16.1", "1.16.1", true, true, false),
-    cubiomes!("1.16", "1.16 (1.16.5)", "1.16", true, true, false),
-    cubiomes!("1.17", "1.17 (1.17.1)", "1.17", true, true, false),
+    cubiomes!("b1.7", "Beta 1.7", "Beta 1.7", false, false),
+    cubiomes!("b1.8", "Beta 1.8", "Beta 1.8", false, false),
+    cubiomes!("1.0", "1.0", "1.0", false, false),
+    cubiomes!("1.1", "1.1", "1.1", false, false),
+    cubiomes!("1.2", "1.2 (1.2.5)", "1.2", false, false),
+    cubiomes!("1.3", "1.3 (1.3.2)", "1.3", false, false),
+    cubiomes!("1.4", "1.4 (1.4.7)", "1.4", false, false),
+    cubiomes!("1.5", "1.5 (1.5.2)", "1.5", false, false),
+    cubiomes!("1.6", "1.6 (1.6.4)", "1.6", false, false),
+    cubiomes!("1.7", "1.7 (1.7.10)", "1.7", false, false),
+    cubiomes!("1.8", "1.8 (1.8.9)", "1.8", false, false),
+    cubiomes!("1.9", "1.9 (1.9.4)", "1.9", false, true),
+    cubiomes!("1.10", "1.10 (1.10.2)", "1.10", false, true),
+    cubiomes!("1.11", "1.11 (1.11.2)", "1.11", false, true),
+    cubiomes!("1.12", "1.12 (1.12.2)", "1.12", false, true),
+    cubiomes!("1.13", "1.13 (1.13.2)", "1.13", false, true),
+    cubiomes!("1.14", "1.14 (1.14.4)", "1.14", false, true),
+    cubiomes!("1.15", "1.15 (1.15.2)", "1.15", false, true),
+    cubiomes!("1.16.1", "1.16.1", "1.16.1", true, true),
+    cubiomes!("1.16", "1.16 (1.16.5)", "1.16", true, true),
+    cubiomes!("1.17", "1.17 (1.17.1)", "1.17", true, true),
     VersionEntry {
         id: "1.18",
         edition: Edition::Java,

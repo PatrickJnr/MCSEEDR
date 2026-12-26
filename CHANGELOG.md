@@ -54,6 +54,8 @@
 ### Maps
 
 - Biomes, structures and slime chunks for Java from Beta 1.7, biomes and slime chunks for Bedrock 1.18 to 1.21, slime chunks for Bedrock 1.16 and 1.17.
+- Structures of map-only versions are marked as candidates, not confirmed: dashed icons in the app, a status in the command line and in exports.
+- End cities, desert pyramids and jungle temples are only listed where the ground carries them. The seed search no longer reports the many that the game never builds.
 
 ### Command line
 

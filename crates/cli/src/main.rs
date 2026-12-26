@@ -2,9 +2,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::McVersion;
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use mcseedr_core::{
-    Aspect, BiomeId, DEFAULT_JAVA_VERSION, Dimension, Edition, Seed, StructureKind, VersionEntry,
-    VoxelSource, default_cache_dir, find, for_edition, is_bedrock_slime_chunk, is_slime_chunk,
-    jar_version_ids, matrix_markdown, snapshot_release,
+    Aspect, BiomeId, CANDIDATE, CANDIDATE_NOTE, DEFAULT_JAVA_VERSION, Dimension, Edition, Seed,
+    StructureKind, VersionEntry, VoxelSource, default_cache_dir, find, for_edition,
+    is_bedrock_slime_chunk, is_slime_chunk, jar_version_ids, matrix_markdown, snapshot_release,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest, biome_color,
@@ -1520,7 +1520,7 @@ fn cmd_structures(
                 "x": position.x,
                 "z": position.z,
                 "distance": (distance * 10.0).round() / 10.0,
-                "status": "ring-viable",
+                "status": CANDIDATE,
                 "index": rows.len() + 1,
             }));
         }
@@ -1534,7 +1534,7 @@ fn cmd_structures(
                     "dimension": "overworld",
                     "first_estimate": {"x": estimate.x, "z": estimate.z},
                     "results": rows,
-                    "note": "Stronghold positions come from the ring algorithm with biome checks. Not block-confirmed.",
+                    "note": CANDIDATE_NOTE,
                 }))?
             );
         } else {
@@ -1542,14 +1542,14 @@ fn cmd_structures(
             println!("first estimate: ({}, {})", estimate.x, estimate.z);
             for (index, row) in rows.iter().enumerate() {
                 println!(
-                    "  #{:<3} ({:>8}, {:>8})  {:>8.1} blocks  status: ring-viable",
+                    "  #{:<3} ({:>8}, {:>8})  {:>8.1} blocks  {CANDIDATE}",
                     index + 1,
                     row["x"].as_i64().unwrap_or_default(),
                     row["z"].as_i64().unwrap_or_default(),
                     row["distance"].as_f64().unwrap_or_default()
                 );
             }
-            println!("note: strongholds are not block-confirmed by this command");
+            println!("note: {CANDIDATE_NOTE}");
         }
         return Ok(());
     }
@@ -1624,11 +1624,7 @@ fn cmd_structures(
                     distance,
                     rx32,
                     rz32,
-                    if attempts_only {
-                        "attempt"
-                    } else {
-                        "biome-viable"
-                    },
+                    if attempts_only { "attempt" } else { CANDIDATE },
                 ));
             }
         }
@@ -1640,8 +1636,10 @@ fn cmd_structures(
             .then(a.1.cmp(&b.1))
     });
     found.truncate(limit);
-    let modern_approx = version.capability(Aspect::StructureViability)
-        == mcseedr_core::CapabilityLevel::Approximate;
+    let note = match attempts_only {
+        true => "These are the places the game tries. Most of them fail.",
+        false => CANDIDATE_NOTE,
+    };
     if json {
         let rows: Vec<serde_json::Value> = found
             .iter()
@@ -1665,9 +1663,8 @@ fn cmd_structures(
                 "dimension": config.dimension.id(),
                 "center": {"x": center_x, "z": center_z},
                 "radius": radius,
-                "viability_level": if attempts_only { "attempt" } else if modern_approx { "Approximate" } else { "Compatible" },
                 "results": rows,
-                "note": "biome-viable is a Cubiomes biome check, not block confirmation. Some height-dependent structures can still fail.",
+                "note": note,
             }))?
         );
     } else {
@@ -1682,20 +1679,11 @@ fn cmd_structures(
         );
         for (index, (x, z, distance, rx, rz, status)) in found.iter().enumerate() {
             println!(
-                "  #{:<3} ({x:>8}, {z:>8})  {distance:>8.1} blocks  {status:<12}  region ({rx}, {rz})",
+                "  #{:<3} ({x:>8}, {z:>8})  {distance:>8.1} blocks  {status}  region ({rx}, {rz})",
                 index + 1
             );
         }
-        println!(
-            "viability level: {}",
-            if attempts_only {
-                "attempt only"
-            } else if modern_approx {
-                "Approximate (biome check; height checks may fail in 1.18+)"
-            } else {
-                "Compatible (biome check)"
-            }
-        );
+        println!("note: {note}");
     }
     Ok(())
 }
@@ -1768,6 +1756,12 @@ fn cmd_search(
         bail!("search failed: {message}");
     }
     let summary = summary.ok_or_else(|| anyhow!("search worker stopped before finishing"))?;
+    let note = match version.backend {
+        "chunker-worldgen" => {
+            "These are candidates: place and biome fit. The structures command confirms them."
+        }
+        _ => CANDIDATE_NOTE,
+    };
     let per_second = if summary.elapsed_ms > 0.0 {
         summary.searched as f64 * 1000.0 / summary.elapsed_ms
     } else {
@@ -1806,7 +1800,7 @@ fn cmd_search(
                 "elapsed_ms": (summary.elapsed_ms * 10.0).round() / 10.0,
                 "seeds_per_second": (per_second * 10.0).round() / 10.0,
                 "results": results,
-                "note": "Structure positions come from the Cubiomes structure finder and biome viability checks, not block confirmation.",
+                "note": note,
             }))?
         );
     } else {
@@ -1837,6 +1831,7 @@ fn cmd_search(
                 ""
             }
         );
+        println!("note: {note}");
     }
     Ok(())
 }

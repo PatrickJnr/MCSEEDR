@@ -21,7 +21,7 @@ pub use particle::{Particle, SPECK_FILES, Speck, Spray};
 pub use paths::default_cache_dir;
 pub use seed::{Seed, SeedError, SeedSource, java_string_hash};
 pub use slime::{is_bedrock_slime_chunk, is_slime_chunk};
-pub use structure::{StructureConfig, StructureKind};
+pub use structure::{CANDIDATE, CANDIDATE_NOTE, STRUCTURE_START, StructureConfig, StructureKind};
 pub use version::{
     ASPECT_COUNT, Aspect, CapabilityLevel, CapabilitySet, DEFAULT_JAVA_VERSION, VERSIONS,
     VersionEntry, default_version, find, for_edition, jar_version_ids, manifest_id,

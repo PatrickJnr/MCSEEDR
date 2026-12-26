@@ -790,6 +790,26 @@ mod tests {
     }
 
     #[test]
+    fn end_cities_and_temples_need_their_ground() {
+        use StructureKind::{DesertPyramid, EndCity, JungleTemple};
+        let stands = |id: &str, kind: StructureKind, seed: i64, x: i32, z: i32| {
+            let version = entry(id);
+            let dimension = structure_config(version, kind).unwrap().unwrap().dimension;
+            let seed = Seed::from_signed(seed);
+            let generator = CubiomesGenerator::new(version, dimension, seed, GenFlags::NONE);
+            generator.unwrap().structure_viable(kind, x, z).unwrap()
+        };
+        assert!(stands("1.18", EndCity, 11, 3600, 3600));
+        assert!(!stands("1.18", EndCity, 11, 3920, 3584));
+        assert!(!stands("1.18", EndCity, 11, 1968, 5168));
+        assert!(stands("26.3", EndCity, 11, 1616, 112));
+        assert!(stands("26.3", JungleTemple, 2, 4128, 2304));
+        assert!(!stands("26.3", JungleTemple, 2, 3088, 2128));
+        assert!(!stands("26.3", JungleTemple, 5, -368, 3808));
+        assert!(stands("26.3", DesertPyramid, 11, 528, 128));
+    }
+
+    #[test]
     fn finds_spawn_strongholds_and_slime_chunks() {
         let version = entry("1.19.2");
         let seed = Seed::from_signed(3_055_141_959_546);

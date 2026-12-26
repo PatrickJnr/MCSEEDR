@@ -82,6 +82,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Maps of other versions**
 
-- Java before 1.18 and Bedrock have biome maps. Structure positions come from Cubiomes and are candidates, not confirmed buildings. Bedrock 1.16 and 1.17 have slime chunks only.
+- Java before 1.18 and Bedrock have biome maps, Bedrock 1.16 and 1.17 slime chunks only. Structures are listed for Java only. Their positions come from Cubiomes and are candidates, not confirmed buildings: place and biome fit, and for End cities the height of the island too, but MCSEEDR cannot build these versions to check the rest. Whether a village up to 1.13 grows large enough to stand is not checked, for example. The app marks candidates with dashed icons, the command line with the words "candidate, not confirmed".
+- The seed search uses Cubiomes for every version, because it is fast. It also checks the island under End cities and, from 1.18, the ground under desert pyramids and jungle temples. Open a result in 3D to see the building itself.
 
 [VERSION_SUPPORT.md](VERSION_SUPPORT.md) shows what each version offers.

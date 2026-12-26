@@ -2387,11 +2387,9 @@ int isViableEndCityTerrain(const Generator *g, const SurfaceNoise *sn,
     int legacy = en->mc <= MC_1_12;
 
     uint64_t cs;
-    if (legacy) {
+    if (en->mc <= MC_1_18) {
         // allow int overflow
         setSeed(&cs, (int32_t)(chunkX + chunkZ * 10387313U));
-    } else if (en->mc <= MC_1_18) {
-        setSeed(&cs, chunkX + chunkZ * 10387313ULL);
     } else {
         cs = chunkGenerateRnd(g->seed, chunkX, chunkZ);
     }

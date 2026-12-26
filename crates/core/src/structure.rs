@@ -260,6 +260,10 @@ impl FromStr for StructureKind {
     }
 }
 
+pub const STRUCTURE_START: &str = "jar structure start";
+pub const CANDIDATE: &str = "candidate, not confirmed";
+pub const CANDIDATE_NOTE: &str = "Structures of this version are candidates, not confirmed. Place and biome fit, but MCSEEDR cannot build this version to check.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StructureConfig {
     pub region_size: i32,

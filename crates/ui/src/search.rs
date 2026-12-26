@@ -108,7 +108,7 @@ fn near_sites(
 ) -> Result<Vec<StructureRow>, String> {
     let generator = world.generator()?;
     let dimension = world.dimension();
-    let status = "jar structure start";
+    let status = STRUCTURE_START;
     if let Some(kind) = kind {
         let sites = generator.find_structures(kind, center[0], center[1], radius, 0.0, KEPT);
         let sites = sites.map_err(|err| format!("{err:#}"))?.into_iter();
@@ -203,6 +203,7 @@ fn row_mark(row: &StructureRow) -> Mark {
         y: row.y.map(|y| y as f64),
         z: row.z as f64 + 0.5,
         found: true,
+        guess: row.status == CANDIDATE,
     }
 }
 
@@ -253,6 +254,7 @@ impl Search {
                 y: None,
                 z: hit.z as f64 + 0.5,
                 found: true,
+                guess: false,
             })
         });
         hits.chain(rows)
@@ -563,6 +565,9 @@ impl McseedrApp {
                 }
             });
         });
+        if self.search.rows.iter().any(|row| row.status == CANDIDATE) {
+            note(ui, CANDIDATE_NOTE);
+        }
         let mut go = None;
         let mut save = None;
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -800,6 +805,9 @@ impl McseedrApp {
             return;
         }
         note(ui, "Finds worlds that have a structure close to 0, 0.");
+        if !self.has_terrain() {
+            note(ui, CANDIDATE_NOTE);
+        }
         if !kinds.contains(&self.search.seed_kind) {
             self.search.seed_kind = kinds[0];
         }
