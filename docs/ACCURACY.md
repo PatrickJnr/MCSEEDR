@@ -28,7 +28,9 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Streams that run on from chunk to chunk in the 3D view: 6 areas of 14 by 14 chunks in the Overworld of 26.4.1, against one run over each whole area | 15,834 of 16,034 blocks of flowing water and lava identical. Of the others 191 are at four places where water meets lava and 9 beside plants of a neighbouring chunk |
 | Layout of the Overworld's biomes, built by the official classes of 26.1 to 26.4.1 in MCSEEDR's Java interpreter, against the tables of chunker | Identical |
 | Every file of the official 26.4.1 server against 26.4 | Same generator classes and world data. Only the version number inside the templates differs, so the 21 versions above stand for 26.4.1 too |
-| Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
+| Mojang's data generator of 1.19 against that of 1.19.2, and 1,600 chunks made by MCSEEDR from the files of either | Same block states and world generation files, same chunks down to their mobs and chests. So 1.19 stands for 1.19.2 |
+| 49 biomes of 1.19.2 at different heights in all dimensions against Cubiomes, which was written independently | Identical |
+| Fingerprints of 34 chunks from several versions and all dimensions | Guard against accidental changes |
 
 The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker gives a chunk full light while it is filled. Official chunks show that it is dark then, so MCSEEDR keeps it dark. This decides where mushrooms and crops can stand.
 

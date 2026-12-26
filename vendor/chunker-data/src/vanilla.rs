@@ -18,7 +18,7 @@ use crate::{Identifier, McVersion, PackSource};
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
 pub fn generated_worldgen_bytes(version: McVersion) -> Option<&'static [u8]> {
-    match version {
+    match version.release() {
         McVersion::V1_18_2 => Some(include_bytes!("../data/1.18.2/worldgen.zip").as_slice()),
         McVersion::V1_19 => Some(include_bytes!("../data/1.19/worldgen.zip").as_slice()),
         _ => None,
@@ -72,7 +72,7 @@ impl ServerJar {
         let Some(bytes) = generated_worldgen_bytes(self.version) else {
             return Ok(None);
         };
-        let label = match self.version {
+        let label = match self.version.release() {
             McVersion::V1_18_2 => "generated 1.18.2 worldgen tables",
             McVersion::V1_19 => "generated 1.19 worldgen tables",
             _ => return Ok(None),
@@ -123,7 +123,7 @@ fn inner_jar_for(bytes: Vec<u8>, version: McVersion) -> Option<Vec<u8>> {
             {
                 return Some(bytes);
             }
-            let server_manifest = matches!(version, McVersion::V1_18_2 | McVersion::V1_19)
+            let server_manifest = matches!(version.release(), McVersion::V1_18_2 | McVersion::V1_19)
                 && zip.by_name("META-INF/MANIFEST.MF").ok().is_some_and(|mut entry| {
                     let mut text = String::new();
                     entry.read_to_string(&mut text).is_ok()

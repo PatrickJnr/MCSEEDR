@@ -361,10 +361,7 @@ impl BiomeSource {
                     let preset_id = match preset {
                         Value::String(s) => {
                             let id = Identifier::parse(s).context("bad preset id")?;
-                            if matches!(
-                                reg.blocks.version,
-                                McVersion::V1_18_2 | McVersion::V1_19 | McVersion::V1_19_3
-                            ) {
+                            if reg.blocks.version < McVersion::V1_19_4 {
                                 id.as_str().to_owned()
                             } else {
                                 let file = reg.packs.require_json(

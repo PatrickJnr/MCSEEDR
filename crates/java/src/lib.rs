@@ -3898,6 +3898,12 @@ mod tests {
                 0xa51ad34bb1bab7cdu64,
             ),
             (
+                McVersion::V1_19_2,
+                "1.19.2",
+                0x234b254318338f52u64,
+                0xa51ad34bb1bab7cdu64,
+            ),
+            (
                 McVersion::V1_19_3,
                 "1.19.3",
                 0x234b254318338f52u64,
@@ -4049,7 +4055,7 @@ mod tests {
             let (min_y, max_y) = if name == "1.21.1" {
                 (36, 45)
             } else if [
-                "1.20.6", "1.20.4", "1.20.1", "1.19.4", "1.19.3", "1.19", "1.18.2",
+                "1.20.6", "1.20.4", "1.20.1", "1.19.4", "1.19.3", "1.19.2", "1.19", "1.18.2",
             ]
             .contains(&name)
             {
@@ -4088,7 +4094,7 @@ mod tests {
             }
             hash
         };
-        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 26] = [
+        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 34] = [
             (
                 "26.3",
                 McVersion::V26_3,
@@ -4286,6 +4292,78 @@ mod tests {
                 -1,
                 -1,
                 0x482916706a14658f,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "dasboot",
+                Dimension::Overworld,
+                0,
+                0,
+                0x8dd75facdf8e8d7b,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "dasboot",
+                Dimension::Overworld,
+                -47,
+                312,
+                0x81d8041f06b1df2e,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "12345",
+                Dimension::Nether,
+                0,
+                0,
+                0xdfbee76031431a45,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "12345",
+                Dimension::End,
+                0,
+                0,
+                0xcb6e78e4d3463555,
+            ),
+            (
+                "1.19.2",
+                McVersion::V1_19_2,
+                "dasboot",
+                Dimension::Overworld,
+                0,
+                0,
+                0x8dd75facdf8e8d7b,
+            ),
+            (
+                "1.19.2",
+                McVersion::V1_19_2,
+                "dasboot",
+                Dimension::Overworld,
+                -47,
+                312,
+                0x81d8041f06b1df2e,
+            ),
+            (
+                "1.19.2",
+                McVersion::V1_19_2,
+                "12345",
+                Dimension::Nether,
+                0,
+                0,
+                0xdfbee76031431a45,
+            ),
+            (
+                "1.19.2",
+                McVersion::V1_19_2,
+                "12345",
+                Dimension::End,
+                0,
+                0,
+                0xcb6e78e4d3463555,
             ),
             (
                 "1.18.2",

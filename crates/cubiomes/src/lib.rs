@@ -684,7 +684,6 @@ mod tests {
         let id = "1.19.2";
         {
             let version = entry(id);
-            assert_eq!(version.backend, "cubiomes");
             assert!(
                 mc_id_for_version(version).is_some(),
                 "missing table for {id}"

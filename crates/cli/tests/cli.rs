@@ -1,3 +1,4 @@
+use mcseedr_core::{Edition, find};
 use serde_json::Value;
 use std::process::{Command, Output};
 
@@ -69,6 +70,9 @@ fn biome_fixtures_match_cli_json() {
     let root: Value = serde_json::from_str(BIOME_VECTORS).unwrap();
     for vector in root["vectors"].as_array().unwrap() {
         let version = vector["version"].as_str().unwrap();
+        if find(Edition::Java, version).unwrap().backend != "cubiomes" {
+            continue;
+        }
         let seed = vector["seed"].as_str().unwrap();
         let dimension = vector["dimension"].as_str().unwrap();
         let x = vector["x"].as_i64().unwrap();
@@ -160,7 +164,7 @@ fn biome_maps_start_at_the_block_they_are_asked_for() {
 }
 
 #[test]
-fn bedrock_modern_biome_matches_java_profile() {
+fn bedrock_modern_biomes_come_from_the_overworld_model() {
     let bedrock: Value = serde_json::from_str(&run_ok(&[
         "biome",
         "--edition",
@@ -174,21 +178,10 @@ fn bedrock_modern_biome_matches_java_profile() {
         "0",
     ]))
     .unwrap();
-    let java: Value = serde_json::from_str(&run_ok(&[
-        "biome",
-        "--version",
-        "1.19.2",
-        "--seed",
-        "dasboot",
-        "--json",
-        "0",
-        "0",
-    ]))
-    .unwrap();
     assert_eq!(bedrock["edition"], "bedrock");
-    assert_eq!(bedrock["seed"], java["seed"]);
-    assert_eq!(bedrock["biome"], java["biome"]);
-    assert_eq!(bedrock["biome_id"], java["biome_id"]);
+    assert_eq!(bedrock["seed"], 1442317192);
+    assert_eq!(bedrock["biome"], "desert");
+    assert_eq!(bedrock["biome_id"], 2);
     let output = run(&args(&[
         "biome",
         "--edition",
@@ -323,7 +316,7 @@ fn export_all_exports_cubiomes_maps_without_downloading() {
     ]));
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("Export summary: 22 exported, 0 skipped, 22 failed"),
+        stdout.contains("Export summary: 21 exported, 0 skipped, 23 failed"),
         "stdout: {stdout}"
     );
     assert!(out.join("mcseedr-dasboot-b1.7.png").is_file());
@@ -338,6 +331,7 @@ fn export_all_exports_cubiomes_maps_without_downloading() {
     assert!(!out.join("mcseedr-dasboot-26.3.png").exists());
     assert!(stdout.contains("failed 1.18: the official 1.18 server jar"));
     assert!(stdout.contains("failed 1.19: the official 1.19 server jar"));
+    assert!(stdout.contains("failed 1.19.2: the official 1.19.2 server jar"));
     assert!(stdout.contains("failed 1.19.3: the official 1.19.3 server jar"));
     assert!(stdout.contains("failed 1.21.4: the official 1.21.4 server jar"));
     assert!(stdout.contains("failed 1.21.11: the official 1.21.11 server jar"));
@@ -473,7 +467,7 @@ fn saved_export_writes_png_and_manifest_for_saved_seeds() {
                 "name": "Autoplay favourite",
                 "seed": "dasboot",
                 "edition": "java",
-                "version": "1.19.2",
+                "version": "1.17.1",
                 "dimension": "overworld",
                 "position": [12.5, 70.0, -8.5]
             },

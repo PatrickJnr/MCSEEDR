@@ -69,9 +69,9 @@ These keys are worth knowing. **F1** lists all of them.
 
 | Edition | Versions | What you get |
 | --- | --- | --- |
-| Java | 1.18.2 to 26.4.1 (22 versions) | The whole world in 3D: terrain, caves, structures, plants and mobs |
+| Java | 1.18.2 to 26.4.1 (23 versions) | The whole world in 3D: terrain, caves, structures, plants and mobs |
 | Java | Snapshots, pre-releases and release candidates since 26.1 | The same in 3D, read with the generator of the release they lead to. The app lists what differs |
-| Java | Beta 1.7 to 1.17 and 1.19.2 (22 versions) | Biome map, structures, slime chunks |
+| Java | Beta 1.7 to 1.17 (21 versions) | Biome map, structures, slime chunks |
 | Bedrock | 1.18 to 1.21 | Biome map, slime chunks |
 
 [docs/VERSION_SUPPORT.md](docs/VERSION_SUPPORT.md) lists every version.

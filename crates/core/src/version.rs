@@ -329,7 +329,15 @@ pub static VERSIONS: &[VersionEntry] = &[
         notes: "Terrain, features and jar-derived structures via chunker-worldgen with a 1.19 block table generated from vanilla reports/blocks.json and data/1.19 tables. Structure pieces and templates are read from the official 1.19 server jar at runtime. Worldgen JSON tables are generated from official 1.19 server --reports output because the 1.19 server jar has no worldgen data files. The 1.19 biome preset has 7,593 parameter entries and 52 biomes. Legacy 1.19 density, feature and placement JSON is adapted by the vendored compatibility layer.",
         capabilities: chunker_1_21_4_caps(),
     },
-    cubiomes!("1.19.2", "1.19.2", "1.19.2", true, true, true),
+    VersionEntry {
+        id: "1.19.2",
+        edition: Edition::Java,
+        label: "1.19.2",
+        backend: "chunker-worldgen",
+        backend_key: Some("1.19.2"),
+        notes: "Worlds of 1.19.2 are those of 1.19: Mojang's data generator writes the same world generation tables and block states for both, and the generator classes are the same. Everything is read from the 1.19.2 jars.",
+        capabilities: chunker_1_21_4_caps(),
+    },
     VersionEntry {
         id: "1.19.3",
         edition: Edition::Java,
@@ -771,7 +779,7 @@ mod tests {
                 CapabilityLevel::Compatible
             );
         }
-        assert_eq!(count, 22);
+        assert_eq!(count, 21);
     }
 
     #[test]
@@ -939,9 +947,9 @@ mod tests {
     #[test]
     fn chunker_versions_claim_slime_chunks() {
         for id in [
-            "1.18", "1.19", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.1", "1.21.3",
-            "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10", "1.21.11",
-            "26.1", "26.2", "26.3", "26.4", "26.4.1",
+            "1.18", "1.19", "1.19.2", "1.19.3", "1.19.4", "1.20", "1.20.1", "1.20.4", "1.21.1",
+            "1.21.3", "1.21.4", "1.21.5", "1.21.6", "1.21.7", "1.21.8", "1.21.9", "1.21.10",
+            "1.21.11", "26.1", "26.2", "26.3", "26.4", "26.4.1",
         ] {
             let entry = find(Edition::Java, id).unwrap();
             assert_eq!(

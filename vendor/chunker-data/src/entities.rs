@@ -37,7 +37,7 @@ impl EntityTables {
     pub fn for_version(version: McVersion) -> Arc<EntityTables> {
         match version {
             McVersion::V1_18_2 => embedded_tables!("1.18.2"),
-            McVersion::V1_19 => embedded_tables!("1.19"),
+            McVersion::V1_19 | McVersion::V1_19_2 => embedded_tables!("1.19"),
             McVersion::V1_19_3 => embedded_tables!("1.19.3"),
             McVersion::V1_19_4 => embedded_tables!("1.19.4"),
             McVersion::V1_20_1 => embedded_tables!("1.20.1"),

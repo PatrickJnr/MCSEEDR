@@ -38,6 +38,7 @@ NON_STRUCTURES = ["geode", "dungeon", "ravine", "blue_ice_iceberg"]
 CHUNKER = [
     ("1.18", "1.18.2"),
     ("1.19", "1.19"),
+    ("1.19.2", "1.19.2"),
     ("1.19.3", "1.19.3"),
     ("1.19.4", "1.19.4"),
     ("1.20.1", "1.20.1"),
@@ -86,11 +87,12 @@ def expected_kinds(version_id, label):
     kinds = set(BASE_COMMON)
     if version_id != "1.18":
         kinds.add("ancient_city")
-    if version_id not in ("1.18", "1.19", "1.19.3", "1.19.4"):
+    if version_id not in ("1.18", "1.19", "1.19.2", "1.19.3", "1.19.4"):
         kinds.add("trail_ruins")
     if version_id not in (
         "1.18",
         "1.19",
+        "1.19.2",
         "1.19.3",
         "1.19.4",
         "1.20.1",

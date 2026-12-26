@@ -364,6 +364,7 @@ impl BlockRegistry {
         match version {
             McVersion::V1_18_2 => embedded_registry!(version, "1.18.2"),
             McVersion::V1_19 => embedded_registry!(version, "1.19"),
+            McVersion::V1_19_2 => embedded_registry!(version, "1.19"),
             McVersion::V1_19_3 => embedded_registry!(version, "1.19.3"),
             McVersion::V1_19_4 => embedded_registry!(version, "1.19.4"),
             McVersion::V1_20_1 => embedded_registry!(version, "1.20.1"),

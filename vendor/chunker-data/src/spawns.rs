@@ -69,7 +69,7 @@ impl SpawnTables {
     pub fn for_version(version: McVersion) -> Arc<SpawnTables> {
         match version {
             McVersion::V1_18_2 => embedded_spawns!("1.18.2"),
-            McVersion::V1_19 => embedded_spawns!("1.19"),
+            McVersion::V1_19 | McVersion::V1_19_2 => embedded_spawns!("1.19"),
             McVersion::V1_19_3 => embedded_spawns!("1.19.3"),
             McVersion::V1_19_4 => embedded_spawns!("1.19.4"),
             McVersion::V1_20_1 => embedded_spawns!("1.20.1"),

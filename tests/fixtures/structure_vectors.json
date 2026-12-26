@@ -1,51 +1,7 @@
 {
   "description": "Known Cubiomes structure outputs verified through the mcseedr CLI. Statuses are biome- or ring-viable, not block-confirmed.",
   "vectors": [
-    {
-      "version": "1.19.2",
-      "seed": "12345",
-      "kind": "village",
-      "radius": 1500,
-      "limit": 5,
-      "results": [
-        [
-          -144,
-          -832
-        ],
-        [
-          160,
-          880
-        ],
-        [
-          1200,
-          -368
-        ]
-      ]
-    },
-    {
-      "version": "1.19.2",
-      "seed": "3055141959546",
-      "kind": "stronghold",
-      "radius": 0,
-      "limit": 3,
-      "first_estimate": [
-        -1880,
-        312
-      ],
-      "results": [
-        [
-          -1820,
-          388
-        ],
-        [
-          900,
-          -2412
-        ],
-        [
-          1668,
-          2052
-        ]
-      ]
-    }
+    {"version": "1.17.1", "seed": "12345", "kind": "village", "radius": 1500, "limit": 5, "results": [[-688, 80], [-752, -416], [752, -464], [1056, 112], [-672, -880]]},
+    {"version": "1.17.1", "seed": "3055141959546", "kind": "stronghold", "radius": 0, "limit": 3, "first_estimate": [-1880, 312], "results": [[-1772, 404], [500, -1372], [1460, 1780]]}
   ]
 }

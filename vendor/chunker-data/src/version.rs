@@ -10,6 +10,7 @@ use std::fmt;
 pub enum McVersion {
     V1_18_2,
     V1_19,
+    V1_19_2,
     V1_19_3,
     V1_19_4,
     V1_20_1,
@@ -37,6 +38,7 @@ impl McVersion {
     pub const ALL: &'static [McVersion] = &[
         McVersion::V1_18_2,
         McVersion::V1_19,
+        McVersion::V1_19_2,
         McVersion::V1_19_3,
         McVersion::V1_19_4,
         McVersion::V1_20_1,
@@ -63,6 +65,7 @@ impl McVersion {
         match self {
             McVersion::V1_18_2 => "1.18.2",
             McVersion::V1_19 => "1.19",
+            McVersion::V1_19_2 => "1.19.2",
             McVersion::V1_19_3 => "1.19.3",
             McVersion::V1_19_4 => "1.19.4",
             McVersion::V1_20_1 => "1.20.1",
@@ -91,6 +94,7 @@ impl McVersion {
         match self {
             McVersion::V1_18_2 => 2975,
             McVersion::V1_19 => 3105,
+            McVersion::V1_19_2 => 3120,
             McVersion::V1_19_3 => 3218,
             McVersion::V1_19_4 => 3337,
             McVersion::V1_20_1 => 3465,
@@ -118,6 +122,7 @@ impl McVersion {
     /// release it fixes.
     pub fn release(self) -> McVersion {
         match self {
+            McVersion::V1_19_2 => McVersion::V1_19,
             McVersion::V26_4_1 => McVersion::V26_4,
             v => v,
         }

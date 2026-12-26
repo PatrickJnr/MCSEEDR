@@ -632,6 +632,30 @@ mod tests {
     }
 
     #[test]
+    fn biomes_agree_with_cubiomes_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("1.19.2").join("server-1.19.2.jar");
+        if !jar.exists() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V1_19_2, Some(&jar), false, None).unwrap();
+        let text = include_str!("../../../tests/fixtures/biome_vectors.json");
+        let root: serde_json::Value = serde_json::from_str(text).unwrap();
+        let vectors = root["vectors"].as_array().unwrap();
+        for vector in vectors.iter().filter(|row| row["version"] == "1.19.2") {
+            let word = |key: &str| vector[key].as_str().unwrap();
+            let [x, y, z] = ["x", "y", "z"].map(|key| vector[key].as_i64().unwrap() as i32);
+            let seed = Seed::parse(Edition::Java, word("seed")).unwrap();
+            let dimension = Dimension::parse(word("dimension")).unwrap();
+            let generator = data.generator(seed, dimension).unwrap();
+            let found = generator.biomes_at(&[[x, z]], Some(y), true)[0];
+            let name = format!("minecraft:{}", word("biome"));
+            assert_eq!(generator.biome(found).name, name, "{vector}");
+        }
+    }
+
+    #[test]
     fn crowns_need_half_of_a_cell() {
         let crown = |top| {
             Some(Crown {

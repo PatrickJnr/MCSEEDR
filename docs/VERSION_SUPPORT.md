@@ -45,7 +45,7 @@ mcseedr versions --edition bedrock --matrix
 | 1.17 (1.17.1) | cubiomes | Compatible | Approximate | Unsupported | Unsupported | Compatible | Compatible | Unsupported | Compatible | Compatible | Compatible | Compatible | Approximate | Unsupported |
 | 1.18.2 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 1.19 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
-| 1.19.2 | cubiomes | Compatible | Approximate | Unsupported | Unsupported | Compatible | Approximate | Unsupported | Compatible | Compatible | Compatible | Compatible | Approximate | Unsupported |
+| 1.19.2 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 1.19.3 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 1.19.4 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 1.20.1 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
