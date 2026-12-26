@@ -109,7 +109,7 @@ cargo run --release -p mcseedr-ui
 
 Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to check for updates. It sends nothing about you or your seeds unless you switch that on.
 
-Settings has a page named Privacy with two switches of that kind, both off: anonymous usage statistics, and a status on your Discord profile. It lists everything that would be sent, and so does the [privacy page](https://mcseedr.grimtech.co.uk/privacy/) of the website.
+Settings has a page named Privacy with two switches of that kind, both off: usage statistics under a random ID, and a status on your Discord profile. It lists everything that would be sent, and so does the [privacy page](https://mcseedr.grimtech.co.uk/privacy/) of the website.
 
 ## More
 

@@ -536,7 +536,7 @@ impl McseedrApp {
             toggle(
                 ui,
                 &mut self.prefs.telemetry,
-                "Send anonymous usage statistics",
+                "Send usage statistics",
                 "Shows the maker of MCSEEDR what is used and what needs care.",
             );
         });
@@ -553,8 +553,12 @@ impl McseedrApp {
         });
         note(
             ui,
-            "Both are off until you switch them on. This is sent while the first one is on:",
+            format!(
+                "Both are off until you switch them on. {}",
+                telemetry::YOUNG
+            ),
         );
+        note(ui, "This is sent while the first one is on:");
         facts(ui, &telemetry::SENT);
         ui.add(egui::Label::new(bold(telemetry::NEVER_SENT, 11.5)).wrap());
         note(ui, "This is what the server does with it:");
