@@ -1,6 +1,8 @@
 use crate::pool::{Pool, Work};
 use chunker_data::McVersion;
-use mcseedr_core::{AtlasImage, Cell, ChunkPos, Dimension, Seed, VoxelFluid, VoxelSource};
+use mcseedr_core::{
+    AtlasImage, Cell, ChunkPos, Dimension, Seed, Spray, TRAIT_SOLID, VoxelFluid, VoxelSource,
+};
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
     DEFAULT_CHUNK_CACHE_BYTES, Flowed, Java263Data, Java263Generator, Streams, chunk_cache_key,
@@ -788,7 +790,7 @@ impl Streamer {
         self.drawn.clone()
     }
 
-    fn inside(&self, x: i32, z: i32) -> Option<(&ChunkData, i32, i32)> {
+    pub fn inside(&self, x: i32, z: i32) -> Option<(&ChunkData, i32, i32)> {
         let at = (i64::from(x.div_euclid(16)), i64::from(z.div_euclid(16)));
         let chunk = self.chunks.get(&at)?;
         Some((chunk, x.rem_euclid(16), z.rem_euclid(16)))
@@ -797,6 +799,37 @@ impl Streamer {
     pub fn cell(&self, x: i32, y: i32, z: i32) -> Option<Cell> {
         let (chunk, x, z) = self.inside(x, z)?;
         chunk.cell(x, y, z)
+    }
+
+    pub fn light(&self, at: [i32; 3]) -> [u8; 2] {
+        let home = [at[0], at[2]].map(|side| i64::from(side.div_euclid(16)));
+        let chunk = self.meshes.get(&home.into());
+        chunk.map_or([15, 0], |chunk| chunk.mesh.light.at(at))
+    }
+
+    pub fn sprays(&self) -> Vec<([i32; 3], Spray, u8)> {
+        let chunks = self.meshes.values().map(|chunk| &chunk.mesh);
+        let mut found: Vec<_> = chunks
+            .flat_map(|mesh| {
+                let [home_x, _, home_z] = mesh.origin.map(|side| side as i32);
+                mesh.sprays.iter().map(move |spot| {
+                    let [x, y, z] = spot.at;
+                    ([home_x + x, y, home_z + z], spot.kind, spot.way)
+                })
+            })
+            .collect();
+        found.sort_unstable_by_key(|(at, ..)| *at);
+        found
+    }
+
+    pub fn rain_top(&self, x: i32, z: i32) -> Option<i32> {
+        const DEEPEST: i32 = 24;
+        let top = self.surface(f64::from(x), f64::from(z))? as i32;
+        let stops = |y: &i32| {
+            self.cell(x, *y, z)
+                .is_some_and(|cell| cell.has(TRAIT_SOLID) || cell.fluid != VoxelFluid::None)
+        };
+        Some((top - DEEPEST..top).rfind(stops).map_or(top, |y| y + 1))
     }
 
     pub fn is_water(&self, x: i32, y: i32, z: i32) -> bool {

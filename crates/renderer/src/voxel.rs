@@ -1,5 +1,5 @@
 use crate::actors::MobSpot;
-use crate::light::LightVolume;
+use crate::light::{ColumnLight, LightVolume};
 use crate::mesh::Vertex;
 use crate::terrain::Terrain;
 use mcseedr_core::{AtlasMapping, Spray, VoxelSource};
@@ -29,16 +29,14 @@ pub struct GpuChunkMesh {
     pub translucent: GpuMesh,
     pub mobs: Vec<MobSpot>,
     pub sprays: Vec<SpraySpot>,
+    pub light: ColumnLight,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SpraySpot {
-    pub at: [f32; 3],
+    pub at: [i32; 3],
     pub kind: Spray,
     pub way: u8,
-    pub drop: u8,
-    pub light: [f32; 2],
-    pub tint: [u8; 3],
 }
 
 impl GpuChunkMesh {
@@ -197,7 +195,7 @@ pub fn mesh_gpu_chunk(
         options.smooth_lighting,
     )
     .mesh(&mut mesh);
-    mesh.sprays.sort_by_key(|spot| (spot.kind as u8, spot.way));
+    mesh.light = light.columns();
     let seen = |height: f32| options.max_y.is_none_or(|top| height < (top + 1) as f32);
     let mobs = center.mobs().iter().filter(|mob| seen(mob.at[1]));
     mesh.mobs = mobs
@@ -459,12 +457,12 @@ mod tests {
             edge.map(|vertex| vertex.water[2]).fold(0.0, f32::max)
         };
         assert_eq!([foam(12.0), foam(11.0), foam(8.0)], [1.0, 0.5, 0.0]);
-        let splashes: Vec<_> = mesh
-            .sprays
-            .iter()
-            .map(|spot| (spot.kind, spot.way))
-            .collect();
-        assert_eq!(splashes, [(Spray::Waterfall, 2)]);
+        let foot = SpraySpot {
+            at: [7, 3, 12],
+            kind: Spray::Waterfall,
+            way: 2,
+        };
+        assert_eq!(mesh.sprays, [foot]);
     }
 
     #[test]

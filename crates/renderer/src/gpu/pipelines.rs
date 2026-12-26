@@ -131,7 +131,6 @@ pub(super) enum Pipe {
     Cloud,
     Speck,
     Fall,
-    Mote,
     Line,
     CastSolid,
     CastCutout,
@@ -148,7 +147,7 @@ pub(super) enum Pipe {
     Present,
 }
 
-const PIPES: [Pipe; 28] = [
+const PIPES: [Pipe; 27] = [
     Pipe::Solid,
     Pipe::Cutout,
     Pipe::Actor,
@@ -162,7 +161,6 @@ const PIPES: [Pipe; 28] = [
     Pipe::Cloud,
     Pipe::Speck,
     Pipe::Fall,
-    Pipe::Mote,
     Pipe::Line,
     Pipe::CastSolid,
     Pipe::CastCutout,
@@ -464,12 +462,6 @@ impl Pipelines {
             Pipe::Fall => Recipe {
                 vertex: "vs_fall",
                 fragment: Some("fs_fall"),
-                ..effect
-            },
-            Pipe::Mote => Recipe {
-                vertex: "vs_mote",
-                fragment: Some("fs_mote"),
-                buffers: &[],
                 ..effect
             },
             Pipe::Line => Recipe {

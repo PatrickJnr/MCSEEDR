@@ -17,7 +17,7 @@ pub use biome::{BiomeId, BiomeInfo};
 pub use coords::{ChunkPos, WorldPos};
 pub use dimension::Dimension;
 pub use edition::Edition;
-pub use particle::{SPECK_FILES, Speck, Spray};
+pub use particle::{Particle, SPECK_FILES, Speck, Spray};
 pub use paths::default_cache_dir;
 pub use seed::{Seed, SeedError, SeedSource, java_string_hash};
 pub use slime::{is_bedrock_slime_chunk, is_slime_chunk};
@@ -29,9 +29,9 @@ pub use version::{
 };
 pub use voxel::{
     ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_PAD, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasAnimation,
-    AtlasImage, AtlasMapping, BlockModel, BlockTraits, Cell, DetailTexture, FLUID_FALLING,
-    LodColumn, LodLayer, LodTile, ModelOffset, ModelOption, ModelQuad, NO_FACE, SHEET_BOTTOM,
-    SHEET_TOP, SKIP_VERTICAL_ONLY, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES,
-    TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid,
-    VoxelSource, atlas_source_texel,
+    AtlasImage, AtlasMapping, BlockModel, BlockTraits, Cell, DetailTexture, FACE_STEPS,
+    FLUID_FALLING, LodColumn, LodLayer, LodTile, ModelOffset, ModelOption, ModelQuad, NO_FACE,
+    SHEET_BOTTOM, SHEET_TOP, SKIP_VERTICAL_ONLY, TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION,
+    TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID, TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock,
+    VoxelFluid, VoxelSource, atlas_source_texel,
 };

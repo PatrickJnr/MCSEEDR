@@ -3,7 +3,7 @@ use crate::light::Lightmap;
 use crate::pack::FACINGS;
 use crate::water::WaterParams;
 use bytemuck::{Pod, Zeroable};
-use mcseedr_core::Dimension;
+use mcseedr_core::{Dimension, Particle};
 use std::sync::Arc;
 
 pub const CLOUD_BLOCKS_PER_SECOND: f32 = 0.6;
@@ -59,14 +59,6 @@ pub struct Line {
     pub width: f32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Motes {
-    pub color: [f32; 3],
-    pub size: f32,
-    pub drift: [f32; 3],
-    pub count: u32,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct AtlasPatch {
     pub at: [u32; 2],
@@ -107,8 +99,7 @@ pub struct FrameGlobals {
     pub rain: f32,
     pub rain_columns: Vec<RainColumn>,
     pub end_flash: [f32; 3],
-    pub motes: Option<Motes>,
-    pub particles: bool,
+    pub particles: Vec<Particle>,
     pub lines: Vec<Line>,
     pub patch: Option<Arc<AtlasPatch>>,
 }
@@ -147,8 +138,7 @@ impl Default for FrameGlobals {
             rain: 0.0,
             rain_columns: Vec::new(),
             end_flash: [0.0; 3],
-            motes: None,
-            particles: false,
+            particles: Vec::new(),
             lines: Vec::new(),
             patch: None,
         }
@@ -193,8 +183,6 @@ pub(super) struct Uniforms {
     water: [f32; 4],
     weather: [f32; 4],
     effects: [f32; 4],
-    mote_color: [f32; 4],
-    mote_place: [f32; 4],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -575,12 +563,6 @@ impl Frame {
         };
         let axis = |v: [f64; 3], w: f64| [v[0] as f32, v[1] as f32, v[2] as f32, w as f32];
         let [flash, flash_x, flash_y] = view.end_flash;
-        let motes = view.motes.unwrap_or(Motes {
-            color: [0.0; 3],
-            size: 0.0,
-            drift: [0.0; 3],
-            count: 0,
-        });
         let uniforms = Uniforms {
             view_proj: single(&view_proj),
             inv_view_proj: single(&invert(&view_proj)),
@@ -674,8 +656,6 @@ impl Frame {
                 ),
                 0.0,
             ],
-            mote_color: with(motes.color, motes.size),
-            mote_place: with(motes.drift, 14.0),
         };
         let viewer = match view.ortho_half_height {
             Some(_) => Viewer::Toward(basis.forward.map(|part| -part)),

@@ -11,6 +11,7 @@ impl ChunkData {
         block: impl Fn(i32, i32, i32) -> &'static str,
     ) -> Result<Self> {
         let registry = BlockRegistry::for_version(version);
+        let shapes = SpawnTables::for_blocks(&registry);
         let mut models = vec![Arc::new(BlockModel::default())];
         let mut names: Vec<&'static str> = Vec::new();
         let mut block_palette = Vec::new();
@@ -29,7 +30,8 @@ impl ChunkData {
                             .or_else(|_| registry.parse_state_str("grass")),
                         _ => registry.parse_state_str(name),
                     }?;
-                    block_palette.push(describe_block(&registry, state, textures, &mut models));
+                    let entry = describe_block(&registry, &shapes, state, textures, &mut models);
+                    block_palette.push(entry);
                     names.push(name);
                     names.len() - 1
                 }

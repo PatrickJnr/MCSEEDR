@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod air;
 mod camera;
 mod chart;
 mod commands;
@@ -31,6 +32,7 @@ mod viewport;
 mod widgets;
 mod world;
 
+use air::Air;
 use camera::{CameraMode, EDGE, FARTHEST, Keys, Pose, Rig, SPEED_RANGE, buried};
 use chart::*;
 use commands::{Palette, full_screen};
@@ -57,8 +59,7 @@ use mcseedr_core::cache as cache_data;
 use mcseedr_core::version::ALL_ASPECTS;
 use mcseedr_core::{
     Aspect, CapabilityLevel, ChunkPos, Dimension, Edition, Seed, StructureKind, VersionEntry,
-    VoxelFluid, default_cache_dir, default_version, find, for_edition, jar_version_ids,
-    snapshot_release,
+    default_cache_dir, default_version, find, for_edition, jar_version_ids, snapshot_release,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, SeedSearchEvent, SeedSearchHandle, SeedSearchRequest,
@@ -143,6 +144,7 @@ struct McseedrApp {
     recent: Vec<SavedSeed>,
 
     streamer: Streamer,
+    air: Option<Air>,
     stream_status: StreamStatus,
     world_active: bool,
     trouble: Trouble,
@@ -224,6 +226,7 @@ impl McseedrApp {
             renaming: None,
             recent: Vec::new(),
             streamer: Streamer::new(ui_stream_threads(), wake(ctx)),
+            air: None,
             stream_status: StreamStatus::default(),
             world_active: false,
             trouble: Trouble::default(),

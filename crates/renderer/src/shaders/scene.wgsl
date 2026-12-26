@@ -226,11 +226,12 @@ fn fs_speck(in: Speck) -> @location(0) vec4<f32> {
         discard;
     }
     let colour = texel.rgb * in.color.rgb;
-    let block = min(in.look.z, 1.0);
+    let glows = step(2.0, in.look.z);
+    let block = in.look.z - 2.0 * glows;
     if (!EFFECTS) {
         return vec4<f32>(atmosphere(colour * lightmap(in.look.y, block), in.rel), alpha);
     }
-    let m = Material(to_linear(colour), vec3<f32>(0.0, 1.0, 0.0), 1.0, 1.0, in.look.y, block, max(in.look.z - 1.0, 0.0), 1.0);
+    let m = Material(to_linear(colour), vec3<f32>(0.0, 1.0, 0.0), 1.0, 1.0, in.look.y, block, glows * block, 1.0);
     return vec4<f32>(atmosphere(shade_surface(m, in.rel, in.clip.xy).rgb, in.rel), alpha);
 }
 
@@ -272,44 +273,6 @@ fn fs_fall(in: Fall) -> @location(0) vec4<f32> {
     let light = (globals.ambient_up.rgb * 1.5 + globals.light_color.rgb * 0.5) * light_level(in.tone.x) + torch_light(in.tone.y) + 0.004;
     let colour = to_linear(mix(texel.rgb, vec3<f32>(luma(texel.rgb)), 0.35)) * light * 1.5;
     return vec4<f32>(atmosphere(colour, in.rel), alpha * mix(0.62, 1.0, in.tone.z));
-}
-
-struct Mote {
-    @builtin(position) clip: vec4<f32>,
-    @location(0) corner: vec2<f32>,
-    @location(1) @interpolate(flat) color: vec4<f32>,
-};
-
-@vertex
-fn vs_mote(@builtin(vertex_index) index: u32, @builtin(instance_index) which: u32) -> Mote {
-    let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u)) * 2.0 - 1.0;
-    let seed = f32(which);
-    let a = hash_cell(vec2<f32>(seed * 1.37, 17.0));
-    let b = hash_cell(vec2<f32>(seed * 2.11, 53.0));
-    let span = globals.mote_place.w;
-    let t = globals.time.x;
-    let sway = vec3<f32>(sin(t * (0.5 + a.x) + b.x * 40.0), sin(t * (0.4 + b.y) + a.y * 40.0) * 0.5, cos(t * (0.45 + a.y) + b.y * 40.0)) * 0.35;
-    let wander = globals.mote_place.xyz * t * (0.6 + 0.8 * b.x);
-    let home = vec3<f32>(a, b.x) * span + wander;
-    let center = globals.camera.xyz + globals.anchor.xyz;
-    let wrapped = (fract((home - center) / span) - 0.5) * span + sway;
-    let distance = length(wrapped);
-    let size = globals.mote_color.w * (0.6 + 0.8 * b.y);
-    let rel = globals.camera.xyz + wrapped + (globals.right.xyz * corner.x + globals.up.xyz * corner.y) * size;
-    var out: Mote;
-    out.clip = globals.view_proj * vec4<f32>(rel, 1.0);
-    out.corner = corner;
-    let fade = smoothstep(0.3, 1.2, distance) * (1.0 - smoothstep(span * 0.32, span * 0.5, distance));
-    out.color = vec4<f32>(globals.mote_color.rgb, fade);
-    return out;
-}
-
-@fragment
-fn fs_mote(in: Mote) -> @location(0) vec4<f32> {
-    let edge = max(abs(in.corner.x), abs(in.corner.y));
-    let shape = 1.0 - smoothstep(1.0 - max(fwidth(edge), 1e-3), 1.0, edge);
-    let colour = select(in.color.rgb, to_linear(in.color.rgb), EFFECTS);
-    return vec4<f32>(colour, in.color.a * shape * 0.85);
 }
 
 struct LinePoint {

@@ -11,9 +11,7 @@ mod timing;
 mod weather;
 
 pub use chunks::RenderChunk;
-pub use frame::{
-    AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, Line, Motes, RainColumn,
-};
+pub use frame::{AtlasPatch, CLOUD_BLOCKS_PER_SECOND, Effects, FrameGlobals, Line, RainColumn};
 pub use photo::Photo;
 pub use weather::RAIN_RADIUS;
 
@@ -538,6 +536,21 @@ impl VoxelRenderer {
             }
         }
 
+        let draw_strips = |pass: &mut wgpu::RenderPass<'_>, pipe, strips: &[specks::Quad]| {
+            if strips.is_empty() {
+                return;
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("strips"),
+                contents: bytemuck::cast_slice(strips),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            pass.set_pipeline(pipelines.get(pipe));
+            pass.set_vertex_buffer(0, buffer.slice(..));
+            pass.draw(0..4, 0..strips.len() as u32);
+        };
+        let [across_water, specks] = specks::specks(view, &frame);
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("terrain"),
             color_attachments: &[color_target(
@@ -551,6 +564,7 @@ impl VoxelRenderer {
         });
         groups(&mut pass, globals_group);
         stats.triangles += draw_opaque(&mut pass, &opaque);
+        draw_strips(&mut pass, Pipe::Speck, &across_water);
         drop(pass);
 
         let effects = view.effects;
@@ -589,17 +603,8 @@ impl VoxelRenderer {
             );
         }
 
-        let strip_buffer = |label: &str, data: &[[[f32; 4]; 3]]| {
-            (!data.is_empty()).then(|| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some(label),
-                    contents: bytemuck::cast_slice(data),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-            })
-        };
         let streaks = weather::streaks(view, frame.anchor);
-        let lines: Vec<[[f32; 4]; 3]> = view
+        let lines: Vec<specks::Quad> = view
             .lines
             .iter()
             .map(|line| {
@@ -614,17 +619,6 @@ impl VoxelRenderer {
                 ]
             })
             .collect();
-        let sprites = atlas
-            .filter(|_| view.particles)
-            .map(|atlas| &atlas.speck_tiles[..]);
-        let specks = sprites.map_or_else(Vec::new, |sprites| {
-            specks::specks(view, &frame, chunks, sprites)
-        });
-        let (speck_buffer, streak_buffer, line_buffer) = (
-            strip_buffer("specks", &specks),
-            strip_buffer("weather", &streaks),
-            strip_buffer("lines", &lines),
-        );
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("see through"),
@@ -652,22 +646,9 @@ impl VoxelRenderer {
         if clouds && !below {
             draw_clouds(&mut pass);
         }
-        let strips = [
-            (Pipe::Speck, &speck_buffer, specks.len()),
-            (Pipe::Fall, &streak_buffer, streaks.len()),
-            (Pipe::Line, &line_buffer, lines.len()),
-        ];
-        for (pipe, buffer, count) in strips {
-            if let Some(buffer) = buffer {
-                pass.set_pipeline(pipelines.get(pipe));
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..4, 0..count as u32);
-            }
-        }
-        if let Some(motes) = view.motes.filter(|motes| motes.count > 0) {
-            pass.set_pipeline(pipelines.get(Pipe::Mote));
-            pass.draw(0..4, 0..motes.count);
-        }
+        draw_strips(&mut pass, Pipe::Speck, &specks);
+        draw_strips(&mut pass, Pipe::Fall, &streaks);
+        draw_strips(&mut pass, Pipe::Line, &lines);
         drop(pass);
 
         screen_pass(

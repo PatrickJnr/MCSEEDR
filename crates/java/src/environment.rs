@@ -87,6 +87,8 @@ struct DimensionLook {
 const RAIN_LIGHT: [f32; 3] = rgb(0x7a7aff);
 const RAIN_LIGHT_FACTOR: f32 = 0.24;
 const RAIN_LIGHT_SHARE: f32 = 0.3125;
+const BRIGHTEST_SKY: f32 = 15.0;
+const RAIN_SKY: f32 = 4.0;
 const RAIN_FOG: [f32; 3] = [0.5, 0.5, 0.6];
 const OLD_END_FOG_GAIN: f32 = 0.15;
 
@@ -200,6 +202,10 @@ impl SkyTimeline {
                 ),
                 ("sky_light_color", TrackValue::Color([cool, cool, 1.0, 1.0])),
                 ("sky_light_factor", TrackValue::Number(light * 0.95 + 0.05)),
+                (
+                    "sky_light_level",
+                    TrackValue::Number((height.clamp(-0.25, 0.25) * 22.0 + 9.5) / 15.0),
+                ),
                 ("star_brightness", TrackValue::Number(stars * stars * 0.5)),
                 ("sun_angle", TrackValue::Number(degrees)),
                 ("star_angle", TrackValue::Number(degrees)),
@@ -467,7 +473,7 @@ fn parse_ambient_particles(value: &Value, key: &str) -> Option<(String, f32)> {
         _ => return None,
     };
     for entry in objects {
-        let Some(particle) = entry.get("particle") else {
+        let Some(particle) = entry.get("particle").or_else(|| entry.get("options")) else {
             continue;
         };
         let Some(kind) = particle
@@ -658,6 +664,7 @@ impl EnvironmentColors {
                 if let Some(particles) =
                     find_ambient_particles(&value, "minecraft:visual/ambient_particles")
                         .or_else(|| find_ambient_particles(&value, "ambient_particles"))
+                        .or_else(|| find_ambient_particles(value.get("effects")?, "particle"))
                 {
                     out.biome_ambient_particles
                         .insert(id.to_string(), particles);
@@ -873,6 +880,15 @@ impl EnvironmentColors {
         state
     }
 
+    pub fn sky_darkness(&self, time_of_day: f32, rain: f32) -> i32 {
+        let ticks = (time_of_day.rem_euclid(1.0) * 24000.0).round() as i32;
+        let timeline = self.timeline.as_ref();
+        let share = timeline.and_then(|timeline| timeline.number("sky_light_level", ticks));
+        let level = share.unwrap_or(1.0) * BRIGHTEST_SKY;
+        let level = level + (RAIN_SKY - level) * RAIN_LIGHT_SHARE * rain.clamp(0.0, 1.0);
+        (BRIGHTEST_SKY - level) as i32
+    }
+
     fn follow_timeline(&self, state: &mut SkyState, ticks: i32) -> ([f32; 3], f32) {
         let look = &self.looks[dimension_index(Dimension::Overworld)];
         let (mut light_color, mut light_factor) = (look.light, look.light_factor);
@@ -1059,6 +1075,11 @@ mod tests {
             for (index, (old, new)) in state(&classic).iter().zip(state(&official)).enumerate() {
                 assert!((old - new).abs() < 0.06, "{hour} {index}: {old} {new}");
             }
+            let dark = |from: &EnvironmentColors| from.sky_darkness(hour as f32 / 48.0, 0.0);
+            assert!((dark(&classic) - dark(&official)).abs() <= 1, "{hour}");
+        }
+        for (time, rain, dark) in [(0.25, 0.0, 0), (0.25, 1.0, 3), (0.75, 0.0, 11)] {
+            assert_eq!(classic.sky_darkness(time, rain), dark);
         }
     }
 
@@ -1121,6 +1142,9 @@ mod tests {
         assert!(colors.biome_snows("minecraft:snowy_plains", 0, 63, 0));
         assert!(!colors.biome_snows("minecraft:swamp", 0, 63, 0));
         assert!(colors.fog_range(Dimension::Nether).is_none());
+        let forest = colors.ambient_particle("minecraft:warped_forest");
+        assert_eq!(forest, Some(("minecraft:warped_spore", 0.01428)));
+        assert!(colors.ambient_particle("minecraft:plains").is_none());
     }
 
     #[test]
@@ -1204,6 +1228,8 @@ mod tests {
             ));
             assert!(colors.biome_precipitates("minecraft:swamp"));
             assert!(!colors.biome_precipitates("minecraft:crimson_forest"));
+            let deltas = colors.ambient_particle("minecraft:basalt_deltas");
+            assert_eq!(deltas, Some(("minecraft:white_ash", 0.118_093_334)));
         }
         let jar_261 = cache.join("26.1").join("server-26.1.jar");
         if jar_261.is_file() {

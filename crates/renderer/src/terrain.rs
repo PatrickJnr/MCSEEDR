@@ -1,11 +1,11 @@
-use crate::light::{FACE_STEPS, LightVolume};
+use crate::light::LightVolume;
 use crate::mesh::Vertex;
 use crate::pack::{
     KIND_GATEWAY, KIND_LAVA, KIND_PORTAL, KIND_WATER_SIDE, KIND_WATER_TOP, LEAF_SWAY,
 };
 use crate::voxel::{FACES, GpuChunkMesh, SpraySpot, WHITE_QUAD, quad, unit_byte};
 use mcseedr_core::{
-    AtlasMapping, Cell, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY, Spray,
+    AtlasMapping, Cell, FACE_STEPS, FLUID_FALLING, ModelQuad, NO_FACE, SKIP_VERTICAL_ONLY, Spray,
     TRAIT_FULL_BRIGHT, TRAIT_FULL_COLLISION, TRAIT_LEAVES, TRAIT_SHADES, TRAIT_SHEER, TRAIT_SOLID,
     TRAIT_SWAY, TRAIT_SWAY_TOP, VoxelBlock, VoxelFluid, VoxelSource,
 };
@@ -30,7 +30,6 @@ const SOURCE: u8 = 8;
 const OPEN_STEPS: i32 = 4;
 const PLANT_SWAY: f32 = 100.0;
 const RIM_DEPTH: i32 = 4;
-const DEEPEST_FALL: i32 = 40;
 
 type Corners = [[f32; 3]; 4];
 
@@ -326,13 +325,7 @@ impl<'a> Terrain<'a> {
         push_layer(mesh, pos.map(|value| value as f32), voxel.layer);
         let (origin_x, origin_z) = center.chunk_origin();
         let world = [origin_x as i32 + x, y, origin_z as i32 + z];
-        self.sprays(
-            mesh,
-            pos,
-            &cell,
-            &voxel,
-            cell.traits.offset.at(world[0], world[2]),
-        );
+        self.sprays(mesh, pos, &cell, voxel.spray);
         let model = center
             .model(voxel.model_id)
             .filter(|model| !model.is_empty());
@@ -355,78 +348,24 @@ impl<'a> Terrain<'a> {
         }
     }
 
-    fn sprays(
-        &self,
-        mesh: &mut GpuChunkMesh,
-        pos: [i32; 3],
-        cell: &Cell,
-        voxel: &VoxelBlock,
-        offset: [f32; 3],
-    ) {
+    fn sprays(&self, mesh: &mut GpuChunkMesh, pos: [i32; 3], cell: &Cell, spray: Spray) {
         let near = |face: usize| self.light.cell(step(pos, face));
-        let open = |[x, y, z]: [i32; 3]| {
-            let cell = self.light.cell([x, y, z]);
-            !cell.has(TRAIT_FULL_COLLISION) && cell.fluid == VoxelFluid::None
-        };
-        let mut add = |kind, way, foot: [i32; 3], from: [i32; 3]| {
-            let [x, y, z] = from;
-            let falls = (0..DEEPEST_FALL).take_while(|fall| open([x, y - fall, z]));
-            let floor = y + 1 - falls.count() as i32;
-            let (sky, glow) = self.light.levels(from);
+        let lands = self.falls && falls(cell) && !falls(near(DOWN));
+        if lands && SIDES.into_iter().any(|side| near(side).air) {
+            let [x, y, z] = pos;
+            let above = (1..16).take_while(|up| falls(self.light.cell([x, y + up, z])));
             mesh.sprays.push(SpraySpot {
-                at: std::array::from_fn(|axis| foot[axis] as f32 + offset[axis]),
-                kind,
-                way,
-                drop: (foot[1] - floor).max(0) as u8,
-                light: [sky, glow].map(|level| f32::from(level) / 15.0),
-                tint: voxel.tint,
+                at: pos,
+                kind: Spray::Waterfall,
+                way: above.count() as u8,
             });
-        };
-        let below = step(pos, DOWN);
-        if cell.fluid != VoxelFluid::None
-            && self.light.cell(below).has(TRAIT_FULL_COLLISION)
-            && open(step(below, DOWN))
-        {
-            let lava = u8::from(cell.fluid == VoxelFluid::Lava);
-            add(Spray::Ceiling, lava, below, step(below, DOWN));
         }
-        if self.falls && falls(cell) && !falls(self.light.cell(below)) {
-            let side = SIDES.into_iter().find(|side| near(*side).air);
-            if let Some(side) = side {
-                let [x, y, z] = pos;
-                let above = (1..16).take_while(|up| falls(self.light.cell([x, y + up, z])));
-                add(Spray::Waterfall, above.count() as u8, pos, step(pos, side));
-            }
-        }
-        match voxel.spray {
-            Spray::None => {}
-            Spray::Leaves | Spray::Stalactite => {
-                if open(below) {
-                    add(voxel.spray, voxel.way, pos, below);
-                }
-            }
-            Spray::Lava | Spray::Mycelium => {
-                if near(UP).air {
-                    add(voxel.spray, voxel.way, pos, step(pos, UP));
-                }
-            }
-            Spray::CryingObsidian => {
-                for face in (0..6).filter(|face| *face != UP && !near(*face).hides(*face)) {
-                    add(voxel.spray, face as u8, pos, step(pos, face));
-                }
-            }
-            Spray::SporeBlossom => {
-                add(voxel.spray, 0, pos, pos);
-                for corner in 0..8 {
-                    let back = [corner & 1, corner >> 1 & 1, corner >> 2].map(|half| half * 10);
-                    let foot = [pos[0] - back[0], pos[1] - 5 - back[1] / 2, pos[2] - back[2]];
-                    let middle = [foot[0] + 5, foot[1] + 2, foot[2] + 5];
-                    if open(middle) {
-                        add(Spray::Spores, 0, foot, middle);
-                    }
-                }
-            }
-            kind => add(kind, voxel.way, pos, pos),
+        if spray.is_steady() {
+            mesh.sprays.push(SpraySpot {
+                at: pos,
+                kind: spray,
+                way: 0,
+            });
         }
     }
 

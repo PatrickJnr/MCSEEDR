@@ -1,4 +1,5 @@
 use crate::actors::MobSpot;
+use crate::light::ColumnLight;
 use crate::mesh::Vertex;
 use crate::voxel::{GpuChunkMesh, GpuMesh, SpraySpot, unit_byte};
 use bytemuck::{Pod, Zeroable};
@@ -72,6 +73,7 @@ pub struct PackedMesh {
     pub blocks: Vec<BlockVertex>,
     pub mobs: Vec<MobSpot>,
     pub sprays: Vec<SpraySpot>,
+    pub light: ColumnLight,
     pub sections: Vec<Section>,
     pub solid: Vec<u32>,
     pub cutout: Vec<u32>,
@@ -226,6 +228,7 @@ impl PackedMesh {
             bounds_max: mesh.bounds_max,
             mobs: mesh.mobs.clone(),
             sprays: mesh.sprays.clone(),
+            light: mesh.light.clone(),
             ..Self::grouped(found, |_| 0)
         }
     }

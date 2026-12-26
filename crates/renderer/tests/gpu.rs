@@ -1,10 +1,10 @@
 use mcseedr_core::{
-    ActorBox, ActorClip, ActorFinish, ActorLayer, ActorMesh, BlockTraits, Dimension, Mob,
+    ActorBox, ActorClip, ActorFinish, ActorLayer, ActorMesh, BlockTraits, Dimension, Mob, Particle,
     VoxelBlock, VoxelFluid, VoxelSource,
 };
 use mcseedr_renderer::{
-    Camera, Effects, FrameGlobals, GPU_FEATURES, GpuChunkMesh, GpuMeshOptions, Line, Motes,
-    PackedMesh, RainColumn, RenderChunk, RenderOptions, SolidTiles, VoxelRenderer, mesh_gpu_chunk,
+    Camera, Effects, FrameGlobals, GPU_FEATURES, GpuChunkMesh, GpuMeshOptions, Line, PackedMesh,
+    RainColumn, RenderChunk, RenderOptions, SolidTiles, VoxelRenderer, mesh_gpu_chunk,
     render_gpu_meshes_rgba,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -312,12 +312,20 @@ fn every_look_draws_without_errors() {
                 view.cloud_height = 90.0;
                 view.rain = 1.0;
                 view.rain_columns = vec![column(20, false), column(22, true)];
-                view.motes = Some(Motes {
-                    color: [0.9, 0.4, 0.1],
-                    size: 0.05,
-                    drift: [0.1, 0.2, 0.0],
-                    count: 200,
-                });
+                view.particles = (0..200)
+                    .map(|index| Particle {
+                        at: [f64::from(index % 16), 61.5, f64::from(index / 16)],
+                        size: 0.1,
+                        roll: 0.5,
+                        tile: 1,
+                        color: [0.9, 0.4, 0.1],
+                        alpha: 0.8,
+                        sky: 1.0,
+                        block: 0.5,
+                        glows: index % 2 == 0,
+                        wet: index % 3 == 0,
+                    })
+                    .collect();
                 view.lines = vec![Line {
                     from: [0.0, 61.1, 0.0],
                     to: [16.0, 61.1, 16.0],

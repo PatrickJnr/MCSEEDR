@@ -359,6 +359,7 @@ impl McseedrApp {
 
     fn close_world(&mut self) {
         self.streamer.stop();
+        self.air = None;
         self.world_active = false;
         self.chart.atlas.open(None);
     }
@@ -413,6 +414,7 @@ impl McseedrApp {
             self.pending_load = true;
             return;
         }
+        self.air = Air::of(&self.version_key, seed, self.textures.as_deref());
         self.streamer.begin(WorldSpec {
             seed,
             dimension: self.dimension,

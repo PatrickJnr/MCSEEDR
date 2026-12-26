@@ -349,6 +349,7 @@ impl McseedrApp {
         self.rig.fov = shot.fov.unwrap_or(self.rig.fov);
         self.scene_clock = Some(shot.clock.unwrap_or(100.0));
         self.biomes.clear();
+        self.air.iter_mut().for_each(Air::pose_again);
         self.prefs.time_of_day = shot.time.unwrap_or(self.prefs.time_of_day);
         self.day_counter = shot.day.unwrap_or(self.day_counter);
         self.prefs.weather = shot.weather.unwrap_or(self.prefs.weather);

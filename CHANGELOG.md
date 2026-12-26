@@ -24,7 +24,7 @@
 - New renderer: soft shadows, water with waves, depth and reflections, glow, light shafts, fog and a sky with sun, moon and stars.
 - Rain, snow and thunder, day and night, brightness and night vision.
 - Block models, textures and animations are read from the game file of each version.
-- Flames, smoke, drips, spores, falling leaves and petals, fireflies.
+- Flames, smoke, bubbles, drips, portals, spores, ash, falling leaves and petals, fireflies and the splashes of rain, with the numbers, movements and limits of the game. Campfire smoke gathers under a roof.
 - Mobs are drawn by the game's own model code, with variants, young and movements. So are dropped items, displays, falling blocks, lightning and fishing bobbers.
 - Mobs draw their bows and crossbows, item frames lie on floors and hang from ceilings, and trial spawners show their mob.
 - Faces that point away from the camera are skipped, which saves almost half of the triangles.

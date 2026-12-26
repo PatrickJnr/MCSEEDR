@@ -2,6 +2,7 @@ use crate::fluids::{Fluids, Ground, MOST_TICKS, Spot, World};
 use crate::loading::lit_region;
 use crate::{ChunkData, Java263Generator, describe_block};
 use chunker_data::blocks::{BlockRegistry, BlockState};
+use chunker_data::spawns::SpawnTables;
 use chunker_worldgen::chunk::ProtoChunk;
 use chunker_worldgen::feature::Region;
 use mcseedr_core::ChunkPos;
@@ -82,12 +83,14 @@ impl Loaded {
         let mut chunk = ChunkData::clone(self.chunks.get(&home)?);
         let textures = self.generator.as_ref();
         let textures = textures.and_then(|generator| generator.data.textures.as_deref());
+        let shapes = SpawnTables::for_blocks(&self.registry);
         let known = chunk.block_palette.iter().zip(0..);
         let mut known: FxHashMap<u16, u16> =
             known.map(|(entry, index)| (entry.state, index)).collect();
         for (index, state) in self.changes.get(&home)? {
             chunk.blocks[*index] = *known.entry(state.id()).or_insert_with(|| {
-                let entry = describe_block(&self.registry, *state, textures, &mut chunk.models);
+                let models = &mut chunk.models;
+                let entry = describe_block(&self.registry, &shapes, *state, textures, models);
                 chunk.block_palette.push(entry);
                 (chunk.block_palette.len() - 1) as u16
             });
@@ -242,9 +245,10 @@ mod tests {
 
     fn slope(x: i64, z: i64) -> Arc<ChunkData> {
         let registry = BlockRegistry::for_version(McVersion::LATEST);
+        let shapes = SpawnTables::for_blocks(&registry);
         let palette = ["air", "stone", "water"].map(|name| {
             let state = registry.vanilla_default(name);
-            describe_block(&registry, state, None, &mut Vec::new())
+            describe_block(&registry, &shapes, state, None, &mut Vec::new())
         });
         let blocks = (0..HIGH * 256).map(|index| {
             let at = [x as i32 * 16 + index % 16, index / 256, z as i32 * 16];

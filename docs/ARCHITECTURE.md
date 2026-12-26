@@ -71,10 +71,12 @@ One frame consists of these passes:
 | --- | --- |
 | Shadows | Four cascades around the camera |
 | Reflection | The world mirrored at the water surface |
-| Terrain | Chunks, far terrain, mobs, sky, stars, clouds |
+| Terrain | Chunks, far terrain, mobs, sky, stars, clouds, particles on the other side of the water surface |
 | Soft light | Ambient occlusion from the depth buffer |
-| See-through | Water, ice, glass, rain, particles |
+| See-through | Water, ice, glass, rain, the other particles |
 | Finish | Glow, light shafts, tone mapping, output |
+
+Particles live in `crates/java/src/particles/`. `emit.rs` picks blocks around the viewer as the game does and says what they send out, `flier.rs` moves every particle on its own rules. Both run 20 times a second, and the picture shows places between two ticks. They see the world through the trait `Surroundings`, which `crates/ui/src/air.rs` answers from the loaded chunks. For pictures of a tour the particles start again from the same numbers, so that two runs give the same picture.
 
 The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. Shaders have to compile with both DXC and the older FXC compiler.
 

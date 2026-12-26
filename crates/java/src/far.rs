@@ -1,6 +1,7 @@
 use crate::{BiomeEntry, BlockEntry, Java263Generator, describe_block};
 use anyhow::{Result, bail};
 use chunker_data::blocks::BlockState;
+use chunker_data::spawns::SpawnTables;
 use chunker_worldgen::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 use chunker_worldgen::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
@@ -146,6 +147,7 @@ impl Lattice<'_> {
 
 struct Blocks<'a> {
     generator: &'a Java263Generator,
+    shapes: Arc<SpawnTables>,
     known: HashMap<BlockState, BlockEntry>,
 }
 
@@ -154,7 +156,8 @@ impl Blocks<'_> {
         let data = &self.generator.data;
         self.known.entry(state).or_insert_with(|| {
             let textures = data.textures.as_deref();
-            describe_block(&data.registries.blocks, state, textures, &mut Vec::new())
+            let registry = &data.registries.blocks;
+            describe_block(registry, &self.shapes, state, textures, &mut Vec::new())
         })
     }
 
@@ -412,6 +415,7 @@ impl Java263Generator {
         );
         let mut blocks = Blocks {
             generator: self,
+            shapes: SpawnTables::for_blocks(&self.data.registries.blocks),
             known: HashMap::new(),
         };
         let mut entries = HashMap::new();

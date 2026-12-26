@@ -5,15 +5,6 @@ const BLOCK_FACTOR: f32 = 1.4;
 const GRID: usize = 48;
 const LAYER: usize = GRID * GRID;
 
-pub(crate) const FACE_STEPS: [[i32; 3]; 6] = [
-    [1, 0, 0],
-    [-1, 0, 0],
-    [0, 1, 0],
-    [0, -1, 0],
-    [0, 0, 1],
-    [0, 0, -1],
-];
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lightmap {
     pub ambient: [f32; 3],
@@ -48,6 +39,23 @@ impl Lightmap {
         let peak = raw.into_iter().fold(1e-4, f32::max);
         let lifted = (1.0 - (1.0 - peak).powi(4)) / peak;
         raw.map(|value| value * (1.0 + (lifted - 1.0) * self.brightness))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ColumnLight {
+    lowest: i32,
+    levels: Vec<u8>,
+}
+
+impl ColumnLight {
+    pub fn at(&self, [x, y, z]: [i32; 3]) -> [u8; 2] {
+        let Ok(row) = usize::try_from(y - self.lowest) else {
+            return [0; 2];
+        };
+        let column = z.rem_euclid(16) * 16 + x.rem_euclid(16);
+        let level = self.levels.get(row * 256 + column as usize);
+        level.map_or([15, 0], |level| [level >> 4, level & 15])
     }
 }
 
@@ -237,6 +245,25 @@ impl LightVolume {
         })
     }
 
+    pub(crate) fn columns(&self) -> ColumnLight {
+        let layer = |y: i32| {
+            (0..256).map(move |column| {
+                let (sky, block) = self.levels([column % 16, y, column / 16]);
+                sky << 4 | block
+            })
+        };
+        let is_all = |y: &i32, wanted: u8| layer(*y).all(|level| level == wanted);
+        let end = self.top() + 1;
+        let lowest = (self.min_y..end).find(|y| !is_all(y, 0)).unwrap_or(end);
+        let top = (lowest..end).rfind(|y| !is_all(y, 0xf0));
+        ColumnLight {
+            lowest,
+            levels: (lowest..top.map_or(lowest, |top| top + 1))
+                .flat_map(layer)
+                .collect(),
+        }
+    }
+
     pub(crate) fn levels(&self, [x, y, z]: [i32; 3]) -> (u8, u8) {
         match self.index(x, y, z) {
             Some(index) if self.palette[self.cells[index] as usize].has(TRAIT_FULL_BRIGHT) => {
@@ -366,6 +393,15 @@ mod tests {
         assert_eq!(light.levels([8, 8, 8]).1, 11);
         assert_eq!(light.levels([8, 9, 8]).1, 0);
         assert_eq!(light.levels([8, 0, 8]), (0, 0));
+        let columns = light.columns();
+        assert_eq!(columns.levels.len(), 256 * 15);
+        for y in -3..30 {
+            for column in 0..256 {
+                let (sky, block) = light.levels([column % 16, y, column / 16]);
+                let at = [column % 16 - 32, y, column / 16 + 48];
+                assert_eq!(columns.at(at), [sky, block], "{at:?}");
+            }
+        }
         assert!(light.loaded(3, 3) && !light.loaded(-1, 3));
     }
 }

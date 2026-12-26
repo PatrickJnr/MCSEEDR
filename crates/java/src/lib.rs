@@ -6,6 +6,7 @@ mod fluids;
 mod jvm;
 mod loading;
 mod mobs;
+mod particles;
 mod snapshot;
 mod streams;
 mod structures;
@@ -18,6 +19,7 @@ pub use disk_cache::{
 };
 pub use environment::EnvironmentColors;
 pub use mobs::MobTraits;
+pub use particles::{Moment, Particles, Surroundings};
 pub use snapshot::SnapshotReport;
 pub use streams::{Flowed, Streams};
 pub use structures::ChunkArea;
@@ -33,6 +35,7 @@ use textures::is_invisible;
 
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState, Fluid};
+use chunker_data::spawns::SpawnTables;
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
 use chunker_worldgen::biome::climate::ParameterList;
 use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
@@ -100,7 +103,11 @@ pub struct BlockEntry {
     pub fluid_tile: u16,
     pub layer: u8,
     pub spray: Spray,
-    pub way: u8,
+    pub way: u16,
+    pub boxes: Vec<[i8; 6]>,
+    pub sturdy: u8,
+    pub burns: bool,
+    pub free: bool,
     pub tint_kind: u8,
     pub fixed_tint: [u8; 3],
     pub traits: BlockTraits,
@@ -509,7 +516,6 @@ impl BlockEntry {
             fluid_tile: self.fluid_tile,
             layer: self.layer,
             spray: self.spray,
-            way: self.way,
             tint_kind: self.tint_kind,
             traits: self.traits,
         }
@@ -563,8 +569,19 @@ fn block_color(registry: &BlockRegistry, state: BlockState, path: &str) -> [u8; 
     }
 }
 
+const REGISTRY_FACES: [usize; 6] = [5, 4, 1, 0, 3, 2];
+const BOX_STEPS: f64 = 32.0;
+
+fn faces_where(is: impl Fn(usize) -> bool) -> u8 {
+    let faces = REGISTRY_FACES.into_iter().enumerate();
+    faces.fold(0, |mask, (face, number)| {
+        mask | u8::from(is(number)) << face
+    })
+}
+
 fn describe_block(
     registry: &BlockRegistry,
+    shapes: &SpawnTables,
     state: BlockState,
     textures: Option<&BlockTextures>,
     models: &mut Vec<Arc<BlockModel>>,
@@ -634,7 +651,11 @@ fn describe_block(
         "campfire" | "soul_campfire" => 5,
         _ => 0,
     };
-    let (spray, way) = spray_of(path, &properties);
+    let (boxes, _) = shapes.collision(state);
+    let boxes = boxes
+        .iter()
+        .map(|edges| edges.map(|edge| (edge * BOX_STEPS) as i8));
+    let (spray, way) = spray_of(registry, state, path, &properties);
     let (mut tint_kind, fixed_tint) = tint_info(path, &properties);
     if tint_kind == 1
         && properties
@@ -663,16 +684,28 @@ fn describe_block(
         layer,
         spray,
         way,
+        boxes: boxes.collect(),
+        sturdy: faces_where(|face| flags.is_face_sturdy(face)),
+        burns: flags.can_burn(),
+        free: air
+            || flags.liquid()
+            || flags.can_be_replaced()
+            || matches!(path, "fire" | "soul_fire"),
         tint_kind,
         fixed_tint,
         traits: block_traits(registry, state, path, &properties),
     }
 }
 
-fn spray_of(path: &str, properties: &[(&str, &str)]) -> (Spray, u8) {
+fn spray_of(
+    registry: &BlockRegistry,
+    state: BlockState,
+    path: &str,
+    properties: &[(&str, &str)],
+) -> (Spray, u16) {
     let value = |name| property(properties, name).unwrap_or_default();
-    let lit = value("lit") == "true";
-    let facing = match value("facing") {
+    let on = |name| value(name) == "true";
+    let face = |name| match value(name) {
         "east" => 0,
         "west" => 1,
         "down" => 3,
@@ -680,29 +713,72 @@ fn spray_of(path: &str, properties: &[(&str, &str)]) -> (Spray, u8) {
         "north" => 5,
         _ => 2,
     };
+    let is = |class: &str| registry.is_instance(registry.block_of(state), class);
+    let drips = value("vertical_direction") == "down"
+        && value("thickness") == "tip"
+        && value("waterlogged") == "false";
     match path {
-        "torch" | "wall_torch" => (Spray::Torch, facing),
-        "redstone_torch" | "redstone_wall_torch" if lit => (Spray::RedstoneTorch, facing),
-        "campfire" if lit => (Spray::Campfire, u8::from(value("signal_fire") == "true")),
-        "fire" | "soul_fire" => (Spray::Fire, 0),
+        "torch" | "wall_torch" => (Spray::Torch, face("facing")),
+        "soul_torch" | "soul_wall_torch" => (Spray::SoulTorch, face("facing")),
+        "copper_torch" | "copper_wall_torch" => (Spray::CopperTorch, face("facing")),
+        "redstone_torch" | "redstone_wall_torch" if on("lit") => {
+            (Spray::RedstoneTorch, face("facing"))
+        }
+        "redstone_wire" if value("power") != "0" => {
+            let sides = ["east", "west", "south", "north"].map(|side| match value(side) {
+                "none" => 0,
+                "side" => 1,
+                _ => 2,
+            });
+            let way = sides.iter().rev().fold(0, |way, side| way << 2 | side);
+            (Spray::RedstoneWire, way)
+        }
+        "repeater" if on("powered") => {
+            let delay: u16 = value("delay").parse().unwrap_or(1);
+            (Spray::Repeater, face("facing") | delay << 3)
+        }
+        "lever" if on("powered") => {
+            let held = match value("face") {
+                "ceiling" => 3,
+                "floor" => 2,
+                _ => face("facing"),
+            };
+            (Spray::Lever, face("facing") | held << 3)
+        }
+        "campfire" if on("lit") => (Spray::Campfire, on("signal_fire").into()),
+        "soul_campfire" if on("lit") => (Spray::SoulCampfire, on("signal_fire").into()),
+        "fire" => (Spray::Fire, 0),
+        "soul_fire" => (Spray::SoulFire, 0),
         "spawner" => (Spray::Spawner, 0),
         "trial_spawner" if value("trial_spawner_state") == "waiting_for_players" => {
             (Spray::TrialSpawner, 0)
         }
         "vault" => (Spray::Vault, 0),
         "brewing_stand" => (Spray::BrewingStand, 0),
-        "end_rod" => (Spray::EndRod, facing),
+        "end_rod" => (Spray::EndRod, face("facing")),
         "ender_chest" => (Spray::EnderChest, 0),
+        "nether_portal" => (Spray::NetherPortal, 0),
+        "end_portal" => (Spray::EndPortal, 0),
+        "end_gateway" => (Spray::EndGateway, 0),
         "firefly_bush" => (Spray::FireflyBush, 0),
         "spore_blossom" => (Spray::SporeBlossom, 0),
         "mycelium" => (Spray::Mycelium, 0),
         "crying_obsidian" => (Spray::CryingObsidian, 0),
-        "pointed_dripstone"
-            if value("vertical_direction") == "down"
-                && value("thickness") == "tip"
-                && value("waterlogged") == "false" =>
-        {
-            (Spray::Stalactite, 0)
+        "wet_sponge" => (Spray::WetSponge, 0),
+        "dried_ghast" => (Spray::DriedGhast, on("waterlogged").into()),
+        "pointed_dripstone" if drips => (Spray::Stalactite, 0),
+        "icicle" if drips => (Spray::Icicle, 0),
+        "sand" => (Spray::Dust, 1),
+        "red_sand" => (Spray::Dust, 2),
+        "gravel" => (Spray::Dust, 3),
+        "bubble_column" => (Spray::BubbleColumn, on("drag").into()),
+        "potent_sulfur" => {
+            let states = ["wet", "dormant", "erupting", "continuous"];
+            let state = value("potent_sulfur_state");
+            let found = states.iter().zip(1..).find(|(name, _)| **name == state);
+            found.map_or((Spray::None, 0), |(_, number)| {
+                (Spray::PotentSulfur, number)
+            })
         }
         "cherry_leaves" => (Spray::Leaves, 1),
         "pale_oak_leaves" => (Spray::Leaves, 2),
@@ -710,12 +786,19 @@ fn spray_of(path: &str, properties: &[(&str, &str)]) -> (Spray, u8) {
         "orange_poplar_leaves" => (Spray::Leaves, 4),
         "yellow_poplar_leaves" => (Spray::Leaves, 5),
         "azalea_leaves" | "flowering_azalea_leaves" => (Spray::Leaves, 6),
-        "lava" => (Spray::Lava, 0),
         _ if path == "candle" || path.ends_with("_candle") => {
             let count = value("candles").parse().unwrap_or(0);
-            (if lit { Spray::Candle } else { Spray::None }, count)
+            (
+                if on("lit") {
+                    Spray::Candle
+                } else {
+                    Spray::None
+                },
+                count,
+            )
         }
         _ if is_leaves(path) => (Spray::Leaves, 0),
+        _ if is("FallingBlock") || is("BrushableBlock") => (Spray::Dust, 0),
         _ => (Spray::None, 0),
     }
 }
@@ -726,7 +809,6 @@ fn block_traits(
     path: &str,
     properties: &[(&str, &str)],
 ) -> BlockTraits {
-    const REGISTRY_FACES: [usize; 6] = [5, 4, 1, 0, 3, 2];
     let state_flags = registry.flags(state);
     let block = registry.block_of(state);
     let is = |class: &str| registry.is_instance(block, class);
@@ -795,13 +877,9 @@ fn block_traits(
         amount => amount,
     };
     BlockTraits {
-        occlusion: REGISTRY_FACES
-            .iter()
-            .enumerate()
-            .filter(|(_, face)| {
-                state_flags.can_occlude() && state_flags.face_occlusion_full(**face)
-            })
-            .fold(0, |mask, (face, _)| mask | 1 << face),
+        occlusion: faces_where(|face| {
+            state_flags.can_occlude() && state_flags.face_occlusion_full(face)
+        }),
         dampening: state_flags.light_dampening(),
         fluid_level,
         flags,
@@ -2169,6 +2247,7 @@ impl Java263Generator {
         let mut cache: HashMap<u16, VoxelBlock> = HashMap::new();
         let mut biome_cache: HashMap<u16, BiomeEntry> = HashMap::new();
         let mut ignored_models: Vec<Arc<BlockModel>> = vec![Arc::new(BlockModel::default())];
+        let shapes = SpawnTables::for_blocks(registry);
         let side = (t * 16) as usize;
         let fallback = SurfaceColumn {
             ground: VoxelBlock::untextured([10, 14, 22], false, false, VoxelFluid::None),
@@ -2208,6 +2287,7 @@ impl Java263Generator {
                                 None => {
                                     let entry = describe_block(
                                         registry,
+                                        &shapes,
                                         state,
                                         textures,
                                         &mut ignored_models,
@@ -2565,11 +2645,13 @@ impl Java263Generator {
             }
         }
         let mut models: Vec<Arc<BlockModel>> = vec![Arc::new(BlockModel::default())];
+        let shapes = SpawnTables::for_blocks(registry);
         let block_palette: Vec<BlockEntry> = state_ids
             .iter()
             .map(|state_id| {
                 describe_block(
                     registry,
+                    &shapes,
                     BlockState(*state_id),
                     self.data.textures.as_deref(),
                     &mut models,
@@ -3096,6 +3178,10 @@ mod tests {
                     layer: 0,
                     spray: Spray::None,
                     way: 0,
+                    boxes: Vec::new(),
+                    sturdy: 0,
+                    burns: false,
+                    free: false,
                     tint_kind: 0,
                     fixed_tint: [255, 255, 255],
                     traits: BlockTraits::cube(false),
@@ -3120,6 +3206,10 @@ mod tests {
                     layer: 0,
                     spray: Spray::None,
                     way: 0,
+                    boxes: Vec::new(),
+                    sturdy: 0,
+                    burns: false,
+                    free: false,
                     tint_kind: 1,
                     fixed_tint: [255, 255, 255],
                     traits: BlockTraits::cube(true),

@@ -299,7 +299,7 @@ impl McseedrApp {
             ui,
             &mut prefs.particles,
             "Particles",
-            "Flames, smoke, sparks, falling leaves, drips and spores.",
+            "Flames, smoke, portals, falling leaves, drips, bubbles and spores up to 32 blocks away, as in the game.",
         );
         toggle(
             ui,

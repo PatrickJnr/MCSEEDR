@@ -34,8 +34,6 @@ struct Globals {
     water: vec4<f32>,
     weather: vec4<f32>,
     effects: vec4<f32>,
-    mote_color: vec4<f32>,
-    mote_place: vec4<f32>,
 };
 
 override EFFECTS: bool = true;

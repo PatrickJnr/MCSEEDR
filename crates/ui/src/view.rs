@@ -1,8 +1,7 @@
 use super::*;
 use mcseedr_core::{Cell, TRAIT_SOLID};
 use mcseedr_renderer::{
-    Effects, Lightmap, Line, Motes, RAIN_RADIUS, RainColumn, WaterParams, WaterQuality,
-    end_flash_state,
+    Effects, Lightmap, Line, RAIN_RADIUS, RainColumn, WaterParams, WaterQuality, end_flash_state,
 };
 
 const CLEAR_AIR: (f32, f32) = (1.0e6, 2.0e6);
@@ -32,23 +31,6 @@ pub(super) struct Grab {
 
 fn blocks([x, y, z]: [f64; 3]) -> [i32; 3] {
     [x, y, z].map(|value| value.floor() as i32)
-}
-
-fn motes(kind: &str, chance: f32) -> Option<Motes> {
-    let (color, size, drift, ticks) = match kind.trim_start_matches("minecraft:") {
-        "crimson_spore" => ([0.9, 0.4, 0.5], 0.022, [0.0, 0.0, 0.0], 32.0),
-        "warped_spore" => ([0.1, 0.1, 0.3], 0.022, [0.0, -0.5, 0.0], 32.0),
-        "ash" => ([0.5, 0.5, 0.5], 0.02, [0.0, -0.4, 0.0], 40.0),
-        "white_ash" => ([0.73, 0.69, 0.76], 0.022, [-0.9, -0.5, -0.9], 40.0),
-        "underwater" => ([0.4, 0.4, 0.7], 0.016, [0.0, 0.0, 0.0], 32.0),
-        _ => return None,
-    };
-    Some(Motes {
-        color,
-        size,
-        drift,
-        count: (chance * ticks * 63.0) as u32,
-    })
 }
 
 fn block_outline(hit: &HoverHit) -> Vec<Line> {
@@ -175,6 +157,7 @@ impl McseedrApp {
         ));
         let step = dt as f32 * 0.4;
         self.rain += (rain - self.rain).clamp(-step, step);
+        self.advance_particles(dt);
     }
 
     pub(super) fn land(&mut self) {
@@ -414,13 +397,6 @@ impl McseedrApp {
                 *light += flash * strength;
             }
         }
-        let floating = if water_surface.is_some() {
-            motes("underwater", 0.1)
-        } else {
-            colors
-                .ambient_particle(&main.name)
-                .and_then(|(kind, chance)| motes(kind, chance))
-        };
         let back = self
             .rig
             .ortho()
@@ -485,8 +461,7 @@ impl McseedrApp {
             rain_columns: self.rain_columns(eye),
             patch: None,
             end_flash,
-            motes: floating.filter(|_| self.prefs.particles && lens.ortho.is_none()),
-            particles: self.prefs.particles,
+            particles: self.shown_particles(),
             lines: match &self.hover {
                 Some(hit) if !hit.block.is_empty() && !self.shell.hidden() => block_outline(hit),
                 _ => Vec::new(),
@@ -502,15 +477,7 @@ impl McseedrApp {
         around(eye[0])
             .flat_map(|x| around(eye[2]).map(move |z| (x, z)))
             .filter_map(|(x, z)| {
-                let top = self.streamer.surface(f64::from(x), f64::from(z))? as i32;
-                let height = (top - 24..top)
-                    .rev()
-                    .find(|y| {
-                        self.streamer.cell(x, *y, z).is_some_and(|cell| {
-                            cell.has(TRAIT_SOLID) || cell.fluid != VoxelFluid::None
-                        })
-                    })
-                    .map_or(top, |y| y + 1);
+                let height = self.streamer.rain_top(x, z)?;
                 let biome = &self.streamer.biome_at(x, height.max(eye[1]), z)?.name;
                 if !self.environment.biome_precipitates(biome) {
                     return None;

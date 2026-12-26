@@ -60,9 +60,10 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Particles**
 
-- Flames, smoke, drips, spores, falling leaves and similar particles are visible up to 64 blocks away and fade out. The game stops at 32.
-- Campfire smoke rises smoothly. Particles do not collide with walls.
-- Missing: soul torches, copper torches, bubble columns, portals, drips from leaves in rain.
+- Particles follow the rules of the game tick by tick: how often a block sends one out, how it moves, what it bumps into, when it ends, and how far away it is still shown. The numbers are random there as well, so single sparks differ.
+- The game makes most particles around the player. MCSEEDR takes the camera when you walk or fly, and the middle of the view in the orbit and isometric camera.
+- Mobs give off none, for example no purple sparks around endermen. Neither do blocks that only do so after something has happened to them, such as a sculk sensor that has heard a step.
+- Spray and mist at the foot of waterfalls are additions of the effects.
 
 **Far terrain**
 

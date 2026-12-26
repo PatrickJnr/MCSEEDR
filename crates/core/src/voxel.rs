@@ -169,6 +169,14 @@ pub const TRAIT_SWAY: u8 = 64;
 pub const TRAIT_SWAY_TOP: u8 = 128;
 pub const SKIP_VERTICAL_ONLY: u16 = 0x8000;
 pub const FLUID_FALLING: u8 = 0x10;
+pub const FACE_STEPS: [[i32; 3]; 6] = [
+    [1, 0, 0],
+    [-1, 0, 0],
+    [0, 1, 0],
+    [0, -1, 0],
+    [0, 0, 1],
+    [0, 0, -1],
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ModelOffset {
@@ -281,7 +289,6 @@ pub struct VoxelBlock {
     pub fluid_tile: u16,
     pub layer: u8,
     pub spray: Spray,
-    pub way: u8,
     pub tint_kind: u8,
     pub traits: BlockTraits,
 }
@@ -336,7 +343,6 @@ impl VoxelBlock {
             fluid_tile: 0,
             layer: 0,
             spray: Spray::None,
-            way: 0,
             tint_kind: 0,
             traits: match fluid {
                 VoxelFluid::None => BlockTraits::cube(opaque),
@@ -364,7 +370,6 @@ impl VoxelBlock {
             fluid_tile: 0,
             layer: 0,
             spray: Spray::None,
-            way: 0,
             tint_kind: 0,
             traits: BlockTraits::cube(false),
         }

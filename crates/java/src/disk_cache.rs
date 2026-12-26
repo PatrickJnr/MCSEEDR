@@ -14,7 +14,7 @@ use std::time::UNIX_EPOCH;
 pub const CHUNK_CACHE_REVISION: u32 = 30;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const FORMAT: u32 = 9;
+const FORMAT: u32 = 10;
 const MAX_PAYLOAD: u64 = 256 << 20;
 const HASH_START: u64 = 0xcbf29ce484222325;
 const OBSOLETE_FOLDERS: [&str; 3] = ["atlas-cache", "entity-captures", "mesh-cache"];
@@ -549,7 +549,14 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
         writer.u16(block.fluid_tile);
         writer.u8(block.layer);
         writer.u8(block.spray as u8);
-        writer.u8(block.way);
+        writer.u16(block.way);
+        writer.u8(block.boxes.len() as u8);
+        for edge in block.boxes.iter().flatten() {
+            writer.u8(*edge as u8);
+        }
+        writer.u8(block.sturdy);
+        writer.bool(block.burns);
+        writer.bool(block.free);
         writer.u8(block.tint_kind);
         writer.rgb(block.fixed_tint);
         let traits = block.traits;
@@ -663,7 +670,14 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         let fluid_tile = reader.u16()?;
         let layer = reader.u8()?;
         let spray = *Spray::ALL.get(reader.u8()? as usize)?;
-        let way = reader.u8()?;
+        let way = reader.u16()?;
+        let mut boxes = vec![[0; 6]; reader.u8()?.into()];
+        for edge in boxes.as_flattened_mut() {
+            *edge = reader.u8()? as i8;
+        }
+        let sturdy = reader.u8()?;
+        let burns = reader.bool()?;
+        let free = reader.bool()?;
         let tint_kind = reader.u8()?;
         let fixed_tint = reader.rgb()?;
         let traits = BlockTraits {
@@ -694,6 +708,10 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             layer,
             spray,
             way,
+            boxes,
+            sturdy,
+            burns,
+            free,
             tint_kind,
             fixed_tint,
             traits,
