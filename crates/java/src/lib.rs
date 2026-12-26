@@ -3998,7 +3998,7 @@ mod tests {
             }
             hash
         };
-        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 25] = [
+        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 26] = [
             (
                 "26.3",
                 McVersion::V26_3,
@@ -4205,6 +4205,15 @@ mod tests {
                 -462,
                 -459,
                 0xb3ee9057bf1b4190,
+            ),
+            (
+                "1.18.2",
+                McVersion::V1_18_2,
+                "dasboot",
+                Dimension::Overworld,
+                20,
+                -19,
+                0xb8abba0a1ee4bfc0,
             ),
             (
                 "1.18.2",

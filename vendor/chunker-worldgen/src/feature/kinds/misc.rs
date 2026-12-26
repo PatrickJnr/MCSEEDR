@@ -425,7 +425,6 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
     let slab = blocks.block(b.sandstone_slab).default_state;
     let wall = blocks.block(b.sandstone).default_state;
     let fluid = blocks.block(b.water).default_state;
-    let suspicious = blocks.block(b.suspicious_sand).default_state;
     let archaeology = env.version >= McVersion::V1_20_1;
     let mut pos = origin.above();
     while region.is_empty_block(pos) && pos.y > region.min_y() + 2 {
@@ -494,6 +493,7 @@ pub fn desert_well(region: &mut Region, random: &mut dyn RandomSource, origin: B
     ];
     let first = choices[random.next_int_bounded(5) as usize];
     let second = choices[random.next_int_bounded(5) as usize];
+    let suspicious = blocks.block(b.suspicious_sand).default_state;
     desert_well_suspicious(region, first.below(), suspicious);
     desert_well_suspicious(region, second.below().below(), suspicious);
     true
