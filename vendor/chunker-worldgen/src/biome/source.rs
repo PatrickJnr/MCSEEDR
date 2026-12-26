@@ -270,7 +270,7 @@ impl BiomeSource {
         let e = sample(&climate.erosion);
         let w = sample(&climate.weirdness);
         let found: Vec<BiomeId> = (0..vol.size())
-            .map(|i| *list.find_value(&TargetPoint::new(t[i], h[i], c[i], e[i], 0.0, w[i])))
+            .map(|i| *list.find_value_afresh(&TargetPoint::new(t[i], h[i], c[i], e[i], 0.0, w[i])))
             .collect();
         let at = |i: i32, min: i32| (quart(i, min) - quart(0, min)) / stride;
         (0..side * side)

@@ -221,6 +221,12 @@ impl<T: Clone> ParameterList<T> {
         &self.values[self.nodes[leaf].leaf.unwrap()].1
     }
 
+    /// `findValue` without the previous result, for maps: ties always end the same way.
+    pub fn find_value_afresh(&self, target: &TargetPoint) -> &T {
+        let leaf = self.search(self.root, &target.to_array(), None);
+        &self.values[self.nodes[leaf].leaf.unwrap()].1
+    }
+
     /// `findValueBruteForce` (for tests).
     pub fn find_value_brute_force(&self, target: &TargetPoint) -> &T {
         let fitness = |p: &ParameterPoint| {

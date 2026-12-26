@@ -106,6 +106,20 @@ fn biome_fixtures_match_cli_json() {
 }
 
 #[test]
+fn versions_with_3d_worlds_have_no_shaded_or_large_biome_maps() {
+    for option in ["--relief", "--large-biomes"] {
+        let command = ["biomes", "--version", "26.3", "--seed", "1", option];
+        let output = run(&command.map(String::from));
+        assert!(!output.status.success());
+        let text = String::from_utf8_lossy(&output.stderr).to_string();
+        assert!(
+            text.contains("only for versions without 3D worlds"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn biome_maps_start_at_the_block_they_are_asked_for() {
     let biome_at = |command: &[&str], place: [&str; 3]| {
         let [dimension, x, z] = place;

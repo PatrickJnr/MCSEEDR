@@ -507,6 +507,26 @@ impl Java263Generator {
             .collect()
     }
 
+    pub fn biomes_at(&self, places: &[[i32; 2]], height: Option<i32>, blocks: bool) -> Vec<u16> {
+        const GROUND: i32 = 64;
+        let terrain = &self.generator;
+        let (source, climate) = (&terrain.biome_source, &terrain.climate);
+        let mut ctx = SamplerContext::cached(Default::default());
+        let mut known = HashMap::new();
+        let mut cell = |x: i32, y: i32, z: i32| {
+            *known.entry([x, y, z]).or_insert_with(|| match height {
+                Some(_) => source.noise_biome(climate, &mut ctx, x, y, z),
+                None => source.surface_grid(climate, &mut ctx, x << 2, z << 2, 1, 1)[0],
+            })
+        };
+        let y = height.unwrap_or(GROUND);
+        let mut biome = |&[x, z]: &[i32; 2]| match blocks {
+            true => terrain.biome_manager.get_biome(x, y, z, &mut cell).0,
+            false => cell(x >> 2, y >> 2, z >> 2).0,
+        };
+        places.iter().map(&mut biome).collect()
+    }
+
     pub fn biome(&self, id: u16) -> BiomeEntry {
         self.biome_entry(BiomeId(id))
     }
@@ -569,6 +589,46 @@ mod tests {
         }
         assert!(close * 100 > total * 85, "{close} of {total} heights");
         assert!(wet * 100 > total * 90, "{wet} of {total} water columns");
+    }
+
+    #[test]
+    fn biome_maps_agree_with_the_chunks_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.exists() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
+        let corner = [92 * 16, -105 * 16];
+        let square = |side: i32, step: i32| -> Vec<[i32; 2]> {
+            (0..side * side)
+                .map(|i| [corner[0] + i % side * step, corner[1] + i / side * step])
+                .collect()
+        };
+        let mut seen = HashSet::new();
+        for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
+            let generator = data.generator(seed, dimension).unwrap();
+            let chunk = generator.generate(92, -105).unwrap();
+            let places = square(16, 1);
+            for y in [1, 62, 101] {
+                let map = generator.biomes_at(&places, Some(y), false);
+                for ([x, z], id) in places.iter().zip(map) {
+                    let stored = chunk.biome_at(x & 15, y, z & 15).unwrap();
+                    assert_eq!(stored.name, generator.biome(id).name, "{x} {y} {z}");
+                    seen.insert(id);
+                }
+            }
+            let cells = square(64, 4);
+            let mut surface = generator.biomes_at(&cells, None, false);
+            assert_eq!(surface, generator.biome_grid(corner, 64, 4));
+            seen.extend(&surface);
+            let backwards: Vec<_> = cells.into_iter().rev().collect();
+            surface.reverse();
+            assert_eq!(surface, generator.biomes_at(&backwards, None, false));
+        }
+        assert!(seen.len() > 5, "{seen:?}");
     }
 
     #[test]

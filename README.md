@@ -93,6 +93,7 @@ Some things still differ. In the game, the order in which neighbouring chunks ar
 ```text
 mcseedr --ver 26.3 --seed dasboot --chunksize 16 --out map.png
 mcseedr structures --version 26.3 --seed dasboot --kind village --radius 2000
+mcseedr biomes --version 26.3 --seed dasboot --scale 16 --png biomes.png
 mcseedr entities --version 26.3 --out mobs.png
 ```
 

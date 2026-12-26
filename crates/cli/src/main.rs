@@ -7,8 +7,8 @@ use mcseedr_core::{
     jar_version_ids, matrix_markdown, snapshot_release,
 };
 use mcseedr_cubiomes::{
-    BiomeGrid, CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest,
-    biome_color, biome_name, is_structure_supported, mc_id_for_version, mc_id_from_name,
+    CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest, biome_color,
+    biome_color_by_name, biome_name, is_structure_supported, mc_id_for_version, mc_id_from_name,
     shaded_relief_color, start_seed_search, structure_config, structure_pos, supported_structures,
 };
 use mcseedr_export::{
@@ -248,8 +248,10 @@ enum Command {
         y: i32,
         #[arg(long, default_value_t = 1, help = "1 for blocks, 4 for biome cells")]
         scale: i32,
-        #[arg(long, help = "World type Large Biomes")]
+        #[arg(long, help = "World type Large Biomes, for versions without 3D worlds")]
         large_biomes: bool,
+        #[command(flatten)]
+        data: DataArgs,
         #[arg(long, help = "Print JSON")]
         json: bool,
         #[arg(allow_hyphen_values = true, help = "Position in blocks")]
@@ -291,10 +293,12 @@ enum Command {
         height: usize,
         #[arg(long, default_value_t = 4, help = "Pixels per cell")]
         cell_size: u32,
-        #[arg(long, help = "World type Large Biomes")]
+        #[arg(long, help = "World type Large Biomes, for versions without 3D worlds")]
         large_biomes: bool,
-        #[arg(long, help = "Shade hills")]
+        #[arg(long, help = "Shade hills, for versions without 3D worlds")]
         relief: bool,
+        #[command(flatten)]
+        data: DataArgs,
         #[arg(long, help = "PNG file to write")]
         png: Option<PathBuf>,
         #[arg(long, help = "Print JSON")]
@@ -750,6 +754,158 @@ fn check_dimension_capability(version: &VersionEntry, dimension: Dimension) -> R
     Ok(())
 }
 
+struct BiomeArea {
+    dimension: Dimension,
+    corner: [i32; 2],
+    y: Option<i32>,
+    scale: i32,
+    size: [usize; 2],
+    large_biomes: bool,
+    relief: bool,
+}
+
+struct BiomeKind {
+    id: Option<i32>,
+    name: String,
+    color: [u8; 3],
+    cells: usize,
+}
+
+struct BiomeMap {
+    kinds: Vec<BiomeKind>,
+    cells: Vec<usize>,
+    heights: Option<Vec<f32>>,
+}
+
+fn biome_version(edition: Edition, id: &str) -> Result<&'static VersionEntry> {
+    match find(edition, id) {
+        Some(version) if version.backend == "chunker-worldgen" => Ok(version),
+        _ => cubiomes_version_for(edition, id),
+    }
+}
+
+fn biome_map(
+    version: &'static VersionEntry,
+    seed: Seed,
+    area: &BiomeArea,
+    data: &DataArgs,
+) -> Result<BiomeMap> {
+    check_dimension_capability(version, area.dimension)?;
+    if !matches!(area.scale, 1 | 4 | 16 | 64 | 256) {
+        bail!("--scale must be 1, 4, 16, 64 or 256");
+    }
+    if version.backend == "chunker-worldgen" {
+        jar_biome_map(version, seed, area, data)
+    } else {
+        cubiomes_biome_map(version, seed, area)
+    }
+}
+
+fn jar_biome_map(
+    version: &'static VersionEntry,
+    seed: Seed,
+    area: &BiomeArea,
+    data: &DataArgs,
+) -> Result<BiomeMap> {
+    if area.large_biomes || area.relief {
+        bail!(
+            "--large-biomes and --relief are only for versions without 3D worlds, not for Java {}",
+            version.id
+        );
+    }
+    let middle = |edge: i32| edge.div_euclid(area.scale) * area.scale + area.scale / 2;
+    let ([x, z], [width, height]) = (area.corner.map(middle), area.size);
+    let count = width.checked_mul(height).filter(|count| *count > 0);
+    let count = count
+        .filter(|count| *count <= 16_000_000)
+        .ok_or_else(|| anyhow!("a map needs 1 to 16,000,000 cells"))?;
+    let step = |from: i32, cells: usize| from.saturating_add((cells as i32) * area.scale);
+    let places: Vec<[i32; 2]> = (0..count)
+        .map(|cell| [step(x, cell % width), step(z, cell / width)])
+        .collect();
+    let generator = load_data(data, version.id)?.generator(seed, area.dimension)?;
+    let found: Vec<u16> = places
+        .par_chunks((count / 64).max(4096))
+        .flat_map_iter(|part| generator.biomes_at(part, area.y, area.scale == 1))
+        .collect();
+    let kind = |id: i32| {
+        let name = generator.biome(id as u16).name;
+        BiomeKind {
+            id: None,
+            color: biome_color_by_name(&name).unwrap_or([128; 3]),
+            name: name.trim_start_matches("minecraft:").to_string(),
+            cells: 0,
+        }
+    };
+    Ok(sort_biomes(found.into_iter().map(i32::from), kind))
+}
+
+fn cubiomes_biome_map(
+    version: &'static VersionEntry,
+    seed: Seed,
+    area: &BiomeArea,
+) -> Result<BiomeMap> {
+    if area.relief && version.edition == Edition::Bedrock {
+        bail!("Approximate relief is not offered for Bedrock because block terrain is Unsupported");
+    }
+    if area.relief && area.scale != 4 {
+        bail!("--relief requires --scale 4 (1:4 Cubiomes relief cells)");
+    }
+    let surface = if mc_id_for_version(version) < mc_id_from_name("1.18") {
+        63
+    } else {
+        ABOVE_GROUND
+    };
+    let ([x, z], [width, height]) = (area.corner, area.size);
+    let origin = biome_cell(area.scale, [x, area.y.unwrap_or(surface), z]);
+    let generator =
+        CubiomesGenerator::new(version, area.dimension, seed, flags(area.large_biomes))?;
+    let grid = generator.biomes(area.scale, origin, [width, 1, height])?;
+    let heights = match area.relief {
+        true => Some(generator.approx_heights(origin.x, origin.z, width, height)?),
+        false => None,
+    };
+    let kind = |id: i32| BiomeKind {
+        id: Some(id),
+        name: biome_name(version, BiomeId(id)),
+        color: biome_color(BiomeId(id)),
+        cells: 0,
+    };
+    Ok(BiomeMap {
+        heights,
+        ..sort_biomes(grid.ids.into_iter(), kind)
+    })
+}
+
+fn sort_biomes(ids: impl Iterator<Item = i32>, kind: impl Fn(i32) -> BiomeKind) -> BiomeMap {
+    let mut known: HashMap<i32, usize> = HashMap::new();
+    let mut kinds: Vec<BiomeKind> = Vec::new();
+    let cells = ids
+        .map(|id| {
+            let index = *known.entry(id).or_insert_with(|| {
+                kinds.push(kind(id));
+                kinds.len() - 1
+            });
+            kinds[index].cells += 1;
+            index
+        })
+        .collect();
+    BiomeMap {
+        kinds,
+        cells,
+        heights: None,
+    }
+}
+
+fn biome_note(version: &VersionEntry, relief: bool) -> String {
+    match version.backend {
+        "chunker-worldgen" => format!("From the official {} server file.", version.id),
+        "cubiomes-biomes" => "Bedrock Overworld biome parity with Java since 1.18.30 via the Cubiomes biome model. Overworld biomes and the fixed Bedrock slime-chunk pattern are supported; terrain, features, caves and structures are not supported.".to_string(),
+        _ if relief => "Cubiomes biome model with approximate surface heights. This is not block terrain and omits caves, features and structures.".to_string(),
+        _ => "Cubiomes biome model. This is not block terrain.".to_string(),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cmd_biome(
     edition_text: &str,
@@ -759,26 +915,27 @@ fn cmd_biome(
     y: i32,
     scale: i32,
     large_biomes: bool,
+    data: &DataArgs,
     json: bool,
     x: i32,
     z: i32,
 ) -> Result<()> {
     let edition = parse_edition_name(edition_text)?;
-    let version = cubiomes_version_for(edition, version_id)?;
+    let version = biome_version(edition, version_id)?;
     let seed = parse_seed(edition, seed_text)?;
-    let dimension = parse_dimension(dimension_text)?;
-    check_dimension_capability(version, dimension)?;
-    let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
-    let cell = biome_cell(scale, [x, y, z]);
-    let biome = generator.biome_at(scale, cell.x, cell.y, cell.z)?;
-    let name = biome_name(version, biome);
-    let color = biome_color(biome);
-    let note = match edition {
-        Edition::Java => "Cubiomes biome model. This is not block terrain.",
-        Edition::Bedrock => {
-            "Bedrock Overworld biome parity with Java since 1.18.30 via the Cubiomes biome model. Overworld biomes and the fixed Bedrock slime-chunk pattern are supported; terrain, features, caves and structures are not supported."
-        }
+    let area = BiomeArea {
+        dimension: parse_dimension(dimension_text)?,
+        corner: [x, z],
+        y: Some(y),
+        scale,
+        size: [1, 1],
+        large_biomes,
+        relief: false,
     };
+    let map = biome_map(version, seed, &area, data)?;
+    let biome = &map.kinds[0];
+    let level = version.capability(Aspect::Biomes).label();
+    let note = biome_note(version, false);
     if json {
         println!(
             "{}",
@@ -786,67 +943,49 @@ fn cmd_biome(
                 "edition": edition.id(),
                 "version": version.id,
                 "seed": seed.signed(),
-                "dimension": dimension.id(),
+                "dimension": area.dimension.id(),
                 "x": x,
                 "y": y,
                 "z": z,
                 "scale": scale,
-                "biome_id": biome.raw(),
-                "biome": name,
-                "color": color,
-                "level": "Compatible",
+                "biome_id": biome.id,
+                "biome": biome.name,
+                "color": biome.color,
+                "level": level,
                 "note": note,
             }))?
         );
     } else {
+        let id = biome.id.map_or(String::new(), |id| format!("id {id}, "));
+        let [red, green, blue] = biome.color;
         println!(
-            "{name} (id {}, rgb {}, {}, {}, level: Compatible)",
-            biome.raw(),
-            color[0],
-            color[1],
-            color[2]
+            "{} ({id}rgb {red}, {green}, {blue}, level: {level})",
+            biome.name
         );
         println!(
             "{} {}, seed {}, {}, ({x}, {y}, {z}), scale 1:{scale}",
             edition_short(edition),
             version.id,
             seed.signed(),
-            dimension.label()
+            area.dimension.label()
         );
         println!("note: {note}");
     }
     Ok(())
 }
 
-fn biome_counts(version: &VersionEntry, grid: &BiomeGrid) -> Vec<(String, i32, usize, [u8; 3])> {
-    let mut counts: BTreeMap<i32, usize> = BTreeMap::new();
-    for id in &grid.ids {
-        *counts.entry(*id).or_default() += 1;
-    }
-    let mut rows: Vec<(String, i32, usize, [u8; 3])> = counts
-        .into_iter()
-        .map(|(id, count)| {
-            let biome = BiomeId(id);
-            (biome_name(version, biome), id, count, biome_color(biome))
-        })
-        .collect();
-    rows.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)));
-    rows
-}
-
 fn write_biome_png(
-    version: &VersionEntry,
-    grid: &BiomeGrid,
-    heights: Option<&[f32]>,
+    map: &BiomeMap,
+    [columns, rows]: [usize; 2],
     cell_size: u32,
     path: &Path,
 ) -> Result<(u32, u32)> {
     let cell = cell_size.clamp(1, 32);
-    let width = u32::try_from(grid.size[0])
+    let width = u32::try_from(columns)
         .ok()
         .and_then(|v| v.checked_mul(cell))
         .ok_or_else(|| anyhow!("image width overflows"))?;
-    let height = u32::try_from(grid.size[2])
+    let height = u32::try_from(rows)
         .ok()
         .and_then(|v| v.checked_mul(cell))
         .ok_or_else(|| anyhow!("image height overflows"))?;
@@ -854,27 +993,23 @@ fn write_biome_png(
         bail!("biome image is too large: {width}x{height}");
     }
     let mut rgb = vec![0u8; width as usize * height as usize * 3];
-    for iz in 0..grid.size[2] {
-        for ix in 0..grid.size[0] {
-            let biome = BiomeId(grid.get(ix, 0, iz).unwrap_or(-1));
-            let mut color = biome_color(biome);
-            if let Some(heights) = heights {
-                color = shaded_relief_color(color, heights, grid.size[0], grid.size[2], ix, iz);
+    for iz in 0..rows {
+        for ix in 0..columns {
+            let mut color = map.kinds[map.cells[iz * columns + ix]].color;
+            if let Some(heights) = &map.heights {
+                color = shaded_relief_color(color, heights, columns, rows, ix, iz);
             }
             for dy in 0..cell {
                 for dx in 0..cell {
                     let px = ix * cell as usize + dx as usize;
                     let py = iz * cell as usize + dy as usize;
                     let offset = (py * width as usize + px) * 3;
-                    rgb[offset] = color[0];
-                    rgb[offset + 1] = color[1];
-                    rgb[offset + 2] = color[2];
+                    rgb[offset..offset + 3].copy_from_slice(&color);
                 }
             }
         }
     }
     write_png(path, width, height, &rgb)?;
-    let _ = version;
     Ok((width, height))
 }
 
@@ -893,49 +1028,40 @@ fn cmd_biomes(
     cell_size: u32,
     large_biomes: bool,
     relief: bool,
+    data: &DataArgs,
     png: Option<&Path>,
     json: bool,
 ) -> Result<()> {
     let edition = parse_edition_name(edition_text)?;
-    let version = cubiomes_version_for(edition, version_id)?;
+    let version = biome_version(edition, version_id)?;
     let seed = parse_seed(edition, seed_text)?;
-    let dimension = parse_dimension(dimension_text)?;
-    check_dimension_capability(version, dimension)?;
-    if relief && edition == Edition::Bedrock {
-        bail!("Approximate relief is not offered for Bedrock because block terrain is Unsupported");
-    }
-    let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
-    let surface = if mc_id_for_version(version) < mc_id_from_name("1.18") {
-        63
-    } else {
-        ABOVE_GROUND
+    let area = BiomeArea {
+        dimension: parse_dimension(dimension_text)?,
+        corner: [x, z],
+        y,
+        scale,
+        size: [width, height],
+        large_biomes,
+        relief,
     };
-    let origin = biome_cell(scale, [x, y.unwrap_or(surface), z]);
-    let grid = generator.biomes(scale, origin, [width, 1, height])?;
-    let heights = if relief {
-        if scale != 4 {
-            bail!("--relief requires --scale 4 (1:4 Cubiomes relief cells)");
-        }
-        Some(generator.approx_heights(origin.x, origin.z, width, height)?)
-    } else {
-        None
-    };
-    let counts = biome_counts(version, &grid);
-    let image = match png {
-        Some(path) => Some(write_biome_png(
-            version,
-            &grid,
-            heights.as_deref(),
-            cell_size,
-            path,
-        )?),
-        None => None,
-    };
+    let map = biome_map(version, seed, &area, data)?;
+    let image = png
+        .map(|path| write_biome_png(&map, area.size, cell_size, path))
+        .transpose()?;
+    let mut kinds: Vec<&BiomeKind> = map.kinds.iter().collect();
+    kinds.sort_by(|a, b| b.cells.cmp(&a.cells).then(a.name.cmp(&b.name)));
+    let level = version.capability(Aspect::Biomes).label();
+    let note = biome_note(version, relief);
     if json {
-        let rows: Vec<serde_json::Value> = counts
+        let rows: Vec<serde_json::Value> = kinds
             .iter()
-            .map(|(name, id, count, color)| {
-                serde_json::json!({"biome": name, "id": id, "cells": count, "color": color})
+            .map(|kind| {
+                serde_json::json!({
+                    "biome": kind.name,
+                    "id": kind.id,
+                    "cells": kind.cells,
+                    "color": kind.color,
+                })
             })
             .collect();
         println!(
@@ -944,45 +1070,38 @@ fn cmd_biomes(
                 "edition": edition.id(),
                 "version": version.id,
                 "seed": seed.signed(),
-                "dimension": dimension.id(),
+                "dimension": area.dimension.id(),
                 "scale": scale,
                 "origin": {"x": x, "y": y, "z": z},
                 "cells": {"width": width, "height": height},
                 "image": image.map(|(w, h)| serde_json::json!({"width": w, "height": h, "path": png.map(|p| p.display().to_string())})),
                 "biomes": rows,
                 "relief": relief,
-                "level": if relief { "Compatible biomes, Approximate relief" } else { "Compatible" },
-                "note": if edition == Edition::Bedrock { "Bedrock Overworld biome parity with Java since 1.18.30 via the Cubiomes biome model. Overworld biomes and the fixed Bedrock slime-chunk pattern are supported; terrain, features, caves and structures are not supported." } else if relief { "Biome cells with approximate Cubiomes surface height shading. Approximate relief is not block terrain and omits caves, features and structures." } else { "Biome cells at the selected scale. This is not block terrain." },
+                "level": level,
+                "note": note,
             }))?
         );
     } else {
         println!(
-            "{} {} | seed {} | {} | scale 1:{scale} | {}x{} cells",
+            "{} {} | seed {} | {} | scale 1:{scale} | {width}x{height} cells",
             edition_short(edition),
             version.id,
             seed.signed(),
-            dimension.label(),
-            width,
-            height
+            area.dimension.label()
         );
-        for (name, id, count, _) in &counts {
-            let percent = *count as f64 * 100.0 / grid.len() as f64;
-            println!("  {name:<32} id {id:>3}  {count:>8} cells  {percent:5.1}%");
+        for kind in kinds {
+            let percent = kind.cells as f64 * 100.0 / map.cells.len() as f64;
+            let id = kind.id.map_or(String::new(), |id| format!("id {id:>3}  "));
+            println!(
+                "  {:<32} {id}{:>8} cells  {percent:5.1}%",
+                kind.name, kind.cells
+            );
         }
         if let (Some(path), Some((w, h))) = (png, image) {
             println!("wrote {w}x{h} PNG to {}", path.display());
         }
-        if edition == Edition::Bedrock {
-            println!(
-                "level: Compatible Overworld biomes (Bedrock parity with Java since 1.18.30 via Cubiomes; terrain, features, caves and structures are Unsupported; Bedrock slime chunks use the fixed seed-independent pattern)"
-            );
-        } else if relief {
-            println!(
-                "level: Compatible biomes; Approximate relief from Cubiomes surface height estimate (not block terrain)"
-            );
-        } else {
-            println!("level: Compatible (Cubiomes biome model, not block terrain)");
-        }
+        println!("level: {level}");
+        println!("note: {note}");
     }
     Ok(())
 }
@@ -2774,6 +2893,7 @@ fn run(cli: Cli) -> Result<()> {
             y,
             scale,
             large_biomes,
+            data,
             json,
             x,
             z,
@@ -2785,6 +2905,7 @@ fn run(cli: Cli) -> Result<()> {
             y,
             scale,
             large_biomes,
+            &data,
             json,
             x,
             z,
@@ -2803,6 +2924,7 @@ fn run(cli: Cli) -> Result<()> {
             cell_size,
             large_biomes,
             relief,
+            data,
             png,
             json,
         } => cmd_biomes(
@@ -2819,6 +2941,7 @@ fn run(cli: Cli) -> Result<()> {
             cell_size,
             large_biomes,
             relief,
+            &data,
             png.as_deref(),
             json,
         ),

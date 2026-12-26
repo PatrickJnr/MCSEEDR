@@ -56,3 +56,4 @@
 
 - `mcseedr` lists structures and biomes, searches seeds, exports maps and draws mobs without opening a window.
 - Positions are always in blocks, also for biome maps of any scale. Without a height, a map shows the surface.
+- `biome` and `biomes` read the official files for every version with 3D worlds, snapshots included.
