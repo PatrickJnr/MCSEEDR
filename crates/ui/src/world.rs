@@ -150,10 +150,7 @@ impl McseedrApp {
             stage: self.shell.stage,
             camera: Some((self.rig.mode(), self.rig.goal())),
         };
-        if let Ok(text) = serde_json::to_string_pretty(&session) {
-            let _ = std::fs::create_dir_all(saved_seeds::default_user_dir());
-            let _ = std::fs::write(session_path(), text);
-        }
+        let _ = write_whole(&session_path(), &session);
     }
 
     pub(super) fn keep_settings(&mut self) {

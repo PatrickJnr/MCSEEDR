@@ -429,13 +429,7 @@ impl UiSettings {
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|err| format!("Could not create settings folder: {err}"))?;
-        }
-        let text = serde_json::to_string_pretty(self)
-            .map_err(|err| format!("Could not encode settings: {err}"))?;
-        std::fs::write(path, text).map_err(|err| format!("Could not write settings: {err}"))
+        write_whole(path, self).map_err(|err| format!("Could not write settings: {err}"))
     }
 
     pub fn sanitize(&mut self) {

@@ -71,7 +71,7 @@ use mcseedr_java::{
     EnvironmentColors, Java263Data, StructureCacheRequest, jar_fingerprint, structure_cache_key,
 };
 use mcseedr_renderer::{FrameGlobals, Photo, SETUP_THREAD, WaterQuality};
-use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug};
+use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug, write_whole};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};

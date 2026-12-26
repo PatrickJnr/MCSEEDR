@@ -122,12 +122,7 @@ impl Places {
     }
 
     fn save(&self) -> Result<(), String> {
-        let path = places_path();
-        if let Some(folder) = path.parent() {
-            std::fs::create_dir_all(folder).map_err(|err| err.to_string())?;
-        }
-        let text = serde_json::to_string_pretty(&self.list).map_err(|err| err.to_string())?;
-        std::fs::write(path, text).map_err(|err| err.to_string())
+        write_whole(&places_path(), &self.list)
     }
 }
 

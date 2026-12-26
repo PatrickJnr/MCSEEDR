@@ -1,3 +1,4 @@
+use mcseedr_core::paths::replace_file;
 use mcseedr_core::{Dimension, Edition};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -84,38 +85,30 @@ pub fn export_slug(value: &str) -> String {
     }
 }
 
-fn write_saved_seeds(path: &Path, entries: &[SavedSeed]) -> Result<(), String> {
+pub fn write_whole(path: &Path, content: &impl Serialize) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(content).map_err(|err| err.to_string())?;
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
     if let Some(parent) = parent {
         fs::create_dir_all(parent).map_err(|err| err.to_string())?;
     }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{counter}.tmp", std::process::id()));
+    let written = fs::write(&temp, text).and_then(|()| replace_file(&temp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written.map_err(|err| err.to_string())
+}
+
+fn write_saved_seeds(path: &Path, entries: &[SavedSeed]) -> Result<(), String> {
     let file = SavedSeedsFile {
         version: 1,
         seeds: entries.to_vec(),
     };
-    let text = serde_json::to_string_pretty(&file).map_err(|err| err.to_string())?;
-    let directory = parent.unwrap_or_else(|| Path::new("."));
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("saved-seeds.json");
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = directory.join(format!(
-        ".{file_name}.{}.{}.tmp",
-        std::process::id(),
-        counter
-    ));
-    if let Err(err) = fs::write(&temp, &text) {
-        let _ = fs::remove_file(&temp);
-        return Err(err.to_string());
-    }
-    if let Err(err) = mcseedr_core::paths::replace_file(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(err.to_string());
-    }
-    Ok(())
+    write_whole(path, &file)
 }
 
 impl SavedSeeds {
