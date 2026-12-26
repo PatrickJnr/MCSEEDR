@@ -106,6 +106,46 @@ fn biome_fixtures_match_cli_json() {
 }
 
 #[test]
+fn biome_maps_start_at_the_block_they_are_asked_for() {
+    let biome_at = |command: &[&str], place: [&str; 3]| {
+        let [dimension, x, z] = place;
+        let common = ["--version", "1.17.1", "--seed", "dasboot", "--json"];
+        let mut words = vec![command[0], "--dimension", dimension];
+        words.extend(common);
+        words.extend(&command[1..]);
+        match command[0] {
+            "biome" => words.extend(["--", x, z]),
+            _ => words.extend(["--width", "1", "--height", "1", "--x", x, "--z", z]),
+        }
+        serde_json::from_str::<Value>(&run_ok(&words)).unwrap()
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for [x, z] in [
+        ["-1024", "-1024"],
+        ["-256", "512"],
+        ["768", "-512"],
+        ["2048", "1024"],
+    ] {
+        let place = ["nether", x, z];
+        let single = biome_at(&["biome", "--scale", "4"], place);
+        seen.insert(single["biome"].to_string());
+        for scale in ["4", "16", "64", "256"] {
+            let map = biome_at(&["biomes", "--scale", scale], place);
+            assert_eq!(
+                map["biomes"][0]["biome"], single["biome"],
+                "{x} {z} 1:{scale}"
+            );
+        }
+        let place = ["overworld", x, z];
+        let single = biome_at(&["biome", "--scale", "4"], place);
+        seen.insert(single["biome"].to_string());
+        let map = biome_at(&["biomes", "--scale", "4"], place);
+        assert_eq!(map["biomes"][0]["biome"], single["biome"], "{x} {z}");
+    }
+    assert!(seen.len() > 3, "{seen:?}");
+}
+
+#[test]
 fn bedrock_modern_biome_matches_java_profile() {
     let bedrock: Value = serde_json::from_str(&run_ok(&[
         "biome",

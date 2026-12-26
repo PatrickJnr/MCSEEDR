@@ -8,8 +8,8 @@ use mcseedr_core::{
 };
 use mcseedr_cubiomes::{
     BiomeGrid, CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest,
-    biome_color, biome_name, is_structure_supported, shaded_relief_color, start_seed_search,
-    structure_config, structure_pos, supported_structures,
+    biome_color, biome_name, is_structure_supported, mc_id_for_version, mc_id_from_name,
+    shaded_relief_color, start_seed_search, structure_config, structure_pos, supported_structures,
 };
 use mcseedr_export::{
     ExportConfig, ExportSummary, default_jars_dir, download_version_jars, export, jar_file_ready,
@@ -32,6 +32,7 @@ use std::time::Instant;
 const SHEET_COLOR: [u8; 3] = [34, 37, 43];
 const LABEL_COLOR: [u8; 3] = [205, 210, 218];
 const LABEL_HEIGHT: usize = 20;
+const ABOVE_GROUND: i32 = 256;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -272,8 +273,12 @@ enum Command {
         #[arg(long, default_value_t = 0, help = "Top edge in blocks")]
         #[arg(allow_hyphen_values = true)]
         z: i32,
-        #[arg(long, default_value_t = 63, help = "Height in blocks")]
-        y: i32,
+        #[arg(
+            long,
+            allow_hyphen_values = true,
+            help = "Height in blocks, the surface when left out"
+        )]
+        y: Option<i32>,
         #[arg(
             long,
             default_value_t = 4,
@@ -553,6 +558,15 @@ fn parse_edition(value: Option<&str>) -> Result<Option<Edition>> {
     }
 }
 
+fn biome_cell(scale: i32, [x, y, z]: [i32; 3]) -> GridPos {
+    let scale = scale.max(1);
+    GridPos {
+        x: x.div_euclid(scale),
+        y: y.div_euclid(scale.min(4)),
+        z: z.div_euclid(scale),
+    }
+}
+
 fn flags(large_biomes: bool) -> GenFlags {
     if large_biomes {
         GenFlags::LARGE_BIOMES
@@ -755,7 +769,8 @@ fn cmd_biome(
     let dimension = parse_dimension(dimension_text)?;
     check_dimension_capability(version, dimension)?;
     let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
-    let biome = generator.biome_at(scale, x, y, z)?;
+    let cell = biome_cell(scale, [x, y, z]);
+    let biome = generator.biome_at(scale, cell.x, cell.y, cell.z)?;
     let name = biome_name(version, biome);
     let color = biome_color(biome);
     let note = match edition {
@@ -871,7 +886,7 @@ fn cmd_biomes(
     dimension_text: &str,
     x: i32,
     z: i32,
-    y: i32,
+    y: Option<i32>,
     scale: i32,
     width: usize,
     height: usize,
@@ -890,12 +905,18 @@ fn cmd_biomes(
         bail!("Approximate relief is not offered for Bedrock because block terrain is Unsupported");
     }
     let generator = CubiomesGenerator::new(version, dimension, seed, flags(large_biomes))?;
-    let grid = generator.biomes(scale, GridPos { x, y, z }, [width, 1, height])?;
+    let surface = if mc_id_for_version(version) < mc_id_from_name("1.18") {
+        63
+    } else {
+        ABOVE_GROUND
+    };
+    let origin = biome_cell(scale, [x, y.unwrap_or(surface), z]);
+    let grid = generator.biomes(scale, origin, [width, 1, height])?;
     let heights = if relief {
         if scale != 4 {
             bail!("--relief requires --scale 4 (1:4 Cubiomes relief cells)");
         }
-        Some(generator.approx_heights(x, z, width, height)?)
+        Some(generator.approx_heights(origin.x, origin.z, width, height)?)
     } else {
         None
     };

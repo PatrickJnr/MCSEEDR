@@ -55,3 +55,4 @@
 ### Command line
 
 - `mcseedr` lists structures and biomes, searches seeds, exports maps and draws mobs without opening a window.
+- Positions are always in blocks, also for biome maps of any scale. Without a height, a map shows the surface.
