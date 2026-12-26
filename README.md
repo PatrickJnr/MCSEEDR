@@ -39,6 +39,8 @@ MCSEEDR shows what a Minecraft seed really looks like, without starting the game
 
 **Find.** Press Ctrl+K and type "village", "cherry grove", "fox" or coordinates. Search for structures and biomes, compare two seeds, or let MCSEEDR look for a seed that has what you want. The map adds slime chunks and height lines.
 
+**Open your own worlds.** Drop the folder of a Minecraft world or its `level.dat` on the window, or let MCSEEDR look for worlds in the folders of Minecraft and the usual launchers. It takes the seed, the version and the spawn from the save and makes the terrain new. It does not show what you built, and it never changes anything in the folder.
+
 **Look closer.** The gallery shows every mob of the chosen version with its variants, young and movements. The player view shows any skin and cape, from a file or by player name.
 
 **Keep.** Take pictures up to 8K, export maps and transparent player pictures as PNG, and save seeds and places.
@@ -109,6 +111,8 @@ cargo run --release -p mcseedr-ui
 ## Your files and your privacy
 
 Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to look for updates. It sends nothing about you or your seeds unless you switch that on.
+
+Your Minecraft worlds stay on your computer. MCSEEDR looks for them only when you press the button for it, opens their files for reading only, and never sends their names, folders or seeds, whatever is switched on.
 
 Settings has a page named Privacy with two switches of that kind, both off: usage statistics under a random ID, and a status on your Discord profile. It lists everything that would be sent, and so does the [privacy page](https://mcseedr.grimtech.co.uk/privacy/) of the website.
 

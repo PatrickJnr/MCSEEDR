@@ -2278,6 +2278,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcseedr-saves"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "mcseedr-core",
+ "serde_json",
+ "thiserror 2.0.24",
+ "zip 9.10.1",
+]
+
+[[package]]
 name = "mcseedr-ui"
 version = "0.1.0"
 dependencies = [
@@ -2293,6 +2304,7 @@ dependencies = [
  "mcseedr-export",
  "mcseedr-java",
  "mcseedr-renderer",
+ "mcseedr-saves",
  "png",
  "rayon",
  "rfd",

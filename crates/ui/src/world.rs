@@ -28,6 +28,9 @@ pub(super) enum Picked {
     Skin,
     Cape,
     ExportFolder,
+    Save,
+    LevelDat,
+    SavesFolder,
 }
 
 pub(super) fn first_world() -> (String, String) {
@@ -190,6 +193,7 @@ impl McseedrApp {
             return;
         }
         self.settings_written = watch_settings(ctx.clone());
+        self.saves.recall();
         if self.prefs.update_on_launch {
             self.check_updates(true, ctx);
         }
@@ -542,7 +546,10 @@ impl McseedrApp {
                 Picked::Skin | Picked::Cape => {
                     dialog.add_filter("Minecraft picture", &["png"]).pick_file()
                 }
-                Picked::ExportFolder => dialog.pick_folder(),
+                Picked::LevelDat => dialog
+                    .add_filter("Minecraft world", &["dat", "dat_old"])
+                    .pick_file(),
+                Picked::ExportFolder | Picked::Save | Picked::SavesFolder => dialog.pick_folder(),
             };
             Ok((what, path))
         };
@@ -574,6 +581,8 @@ impl McseedrApp {
             Picked::Skin => self.load_player_path(path, player::PlayerFileMode::Skin),
             Picked::Cape => self.load_player_path(path, player::PlayerFileMode::Cape),
             Picked::ExportFolder => self.exports.folder = path.display().to_string(),
+            Picked::Save | Picked::LevelDat => self.open_save(path, ctx),
+            Picked::SavesFolder => self.add_saves_folder(path, ctx),
         }
         ctx.request_repaint();
     }
@@ -629,6 +638,10 @@ impl McseedrApp {
         let dropped = ctx.input(|input| input.raw.dropped_files.clone());
         for file in dropped {
             let path = file.path().to_path_buf();
+            if path.is_dir() {
+                self.open_save(path, ctx);
+                continue;
+            }
             let kind = path.extension().and_then(|kind| kind.to_str());
             match kind.map(str::to_ascii_lowercase).as_deref() {
                 Some("png") => {
@@ -636,11 +649,13 @@ impl McseedrApp {
                     self.picked(Picked::Skin, path, ctx);
                 }
                 Some("json") => self.picked(Picked::ImportWorlds, path, ctx),
-                _ => self
-                    .shell
-                    .warn("Drop a skin picture or a saved worlds file here"),
+                Some("dat" | "dat_old") => self.open_save(path, ctx),
+                _ => self.shell.warn(
+                    "Drop the folder of a world, a level.dat, a skin picture or a saved worlds file here",
+                ),
             }
         }
+        self.poll_saves(ctx);
         self.poll_search(ctx);
         self.poll_mobs(ctx);
         self.poll_places(ctx);

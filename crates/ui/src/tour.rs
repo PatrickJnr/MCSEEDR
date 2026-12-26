@@ -122,6 +122,7 @@ struct Shot {
     stage: Stage,
     map: Option<[f64; 3]>,
     mob: Option<String>,
+    save: Option<PathBuf>,
     keys: bool,
     act: Vec<Act>,
     settle: Option<f32>,
@@ -146,7 +147,30 @@ pub(super) struct Tour {
     saving: Arc<AtomicBool>,
 }
 
+impl TourFile {
+    fn tour(self) -> Tour {
+        Tour {
+            out: self.out,
+            shots: self.shots.into(),
+            current: None,
+            applied_at: Instant::now(),
+            settled_at: None,
+            script: VecDeque::new(),
+            frames: Vec::new(),
+            reported: 0,
+            done: false,
+            saving: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
 impl Tour {
+    #[cfg(test)]
+    pub(super) fn still() -> Self {
+        let (out, shots) = (PathBuf::new(), Vec::new());
+        TourFile { out, shots }.tour()
+    }
+
     pub(super) fn from_env() -> Option<Self> {
         let path = std::env::var_os("MCSEEDR_TOUR")?;
         let parsed = std::fs::read_to_string(&path)
@@ -155,18 +179,7 @@ impl Tour {
                 serde_json::from_str::<TourFile>(&text).map_err(|err| err.to_string())
             });
         match parsed {
-            Ok(file) => Some(Self {
-                out: file.out,
-                shots: file.shots.into(),
-                current: None,
-                applied_at: Instant::now(),
-                settled_at: None,
-                script: VecDeque::new(),
-                frames: Vec::new(),
-                reported: 0,
-                done: false,
-                saving: Arc::new(AtomicBool::new(false)),
-            }),
+            Ok(file) => Some(file.tour()),
             Err(err) => {
                 eprintln!("TOUR FAILED {}: {err}", Path::new(&path).display());
                 std::process::exit(2);
@@ -221,7 +234,7 @@ impl McseedrApp {
             .textures
             .as_ref()
             .is_some_and(|textures| textures.clips_pending());
-        let shown = shown && !baking && !self.gallery.busy();
+        let shown = shown && !baking && !self.gallery.busy() && !self.saves.busy();
         let ready = waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
         let late = waited > SETTLE_TIMEOUT_SECS;
         if !ready && !late || !tour.script.is_empty() {
@@ -369,6 +382,9 @@ impl McseedrApp {
         }
         if let Some(mob) = &shot.mob {
             self.gallery.choose(mob);
+        }
+        if let Some(save) = &shot.save {
+            self.open_save(save.clone(), ctx);
         }
         self.prefs.turntable = false;
         self.studio.settle();

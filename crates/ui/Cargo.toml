@@ -22,6 +22,7 @@ mcseedr-cubiomes.workspace = true
 mcseedr-export.workspace = true
 mcseedr-java.workspace = true
 mcseedr-renderer.workspace = true
+mcseedr-saves.workspace = true
 rayon.workspace = true
 png.workspace = true
 rfd = "0.18"

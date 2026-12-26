@@ -5,6 +5,7 @@ members = [
     "crates/cubiomes",
     "crates/java",
     "crates/export",
+    "crates/saves",
     "crates/renderer",
     "crates/cli",
     "crates/ui",
@@ -22,6 +23,7 @@ mcseedr-cubiomes = { path = "crates/cubiomes" }
 mcseedr-java = { path = "crates/java" }
 mcseedr-export = { path = "crates/export" }
 mcseedr-renderer = { path = "crates/renderer" }
+mcseedr-saves = { path = "crates/saves" }
 
 anyhow = "1"
 bytemuck = { version = "1", features = ["derive"] }
@@ -31,6 +33,7 @@ chunker-nbt = "=0.3.3"
 clap = { version = "4", features = ["derive"] }
 chunker-worldgen = "=0.3.3"
 crossbeam-channel = "0.5"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 lz4_flex = "0.11"
 png = "0.18"
 rayon = "1.12"

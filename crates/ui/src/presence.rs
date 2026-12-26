@@ -27,7 +27,7 @@ const GOODBYE: Duration = Duration::from_millis(300);
 const OFF: &str = "Others see nothing, and MCSEEDR does not contact Discord.";
 const HIDE_SEED: &str = "Others see what you are doing (for example: Exploring a world), the dimension, whether it is the 3D view or the map, and how long this world has been open. They do not see the seed or the biome.";
 const SHOW_SEED: &str = "Others also see the number of the seed and the biome around you (for example: Exploring seed 2013921, Cherry Grove, Overworld).";
-pub(super) const NEVER_SHOWN: &str = "Never shown: your position, the text you typed as a seed, names and files. MCSEEDR only talks to the Discord app on your own computer, and the status ends when you close MCSEEDR. It is separate from the usage statistics: neither switches the other on.";
+pub(super) const NEVER_SHOWN: &str = "Never shown: your position, the text you typed as a seed, the seeds of worlds that you opened from a folder, names and files. MCSEEDR only talks to the Discord app on your own computer, and the status ends when you close MCSEEDR. It is separate from the usage statistics: neither switches the other on.";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum PresenceMode {
@@ -75,8 +75,8 @@ enum Doing {
 impl Doing {
     fn now(tool: Option<Tool>, tab: u8, chosen: bool, ready: bool, opening: bool) -> Self {
         match (tool, tab) {
-            (Some(Tool::World), 0) if !chosen => Self::ChoosingSeed,
-            (Some(Tool::World), _) if !chosen => Self::ChoosingVersion,
+            (Some(Tool::World), 1) if !chosen => Self::ChoosingVersion,
+            (Some(Tool::World), _) if !chosen => Self::ChoosingSeed,
             (Some(Tool::Search), 0) => Self::Structures,
             (Some(Tool::Search), 1) => Self::Biomes,
             (Some(Tool::Search), 2) => Self::SeedSearch,
@@ -397,7 +397,10 @@ impl McseedrApp {
         Status {
             doing,
             place,
-            seed: self.seed().map(Seed::signed),
+            seed: self
+                .seed()
+                .filter(|_| !self.seed_is_private())
+                .map(Seed::signed),
             biome: biome.map(|biome| biome.name.clone()),
             since: self.presence.since,
         }

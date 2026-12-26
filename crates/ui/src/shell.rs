@@ -109,7 +109,7 @@ pub(super) const TOOLS: [ToolInfo; 8] = [
         Tool::World,
         icons::GLOBE_HEMISPHERE_WEST,
         "World",
-        &["Worlds", "Version"],
+        &["Worlds", "Version", "Minecraft saves"],
     ),
     tool(Tool::Map, icons::MAP_TRIFOLD, "Map", &[]),
     tool(
@@ -978,7 +978,8 @@ impl McseedrApp {
                     .auto_shrink([false, true])
                     .show(ui, |ui| match (tool, tab) {
                         (Tool::World, 0) => self.worlds_panel(ui, ctx),
-                        (Tool::World, _) => self.version_panel(ui, ctx),
+                        (Tool::World, 1) => self.version_panel(ui, ctx),
+                        (Tool::World, _) => self.saves_panel(ui, ctx),
                         (Tool::Map, _) => self.map_panel(ui),
                         (Tool::Search, 0) => self.structure_panel(ui, ctx),
                         (Tool::Search, 1) => self.biome_panel(ui, ctx),

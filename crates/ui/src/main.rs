@@ -14,6 +14,7 @@ mod player;
 mod pool;
 mod presence;
 mod saved_seeds;
+mod saves;
 mod search;
 mod settings;
 mod shell;
@@ -38,6 +39,7 @@ use helpers::*;
 use jobs::Job;
 use places::{Pin, Places};
 use presence::{NEVER_SHOWN, Presence, PresenceMode};
+use saves::{SAVES_TAB, Saves, WORLDS_STAY};
 use search::Search;
 use settings::{DataPage, QUALITIES, light_controls, size_text};
 use shell::*;
@@ -136,6 +138,7 @@ struct McseedrApp {
     snapshot_job: Job<(), Vec<String>>,
     snapshot_family: String,
     saved_seeds: SavedSeeds,
+    saves: Saves,
     renaming: Option<(usize, String)>,
     recent: Vec<SavedSeed>,
 
@@ -217,6 +220,7 @@ impl McseedrApp {
             snapshot_job: Job::default(),
             snapshot_family: String::new(),
             saved_seeds: SavedSeeds::load(&default_saved_seeds_path()),
+            saves: Saves::default(),
             renaming: None,
             recent: Vec::new(),
             streamer: Streamer::new(ui_stream_threads(), wake(ctx)),

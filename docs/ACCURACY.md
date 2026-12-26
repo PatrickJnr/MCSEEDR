@@ -39,6 +39,11 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 - In 1.18.2 the game picks colours, markings, young and riders without the seed, for new animals and for mobs in structures. In 1.21.5 this is still so for the coats of cats. Kinds, numbers and places are right, the looks are one of the possible results.
 - Animals stand where they appear, sometimes two in one spot. In a world that has been played they have walked on, bred or died, and monsters have joined them.
 
+**Worlds from your computer**
+
+- MCSEEDR reads the seed, the version and the spawn of a save, not its chunks. What players built, and places that an older version of the game made, are not shown.
+- It sees that mods were used but not what they change. A mod that alters the terrain can make the real world look completely different.
+
 **Water and lava**
 
 - Fluids run until they come to rest, but at most 15 blocks from where they start.

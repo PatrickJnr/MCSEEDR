@@ -34,6 +34,7 @@
 - New interface: the world fills the window, tools sit in a slim bar, and Ctrl+K finds structures, biomes, mobs, places and commands.
 - Fly, walk, orbit and isometric camera, a map, a small map, and a slider that cuts the world open.
 - Search for structures, biomes and whole seeds, compare two seeds, save places.
+- Open your own Minecraft worlds: choose or drop the folder or its `level.dat`, or let MCSEEDR find them in the folders of Minecraft, Prism Launcher, Modrinth App, CurseForge, ATLauncher, GDLauncher, FTB App and Minecraft for Windows. The seed, the version and the spawn come from the save, also from worlds since 26.1, which keep the seed in a second file. A summary says when the terrain cannot match, for example in a superflat world or with a data pack that changes the land. Nothing in the folder is changed.
 - Mob gallery and a player view for skins and capes.
 - Pictures up to 8K, map export, transparent player pictures.
 - New logo, icons and lettering. The icons up to 48 pixels are drawn for their size, and both programs carry them.

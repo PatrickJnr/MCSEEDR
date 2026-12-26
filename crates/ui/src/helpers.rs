@@ -559,10 +559,15 @@ pub(super) fn write_picture(size: [u32; 2], rgba: &[u8], path: &Path) -> Result<
 }
 
 pub(super) fn decode_picture(bytes: &[u8]) -> Option<egui::ColorImage> {
+    const LARGEST_PICTURE: usize = 64 << 20;
     let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
         .read_info()
         .ok()?;
-    let mut buffer = vec![0u8; reader.output_buffer_size()?];
+    let size = reader.output_buffer_size()?;
+    if size > LARGEST_PICTURE {
+        return None;
+    }
+    let mut buffer = vec![0u8; size];
     let info = reader.next_frame(&mut buffer).ok()?;
     let size = [info.width as usize, info.height as usize];
     let data = &buffer[..info.buffer_size()];

@@ -610,6 +610,9 @@ impl McseedrApp {
             "With several windows open, Discord shows the one that was first.",
         );
 
+        section(ui, "Your Minecraft worlds");
+        note(ui, WORLDS_STAY);
+
         section(ui, "Connections");
         toggle(
             ui,

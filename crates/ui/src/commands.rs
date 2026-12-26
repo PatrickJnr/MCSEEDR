@@ -23,7 +23,7 @@ pub(super) struct Palette {
     at: usize,
 }
 
-const COMMANDS: [(&str, &str, &str, &str, Command); 15] = [
+const COMMANDS: [(&str, &str, &str, &str, Command); 17] = [
     (
         icons::HOUSE,
         "Back to the start",
@@ -37,6 +37,23 @@ const COMMANDS: [(&str, &str, &str, &str, Command); 15] = [
         "",
         "seed dice new",
         |app, ctx| app.random_world(ctx),
+    ),
+    (
+        icons::FOLDER_OPEN,
+        "Open a Minecraft world",
+        "",
+        "save folder level.dat seed my own",
+        |app, ctx| {
+            app.shell.open(Tool::World, SAVES_TAB);
+            app.pick(Picked::Save, ctx);
+        },
+    ),
+    (
+        icons::MAGNIFYING_GLASS,
+        "Find my Minecraft worlds",
+        "",
+        "save folder scan launcher prism curseforge modrinth",
+        |app, ctx| app.find_saves(ctx),
     ),
     (
         icons::STAR,
@@ -334,6 +351,12 @@ impl McseedrApp {
                 words,
                 move |app, ctx| app.open_place(&target, ctx),
             ));
+        }
+        for (name, version, path) in self.recent_saves() {
+            let words = "minecraft world save folder recent";
+            let open =
+                move |app: &mut McseedrApp, ctx: &egui::Context| app.open_save(path.clone(), ctx);
+            all.push(entry(icons::FOLDER_OPEN, name, version, words, open));
         }
         let saved = self.saved_seeds.entries.iter();
         let famous = famous::FAMOUS_SEEDS

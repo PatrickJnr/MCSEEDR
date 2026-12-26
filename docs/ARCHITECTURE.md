@@ -11,6 +11,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/cubiomes` | Safe wrapper around the C library in `native/cubiomes`: biome maps and structure positions for old Java and for Bedrock. |
 | `crates/renderer` | Meshes, GPU renderer, sky, water, shadows and a small software rasteriser for the command line. |
 | `crates/export` | Downloads from Mojang, PNG maps, structure lists. |
+| `crates/saves` | Reads the saves of Minecraft: seed, version, spawn and world type. Finds the worlds on this computer. Never writes. |
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
 
@@ -45,6 +46,19 @@ Finished chunks go to a disk cache, packed with lz4 and limited to 2 GB. `CHUNK_
 
 **Old Java versions and Bedrock** have no generator here. For them the Cubiomes library supplies biomes, structure positions and slime chunks.
 
+## Opening a save
+
+`crates/saves` turns the folder of a world into a `World`: name, seed, version, spawn, world type, mods and data packs. [VERSION_SUPPORT.md](VERSION_SUPPORT.md#opening-saves) shows where each version keeps its seed. The world folder is somebody's work, so the rules are strict:
+
+- **Read only.** The crate has no call that writes, renames, locks or starts a program, and a test searches its source for them. Files are opened so that Minecraft can go on writing. Tests compare the checksum and the time of every file before and after.
+- **Limits.** A file may have 16 MB, and 64 MB unpacked. The NBT reader in `nbt.rs` keeps only the tags it is asked for and skips the rest without storing it, whatever lengths the file claims.
+- **Nothing is trusted.** Names lose control characters and formatting codes and are cut to 120 characters. The name of a data pack is used as a path only if it is a plain file name.
+- **The backup is the second choice.** `level.dat_old` is read when `level.dat` is missing or damaged, never when another program holds it, and the summary says so.
+
+`scan.rs` knows the folders of the launchers and looks at fixed depths in them. Folders that the user adds are searched five levels deep. Links are not followed, and a search ends after 2,000 worlds or 100,000 entries.
+
+`crates/ui/src/saves.rs` shows the result. The list of opened worlds, the added folders and the seeds of these worlds are in `worlds.json` in the user's MCSEEDR folder. `seed_is_private` checks that list, and both the statistics and the Discord status ask it before they use a seed.
+
 ## Drawing
 
 Meshes are built on worker threads: faces between solid blocks are dropped, light and ambient occlusion are baked per corner, and the faces of a chunk are sorted by direction so that the renderer can skip those that point away. Shaders are in `crates/renderer/src/shaders`.
@@ -71,7 +85,7 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 - GPU pipelines are compiled in the background while the first chunks load.
 - `telemetry.rs` and `presence.rs` talk to the website and to Discord, each on a thread that starts only if the user has switched it on.
 
-`shell.rs` holds the bars, tools and keys, `commands.rs` the search field behind Ctrl+K, `studio.rs` and `gallery.rs` the mob and player views, `theme.rs` colours and spacing, `widgets.rs` the shared controls.
+`shell.rs` holds the bars, tools and keys, `saves.rs` the page for Minecraft worlds, `commands.rs` the search field behind Ctrl+K, `studio.rs` and `gallery.rs` the mob and player views, `theme.rs` colours and spacing, `widgets.rs` the shared controls.
 
 ## Connections
 

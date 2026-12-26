@@ -4,9 +4,9 @@ pub(super) const SENT: [&str; 4] = [
     "A random ID that MCSEEDR makes up when you switch this on. It says nothing about you or your computer, and you can change it at any time.",
     "The version of MCSEEDR and the family of your system: Windows, Linux or macOS.",
     "What happened: the app was started, a seed was opened, something was exported, or a feature such as the map was used for the first time since the start.",
-    "Only if you also allow it: the number of each seed you open. Anyone with that number can build the same world, so leave this off for private seeds and for servers you play on.",
+    "Only if you also allow it: the number of each seed you open, except those of worlds that you opened from a folder. Anyone with that number can build the same world, so leave this off for private seeds and for servers you play on.",
 ];
-pub(super) const NEVER_SENT: &str = "Never sent: names, files, folders, hardware details, the text you typed as a seed, places, coordinates, or anything from a Minecraft account.";
+pub(super) const NEVER_SENT: &str = "Never sent: names, files, folders, hardware details, the text you typed as a seed, places, coordinates, anything from your Minecraft worlds including their seeds, or anything from a Minecraft account.";
 pub(super) const YOUNG: &str = "If you are under 13, ask a parent before you switch this on.";
 pub(super) const STORED: [&str; 4] = [
     "The server adds the time of arrival. Single entries are deleted after 90 days. After that only totals without any ID remain: how often something happened each day, by version and system, and how often a readable seed was opened.",
@@ -204,15 +204,13 @@ impl McseedrApp {
             None => {}
         }
         let on = self.prefs.telemetry && !self.forgetting();
+        let seeds = self.prefs.telemetry_seeds && !self.seed_is_private();
         let now = Moment {
             seed: self.seed().map(Seed::signed),
             files: self.shell.files,
             features: self.features_in_use(),
         };
-        let events = self
-            .telemetry
-            .usage
-            .notice(now, on, self.prefs.telemetry_seeds);
+        let events = self.telemetry.usage.notice(now, on, seeds);
         if !on {
             if let Some(line) = self.telemetry.line.take() {
                 line.close();

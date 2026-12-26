@@ -643,8 +643,12 @@ pub(super) struct Row<'a> {
 
 impl Row<'_> {
     pub(super) fn show<R>(self, ui: &mut Ui, actions: impl FnOnce(&mut Ui) -> R) -> (Response, R) {
-        const HEIGHT: f32 = 42.0;
-        let size = egui::vec2(ui.available_width(), HEIGHT);
+        const STEP: f32 = 16.0;
+        let details: Vec<&str> = self.detail.lines().collect();
+        let more = details.len().saturating_sub(1) as f32 * STEP;
+        let tall = more > 0.0;
+        let (mark_size, text_left) = if tall { (34.0, 52.0) } else { (18.0, 38.0) };
+        let size = egui::vec2(ui.available_width(), 42.0 + more);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| {
             egui::WidgetInfo::selected(egui::Role::Button, true, self.on, self.title)
@@ -659,10 +663,10 @@ impl Row<'_> {
         };
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, CornerRadius::same(RADIUS_SMALL), fill);
-        let left = rect.left() + 38.0;
-        let mark = egui::pos2(rect.left() + 19.0, rect.center().y);
+        let left = rect.left() + text_left;
+        let mark = egui::pos2(rect.left() + text_left * 0.5, rect.center().y);
         let color = if self.on { c_accent() } else { c_muted() };
-        self.icon.paint(&painter, mark, 18.0, color);
+        self.icon.paint(&painter, mark, mark_size, color);
         let mut side = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(egui::vec2(6.0, 0.0)))
@@ -671,17 +675,18 @@ impl Row<'_> {
         side.spacing_mut().item_spacing.x = 2.0;
         let result = actions(&mut side);
         let right = side.min_rect().left() - 6.0;
-        let lines = [
-            (self.title, bold_font(12.5), c_text(), -8.0),
-            (self.detail, FontId::proportional(11.5), c_muted(), 8.0),
-        ];
-        for (text, font, color, offset) in lines {
-            if text.is_empty() {
-                continue;
-            }
-            let offset = if self.detail.is_empty() { 0.0 } else { offset };
+        let mut middle = match details.is_empty() {
+            true => rect.center().y,
+            false => rect.top() + 13.0,
+        };
+        let title = (self.title, bold_font(12.5), c_text());
+        let details = details
+            .into_iter()
+            .map(|text| (text, FontId::proportional(11.5), c_muted()));
+        for (text, font, color) in std::iter::once(title).chain(details) {
             let galley = elided(ui, text, font, color, (right - left).max(20.0));
-            let at = egui::pos2(left, rect.center().y + offset - galley.size().y * 0.5);
+            let at = egui::pos2(left, middle - galley.size().y * 0.5);
+            middle += STEP;
             painter.galley(at, galley, color);
         }
         (with_focus_ring(response, RADIUS_SMALL), result)

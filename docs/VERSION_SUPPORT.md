@@ -95,6 +95,21 @@ These builds were tried, with 27 places in three dimensions each:
 | 26.1-snapshot-6 | 124 | All dimensions, without trees |
 | 26.4-snapshot-3, 26.4-snapshot-1 | 105, 144 | None. Their terrain uses a function that 26.4 no longer has |
 
+## Opening saves
+
+MCSEEDR can open the folder of a Minecraft world and use its seed, version and spawn. Where the seed is depends on the version that saved the world last:
+
+| Saved in | Place of the seed |
+| --- | --- |
+| Java up to 1.15.2 | `level.dat`, `Data.RandomSeed` |
+| Java 1.16 to 1.21.11 | `level.dat`, `Data.WorldGenSettings.seed` |
+| Java 26.1 and newer | `data/minecraft/world_gen_settings.dat`, `data.seed`. A copy of `level.dat` alone has no seed |
+| Bedrock | `level.dat`, `RandomSeed`, with the bytes in the other order and without compression |
+
+The version comes from the save too. If MCSEEDR does not have it, it takes the closest later version of the same family, for example 1.20.4 for a world from 1.20.3, and says so. Worlds from before 1.9 do not name their version. MCSEEDR guesses it from the settings in the file and says that as well.
+
+What a save cannot tell is how each place was made. MCSEEDR builds the whole world with one version. Parts that were explored in an older version look different in the game, and so does everything that players or mods changed. World types without normal terrain, such as superflat, amplified and large biomes, open only after a warning, because MCSEEDR would show the normal terrain of the seed.
+
 ## Bedrock Edition
 
 | Version | Backend | Biomes | Terrain | Heightmaps | Caves | Structures | Structure viability | Features | Overworld | Nether | End | Slime chunks | Spawn | Block rendering |

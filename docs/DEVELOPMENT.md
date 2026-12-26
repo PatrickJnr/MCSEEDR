@@ -42,6 +42,7 @@ What the main groups cover:
 | Where | What |
 | --- | --- |
 | `crates/java` | Hashes of generated chunks, slices of official chunks, fluids, far terrain, mob models |
+| `crates/saves` | Worlds of every format, made by the tests, damaged and hostile files, the folders of all launchers, and proof that nothing in them changes |
 | `crates/renderer` | Meshes, cameras, all shaders compiled with the settings of the app, small pictures drawn on the GPU |
 | `crates/ui` | Search, camera, settings, saved places, layout of the panels |
 | `crates/cli` | The commands, run as a user would |
@@ -59,7 +60,8 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 3. Run `python tools/fetch_mappings.py --all-cached` and `python tools/names.py` if the version is obfuscated (1.21.11 and older).
 4. Generate a few chunks of every dimension and add one to the hash test.
 5. Add the version to `tools/generator_classes.py` and run it. Snapshots are compared with this table.
-6. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).
+6. Add the data version to `crates/saves/src/versions.rs`. It is the `world_version` in the `version.json` of the jar. If saves have moved the seed again, add the new place too.
+7. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).
 
 ## Environment variables
 

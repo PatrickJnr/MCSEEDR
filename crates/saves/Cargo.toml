@@ -1,0 +1,13 @@
+[package]
+name = "mcseedr-saves"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+flate2.workspace = true
+mcseedr-core.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+zip.workspace = true

@@ -5,6 +5,8 @@ For Bedrock 1.18 to 1.21 MCSEEDR shows two things:
 - **Biome map of the Overworld.** Since 1.18.30 Bedrock and Java use the same seeds and place the same biomes, so the map comes from the same code. Text seeds work as well.
 - **Slime chunks.** On Bedrock they do not depend on the seed: every world has the same pattern.
 
+A Bedrock world from this computer can be [opened like a Java world](VERSION_SUPPORT.md#opening-saves). MCSEEDR takes the seed from it and shows the map.
+
 For Bedrock 1.16 and 1.17 the map shows slime chunks only. Their biomes come from an older generator that no available library reproduces.
 
 ## Why there is no 3D world
