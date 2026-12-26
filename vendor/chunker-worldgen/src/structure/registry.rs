@@ -169,7 +169,14 @@ impl StructureRegistry {
         let mut by_id = FxHashMap::default();
         for id in reg.packs.list("worldgen/structure") {
             let json = reg.packs.require_json("worldgen/structure", &id)?;
-            let s = parse_structure(reg, biomes, &id, &json).with_context(|| format!("structure {id}"))?;
+            let s = parse_structure(reg, biomes, &id, &json).with_context(|| format!("structure {id}"));
+            let s = match s {
+                Ok(s) => s,
+                Err(error) => {
+                    reg.packs.leave_out(format_args!("structure {id}"), error)?;
+                    continue;
+                }
+            };
             by_id.insert(id, structures.len());
             structures.push(s);
         }
@@ -188,9 +195,11 @@ impl StructureRegistry {
             for entry in codec::as_array(field(&json, "structures")?)? {
                 let sid = Identifier::parse(codec::as_str(field(entry, "structure")?)?)
                     .context("bad structure id")?;
-                let index = *by_id
-                    .get(&sid)
-                    .with_context(|| format!("structure set {id}: unknown structure {sid}"))?;
+                let Some(&index) = by_id.get(&sid) else {
+                    let error = anyhow::anyhow!("structure set {id}: unknown structure {sid}");
+                    reg.packs.leave_out(format_args!("structure {sid}"), error)?;
+                    continue;
+                };
                 let weight = codec::as_i32(field(entry, "weight")?)?;
                 list.push((index, weight));
             }

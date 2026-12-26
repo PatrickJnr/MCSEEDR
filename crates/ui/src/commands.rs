@@ -437,19 +437,24 @@ impl McseedrApp {
                 },
             ));
         }
-        for edition in [Edition::Java, Edition::Bedrock] {
-            for version in for_edition(edition).filter(|version| version.backend != "none") {
-                let title = format!("{} {}", edition_short(edition), version.id);
-                let side = if is_terrain(version) {
-                    "3D"
-                } else {
-                    "map only"
-                };
-                let words = "minecraft version";
-                all.push(entry(icons::CUBE, title, side, words, move |app, ctx| {
-                    app.choose_version(edition, version.id, ctx)
-                }));
+        let snapshots = self.prefs.snapshots.iter();
+        let snapshots = snapshots.filter_map(|id| find(Edition::Java, id));
+        let releases = [Edition::Java, Edition::Bedrock].map(for_edition);
+        let releases = releases.into_iter().flatten();
+        for version in releases.chain(snapshots) {
+            if version.backend == "none" {
+                continue;
             }
+            let title = format!("{} {}", edition_short(version.edition), version.id);
+            let side = if is_terrain(version) {
+                "3D"
+            } else {
+                "map only"
+            };
+            let words = "minecraft version";
+            all.push(entry(icons::CUBE, title, side, words, move |app, ctx| {
+                app.choose_version(version.edition, version.id, ctx)
+            }));
         }
         all
     }

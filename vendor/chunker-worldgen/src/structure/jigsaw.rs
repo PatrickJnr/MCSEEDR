@@ -471,7 +471,13 @@ impl Pool {
             Identifier::parse(codec::as_str(field(json, "fallback")?)?).context("bad fallback pool")?;
         let mut templates = Vec::new();
         for e in codec::as_array(field(json, "elements")?)? {
-            let element = Arc::new(PoolElement::parse(reg, field(e, "element")?, None)?);
+            let element = field(e, "element")?;
+            let element = PoolElement::parse(reg, element, None).or_else(|error| {
+                let kind = &element["element_type"];
+                reg.packs.leave_out(format_args!("pool element {kind}"), error)?;
+                PoolElement::parse(reg, &serde_json::json!({"element_type": "empty_pool_element"}), None)
+            });
+            let element = Arc::new(element?);
             let weight = codec::as_i32(field(e, "weight")?)?;
             for _ in 0..weight {
                 templates.push(element.clone());
@@ -697,6 +703,7 @@ impl PoolElement {
                     Ok(list) => ResolvedData::Processors(list),
                     Err(e) => {
                         tracing::warn!("processors of pool element {location}: {e:#}");
+                        let _ = env.reg.packs.leave_out(format_args!("processors of {location}"), e);
                         ResolvedData::Processors(Vec::new())
                     }
                 },
@@ -704,6 +711,7 @@ impl PoolElement {
                     Ok(f) => Some(f),
                     Err(e) => {
                         tracing::warn!("feature of pool element: {e:#}");
+                        let _ = env.reg.packs.leave_out(format_args!("pool element {feature}"), e);
                         None
                     }
                 }),

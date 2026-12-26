@@ -4,7 +4,7 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 use mcseedr_core::{
     Aspect, BiomeId, DEFAULT_JAVA_VERSION, Dimension, Edition, Seed, StructureKind, VersionEntry,
     VoxelSource, default_cache_dir, find, for_edition, is_bedrock_slime_chunk, is_slime_chunk,
-    jar_version_ids, matrix_markdown,
+    jar_version_ids, matrix_markdown, snapshot_release,
 };
 use mcseedr_cubiomes::{
     BiomeGrid, CubiomesGenerator, GenFlags, GridPos, SeedSearchEvent, SeedSearchRequest,
@@ -12,7 +12,8 @@ use mcseedr_cubiomes::{
     structure_config, structure_pos, supported_structures,
 };
 use mcseedr_export::{
-    ExportConfig, ExportSummary, default_jars_dir, export, jar_file_ready, stored_jar_ready,
+    ExportConfig, ExportSummary, default_jars_dir, download_version_jars, export, jar_file_ready,
+    list_snapshots, server_jar_candidates, server_jar_ready, stored_jar_ready,
 };
 use mcseedr_java::{
     BlockTextures, ChunkData, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES, EnvironmentColors,
@@ -213,6 +214,15 @@ enum Command {
         edition: Option<String>,
         #[arg(long, help = "Print the table of the documentation")]
         matrix: bool,
+        #[arg(long, help = "Print JSON")]
+        json: bool,
+    },
+    #[command(about = "List the snapshots at Mojang, or show what one of them changes")]
+    Snapshots {
+        #[arg(help = "Snapshot to look at, for example 26.4-snapshot-10")]
+        id: Option<String>,
+        #[command(flatten)]
+        data: DataArgs,
         #[arg(long, help = "Print JSON")]
         json: bool,
     },
@@ -627,6 +637,58 @@ fn cmd_versions(edition_filter: Option<&str>, matrix: bool, json: bool) -> Resul
             );
         }
         println!();
+    }
+    Ok(())
+}
+
+fn cmd_snapshots(id: Option<&str>, data: &DataArgs, json: bool) -> Result<()> {
+    let Some(id) = id else {
+        let snapshots = list_snapshots()?;
+        if json {
+            println!("{}", serde_json::to_string_pretty(&snapshots)?);
+        } else {
+            println!("{}", snapshots.join("\n"));
+        }
+        return Ok(());
+    };
+    if snapshot_release(id).is_none() {
+        bail!("{id} is not a snapshot since 26.1, try a name such as 26.4-snapshot-10");
+    }
+    let report = load_data(data, id)?.snapshot_report();
+    let report = report.with_context(|| format!("the server jar of {id} is a release"))?;
+    if json {
+        let broken = report.broken.iter();
+        let broken = broken.map(|(dimension, error)| (dimension.id(), error.as_str()));
+        let report = serde_json::json!({
+            "id": report.id,
+            "rules": report.rules,
+            "changed_generator_classes": report.changed,
+            "new_blocks": report.new_blocks.iter().cloned().collect::<BTreeMap<_, _>>(),
+            "left_out": report.left_out.iter().cloned().collect::<BTreeMap<_, _>>(),
+            "broken": broken.collect::<BTreeMap<_, _>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("{} is read with the rules of {}", report.id, report.rules);
+    println!("dimensions that cannot be built: {}", report.broken.len());
+    for (dimension, error) in &report.broken {
+        println!("  {}: {error}", dimension.id());
+    }
+    println!("generator classes that differ: {}", report.changed.len());
+    for name in &report.changed {
+        println!("  {name}");
+    }
+    println!(
+        "new blocks, with the shape of a similar one: {}",
+        report.new_blocks.len()
+    );
+    for (new, like) in &report.new_blocks {
+        println!("  {new}: {like}");
+    }
+    println!("left out: {}", report.left_out.len());
+    for (what, reason) in &report.left_out {
+        println!("  {what}: {reason}");
     }
     Ok(())
 }
@@ -1653,7 +1715,7 @@ fn cmd_spawn(version_id: &str, seed_text: &str, data: &DataArgs, json: bool) -> 
                     "version": entry.id,
                     "seed": seed.signed(),
                     "spawn": {"x": spawn.x, "y": spawn.y, "z": spawn.z},
-                    "level": "Compatible",
+                    "level": entry.capability(Aspect::Spawn).label(),
                     "note": format!("Uses the {} spawn search and generated surface rules from the official server jar.", entry.id),
                 }))?
             );
@@ -1668,7 +1730,8 @@ fn cmd_spawn(version_id: &str, seed_text: &str, data: &DataArgs, json: bool) -> 
                 spawn.z >> 4
             );
             println!(
-                "level: Compatible ({} spawn search and surface rules)",
+                "level: {} ({} spawn search and surface rules)",
+                entry.capability(Aspect::Spawn).label(),
                 entry.id
             );
         }
@@ -1808,15 +1871,17 @@ fn chunker_version(version_id: &str) -> Result<McVersion> {
 }
 
 fn load_data(data: &DataArgs, version_id: &str) -> Result<std::sync::Arc<Java263Data>> {
-    let cache = data.cache_dir.clone().unwrap_or_else(default_cache_dir);
-    let version = chunker_version(version_id)?;
-    Java263Data::open_version(
-        &cache,
-        version,
-        data.server_jar.as_deref(),
-        data.allow_download,
-        None,
-    )
+    load_data_textured(data, version_id, None)
+}
+
+fn snapshot_server_jar(id: &str, allow_download: bool) -> Result<PathBuf> {
+    if server_jar_ready(id).is_none() {
+        if !allow_download {
+            bail!("the files of {id} are not on this computer, add --allow-download to get them");
+        }
+        download_version_jars(id, None, None, |step| eprintln!("{}", step.message))?;
+    }
+    server_jar_ready(id).ok_or_else(|| anyhow!("no usable server jar of {id}"))
 }
 
 fn load_data_textured(
@@ -1826,13 +1891,22 @@ fn load_data_textured(
 ) -> Result<std::sync::Arc<Java263Data>> {
     let cache = data.cache_dir.clone().unwrap_or_else(default_cache_dir);
     let version = chunker_version(version_id)?;
-    Java263Data::open_version(
-        &cache,
-        version,
-        data.server_jar.as_deref(),
-        data.allow_download,
-        textures,
-    )
+    let id = java_version(version_id)?.id;
+    let jar = match data.server_jar.clone() {
+        None if snapshot_release(id).is_some() => {
+            Some(snapshot_server_jar(id, data.allow_download)?)
+        }
+        given => given.or_else(|| server_jar_ready(id)),
+    };
+    let download = data.allow_download;
+    let world = Java263Data::open_version(&cache, version, jar.as_deref(), download, textures)?;
+    let found = world.snapshot_id();
+    let wanted = snapshot_release(id).map(|_| id);
+    if found != wanted {
+        let found = found.unwrap_or(version.id());
+        bail!("the supplied server jar is of {found}, not of {id}");
+    }
+    Ok(world)
 }
 
 fn chunk_json(chunk: &ChunkData) -> serde_json::Value {
@@ -2098,11 +2172,8 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
         .and_then(|chunk| chunk.biome_at(eye_x, eye[1], eye_z))
         .or_else(|| middle.biome_at(8, visible_y, 8))
         .map_or("minecraft:plains", |biome| biome.name.as_str());
-    let server_jar = args.data.server_jar.clone().or_else(|| {
-        server_jar_candidates(&args.version)
-            .into_iter()
-            .find(|path| stored_jar_ready(path, &args.version))
-    });
+    let server_jar = args.data.server_jar.clone();
+    let server_jar = server_jar.or_else(|| server_jar_ready(&args.version));
     let environment =
         EnvironmentColors::open(version, server_jar.as_deref(), client_jar.as_deref());
     let sky = environment.sky_state(dimension, biome, (args.daytime / 24000.0) as f32, 0.0);
@@ -2215,31 +2286,10 @@ fn cmd_render(args: &RenderArgs, client_jar: Option<&Path>, jars_dir: Option<&Pa
     Ok(())
 }
 
-fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
-    let ids = jar_version_ids(version_id);
-    let mut paths = Vec::new();
-    for id in &ids {
-        paths.push(
-            default_cache_dir()
-                .join(id)
-                .join(format!("server-{id}.jar")),
-        );
-    }
-    for id in &ids {
-        paths.push(default_jars_dir().join(id).join(format!("server-{id}.jar")));
-    }
-    paths
-}
-
 fn open_chunker_data(entry: &'static VersionEntry) -> Result<std::sync::Arc<Java263Data>> {
     let cache = default_cache_dir();
-    let candidates = server_jar_candidates(entry.id);
-    let Some(jar) = candidates
-        .iter()
-        .find(|path| stored_jar_ready(path, entry.id))
-        .cloned()
-    else {
-        let checked = candidates
+    let Some(jar) = server_jar_ready(entry.id) else {
+        let checked = server_jar_candidates(entry.id)
             .iter()
             .map(|path| path.display().to_string())
             .collect::<Vec<_>>()
@@ -2693,6 +2743,7 @@ fn run(cli: Cli) -> Result<()> {
             matrix,
             json,
         } => cmd_versions(edition.as_deref(), matrix, json),
+        Command::Snapshots { id, data, json } => cmd_snapshots(id.as_deref(), &data, json),
         Command::Seed { edition, input } => cmd_seed(&edition, &input),
         Command::Biome {
             edition,

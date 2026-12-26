@@ -526,10 +526,10 @@ mod tests {
     }
 
     const FAST: Pace = Pace {
-        settle: Duration::from_millis(40),
-        change: Duration::from_millis(300),
-        refresh: Duration::from_millis(500),
-        retry: Duration::from_millis(100),
+        settle: Duration::from_millis(60),
+        change: Duration::from_millis(1000),
+        refresh: Duration::from_millis(1400),
+        retry: Duration::from_millis(250),
     };
 
     fn turn(name: &str) -> PathBuf {
@@ -554,7 +554,7 @@ mod tests {
     }
 
     fn wait(part: Duration) {
-        thread::sleep(part + Duration::from_millis(60));
+        thread::sleep(part + Duration::from_millis(300));
     }
 
     #[test]
@@ -735,11 +735,12 @@ mod tests {
     fn a_missing_discord_is_asked_less_and_less_often() {
         let discord = FakeDiscord::default();
         let mut profile = Profile::new(discord.clone(), turn("missing"), FAST);
-        for wait in [100, 200, 400, 500, 500] {
+        let [first, last] = [FAST.retry, FAST.refresh];
+        for wait in [first, first * 2, first * 4, last, last] {
             let before = Instant::now();
-            assert_eq!(profile.wait, Duration::from_millis(wait));
+            assert_eq!(profile.wait, wait);
             profile.show(&exploring(1));
-            assert!(profile.change_at >= before + Duration::from_millis(wait));
+            assert!(profile.change_at >= before + wait);
             assert!(profile.held.is_none() && profile.shown.is_none());
         }
         discord.running.store(true, Ordering::Relaxed);

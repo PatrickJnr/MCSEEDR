@@ -905,7 +905,7 @@ impl Vm {
                 }
                 Ok(Value::NULL)
             }
-            "add" | "addLast" | "addFirst" | "push" if listed => {
+            "add" | "addLast" | "addFirst" | "push" | "accept" if listed => {
                 let mut added = vec![first];
                 if self.name(kind).starts_with("([") {
                     added = self.items(first);

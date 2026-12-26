@@ -1,6 +1,8 @@
 use crate::Edition;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Mutex;
 
 pub const DEFAULT_JAVA_VERSION: &str = "26.4.1";
 pub const ASPECT_COUNT: usize = 13;
@@ -210,6 +212,13 @@ const fn chunker_26_4_caps() -> CapabilitySet {
 
 const fn chunker_1_21_4_caps() -> CapabilitySet {
     chunker_26_4_caps()
+}
+
+const SNAPSHOT_NOTE: &str = "Everything is read from the jars of the snapshot itself and used with the generator of the release it leads to. The app shows what the snapshot changes in the generator and what it leaves out. Snapshots are not compared with the game, and the seed search does not know them.";
+
+const fn snapshot_caps() -> CapabilitySet {
+    CapabilitySet::all(CapabilityLevel::Approximate)
+        .with(Aspect::SlimeChunks, CapabilityLevel::Compatible)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -556,12 +565,50 @@ fn mojang_alias(id: &str) -> Option<&'static str> {
 }
 
 pub fn find(edition: Edition, id: &str) -> Option<&'static VersionEntry> {
-    VERSIONS.iter().find(|entry| {
+    let known = VERSIONS.iter().find(|entry| {
         entry.edition == edition
             && (entry.id.eq_ignore_ascii_case(id)
                 || (entry.edition == Edition::Java
                     && mojang_alias(entry.id).is_some_and(|alias| alias.eq_ignore_ascii_case(id))))
+    });
+    known.or_else(|| match edition {
+        Edition::Java => snapshot(&id.to_ascii_lowercase()),
+        Edition::Bedrock => None,
     })
+}
+
+pub fn snapshot_release(id: &str) -> Option<&str> {
+    let (release, build) = id.split_once('-')?;
+    let (kind, number) = build.split_once('-')?;
+    let numbered = |text: &str| {
+        (1..=4).contains(&text.len()) && text.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let parts: Vec<&str> = release.split('.').collect();
+    let fits = matches!(kind, "snapshot" | "pre" | "rc")
+        && numbered(number)
+        && matches!(parts.len(), 2 | 3)
+        && parts.iter().all(|part| numbered(part))
+        && parts[0].parse().is_ok_and(|year: u32| year >= 26);
+    fits.then_some(release)
+}
+
+fn snapshot(id: &str) -> Option<&'static VersionEntry> {
+    static KNOWN: Mutex<BTreeMap<String, &VersionEntry>> = Mutex::new(BTreeMap::new());
+    snapshot_release(id)?;
+    let mut known = KNOWN.lock().unwrap_or_else(|broken| broken.into_inner());
+    let entry = known.entry(id.to_string()).or_insert_with(|| {
+        let id = id.to_string().leak();
+        Box::leak(Box::new(VersionEntry {
+            id,
+            edition: Edition::Java,
+            label: id,
+            backend: "chunker-worldgen",
+            backend_key: None,
+            notes: SNAPSHOT_NOTE,
+            capabilities: snapshot_caps(),
+        }))
+    });
+    Some(entry)
 }
 
 pub fn for_edition(edition: Edition) -> impl Iterator<Item = &'static VersionEntry> {
@@ -632,9 +679,43 @@ pub fn matrix_markdown(edition: Edition) -> String {
 mod tests {
     use super::{
         ALL_ASPECTS, Aspect, CapabilityLevel, VERSIONS, default_version, find, for_edition,
-        jar_version_ids, manifest_id, matrix_markdown,
+        jar_version_ids, manifest_id, matrix_markdown, snapshot_release,
     };
     use crate::Edition;
+
+    #[test]
+    fn snapshots_are_versions_of_their_own() {
+        let entry = find(Edition::Java, "26.5-Snapshot-3").unwrap();
+        assert_eq!(
+            (entry.id, entry.label),
+            ("26.5-snapshot-3", "26.5-snapshot-3")
+        );
+        assert!(std::ptr::eq(entry, find(Edition::Java, entry.id).unwrap()));
+        assert_eq!(jar_version_ids(entry.id), [entry.id]);
+        assert_eq!(
+            entry.capability(Aspect::Terrain),
+            CapabilityLevel::Approximate
+        );
+        assert_eq!(snapshot_release("26.4.1-rc-1"), Some("26.4.1"));
+        assert!(find(Edition::Bedrock, entry.id).is_none());
+        assert!(for_edition(Edition::Java).all(|known| snapshot_release(known.id).is_none()));
+        for other in [
+            "26.4",
+            "26.4-snapshot",
+            "26.4-beta-1",
+            "26-rc-1",
+            "26.4-rc-x",
+            "26.4-rc-12345",
+            "1.21.11-rc-1",
+            "25w14a",
+            "../26.4-rc-1",
+            "26.4-rc-1/..",
+            "26.4.-rc-1",
+            "",
+        ] {
+            assert!(snapshot_release(other).is_none(), "{other}");
+        }
+    }
 
     #[test]
     fn java_26_3_is_honest_about_scope() {

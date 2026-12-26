@@ -5,6 +5,7 @@ mod far;
 mod fluids;
 mod jvm;
 mod mobs;
+mod snapshot;
 mod structures;
 mod textures;
 mod zoo;
@@ -15,6 +16,7 @@ pub use disk_cache::{
 };
 pub use environment::EnvironmentColors;
 pub use mobs::MobTraits;
+pub use snapshot::SnapshotReport;
 pub use structures::ChunkArea;
 pub use textures::{
     BlockAppearance, BlockTextures, Picture, StateAppearance, jar_pictures, jar_words,
@@ -28,6 +30,7 @@ use textures::is_invisible;
 use anyhow::{Context, Result, anyhow, bail};
 use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
+use chunker_worldgen::biome::climate::ParameterList;
 use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
@@ -431,6 +434,7 @@ pub struct Java263Data {
     biomes: Arc<BiomeRegistry>,
     env: Arc<BlockEnv>,
     jar_origin: String,
+    snapshot: Option<snapshot::Snapshot>,
     textures: Option<Arc<BlockTextures>>,
     structure_data: std::sync::OnceLock<SharedStructureData>,
 }
@@ -1010,15 +1014,23 @@ impl Java263Data {
         let jar = vanilla::locate(version, server_jar, None, cache_dir, allow_download)
             .with_context(|| format!("locating the Minecraft {} server jar", version.id()))?;
         let origin = jar.origin.clone();
-        let mut packs = DataPacks::new();
+        let id = jar.snapshot();
+        let mut packs = match id {
+            Some(_) => DataPacks::for_snapshot(),
+            None => DataPacks::new(),
+        };
         packs.push(jar.vanilla_pack()?);
         if let Some(pack) = jar.generated_worldgen_pack()? {
             packs.push(pack);
         }
-        let registries = Arc::new(WorldgenRegistries::new(
-            packs,
-            BlockRegistry::for_version(version),
-        ));
+        let mut blocks = BlockRegistry::for_version(version);
+        let snapshot = id.map(|id| {
+            let (more, added) = blocks.with_new_blocks(&jar.block_names()?);
+            blocks = Arc::new(more);
+            snapshot::Snapshot::read(id, jar.bytes(), version, added)
+        });
+        let snapshot = snapshot.transpose()?;
+        let registries = Arc::new(WorldgenRegistries::new(packs, blocks));
         let biomes = BiomeRegistry::load(&registries.packs, version)?;
         let env = BlockEnv::load(&registries)?;
         Ok(Arc::new(Self {
@@ -1027,6 +1039,7 @@ impl Java263Data {
             biomes,
             env,
             jar_origin: origin,
+            snapshot,
             textures,
             structure_data: std::sync::OnceLock::new(),
         }))
@@ -1079,6 +1092,20 @@ impl Java263Data {
         seed: Seed,
         dimension: Dimension,
     ) -> Result<Java263Generator> {
+        let built = self.build_generator(seed, dimension);
+        match self.snapshot_id() {
+            Some(id) => built.with_context(|| {
+                format!("{id} has parts in its generator files that this MCSEEDR cannot read")
+            }),
+            None => built,
+        }
+    }
+
+    fn build_generator(
+        self: &Arc<Self>,
+        seed: Seed,
+        dimension: Dimension,
+    ) -> Result<Java263Generator> {
         let spec = dimension_spec(dimension);
         let settings = self
             .registries
@@ -1091,11 +1118,18 @@ impl Java263Data {
             spec.min_y,
             spec.height,
         ));
-        let source = Arc::new(BiomeSource::parse(
-            &self.registries,
-            &self.biomes,
-            &spec.source,
-        )?);
+        let layout = self.snapshot.as_ref().and_then(|own| own.layout.as_ref());
+        let source = match layout.filter(|_| dimension == Dimension::Overworld) {
+            Some(points) => {
+                let points = points
+                    .iter()
+                    .map(|(point, biome)| Ok((*point, self.biomes.require(biome)?)));
+                let points = points.collect::<Result<_>>()?;
+                BiomeSource::MultiNoise(Arc::new(ParameterList::new(self.version, points)))
+            }
+            None => BiomeSource::parse(&self.registries, &self.biomes, &spec.source)?,
+        };
+        let source = Arc::new(source);
         let possible = source.possible_biomes();
         let generator = TerrainGenerator::new(
             &self.registries,

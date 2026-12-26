@@ -328,6 +328,13 @@ impl Vm {
         }
     }
 
+    pub(crate) fn pair(&self, pair: Value) -> Option<(Value, Value)> {
+        match self.heap[pair.id() as usize] {
+            Object::Pair(first, second) => Some((first, second)),
+            _ => None,
+        }
+    }
+
     pub(crate) fn list(&self, list: Value) -> &[Value] {
         match &self.heap[list.id() as usize] {
             Object::Array(items) | Object::List(items) => items,

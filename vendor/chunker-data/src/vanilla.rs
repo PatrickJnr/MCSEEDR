@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
-use crate::{McVersion, PackSource};
+use crate::{Identifier, McVersion, PackSource};
 
 const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
 
@@ -35,6 +35,32 @@ pub struct ServerJar {
 impl ServerJar {
     pub fn bytes(&self) -> &Arc<[u8]> {
         &self.bytes
+    }
+
+    /// The id of the snapshot in this jar, which is read with the rules of `version`. `None` for a
+    /// release.
+    pub fn snapshot(&self) -> Option<String> {
+        let about = read_zip_entry(&self.bytes, "version.json")?;
+        let about: Value = serde_json::from_slice(&about).ok()?;
+        let id = about.get("id")?.as_str()?;
+        (about.get("stable")? == &Value::Bool(false)).then(|| id.to_owned())
+    }
+
+    /// The blocks the game names in its language file. Entries that are not blocks have neither a
+    /// loot table nor the name of a wall block, which shares the table of the standing one.
+    pub fn block_names(&self) -> Result<Vec<Identifier>> {
+        let zip = zip::ZipArchive::new(Cursor::new(&self.bytes[..]))?;
+        let text = read_zip_entry(&self.bytes, "assets/minecraft/lang/en_us.json")
+            .context("no language file in the server jar")?;
+        let text: Value = serde_json::from_slice(&text)?;
+        let names = text.as_object().context("bad language file")?.keys();
+        let names = names.filter_map(|key| key.strip_prefix("block.minecraft."));
+        let table = |name: &str| format!("data/minecraft/loot_table/blocks/{name}.json");
+        Ok(names
+            .filter(|name| !name.contains('.'))
+            .filter(|name| name.contains("_wall_") || zip.index_for_name(&table(name)).is_some())
+            .filter_map(|name| Identifier::parse(&format!("minecraft:{name}")))
+            .collect())
     }
 
     /// The vanilla data pack (`data/` at the jar root).
@@ -79,11 +105,16 @@ fn read_zip_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
 }
 
 /// Accepts either an inner server jar or a bundler jar; returns the inner jar bytes if it
-/// matches `version`.
+/// matches `version` or is a snapshot, which is read with the rules of `version`.
 fn inner_jar_for(bytes: Vec<u8>, version: McVersion) -> Option<Vec<u8>> {
+    let mut id = version.id().to_owned();
     if let Some(v) = read_zip_entry(&bytes, "version.json") {
         let json: Value = serde_json::from_slice(&v).ok()?;
-        if json.get("id").and_then(Value::as_str) == Some(version.id()) {
+        let found = json.get("id").and_then(Value::as_str)?;
+        if json.get("stable") == Some(&Value::Bool(false)) {
+            id = found.to_owned();
+        }
+        if found == id {
             // Bundler jars also have version.json; only accept jars that carry the data pack.
             let mut zip = zip::ZipArchive::new(Cursor::new(&bytes)).ok()?;
             if zip
@@ -103,7 +134,7 @@ fn inner_jar_for(bytes: Vec<u8>, version: McVersion) -> Option<Vec<u8>> {
             }
         }
     }
-    let nested = format!("META-INF/versions/{0}/server-{0}.jar", version.id());
+    let nested = format!("META-INF/versions/{id}/server-{id}.jar");
     read_zip_entry(&bytes, &nested).and_then(|inner| inner_jar_for(inner, version))
 }
 

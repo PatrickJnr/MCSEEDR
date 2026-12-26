@@ -75,7 +75,7 @@ pub struct Animals {
 
 impl Animals {
     pub fn load(reg: &WorldgenRegistries, biomes: &BiomeRegistry) -> Result<Self> {
-        let tables = SpawnTables::for_version(reg.version());
+        let tables = SpawnTables::for_blocks(&reg.blocks);
         let mut rules: FxHashMap<Identifier, Option<(usize, Rule)>> = FxHashMap::default();
         let mut creatures = Vec::with_capacity(biomes.len());
         for i in 0..biomes.len() {

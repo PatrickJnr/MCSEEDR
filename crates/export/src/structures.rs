@@ -1,14 +1,12 @@
-use crate::{default_jars_dir, stored_jar_ready};
+use crate::{default_jars_dir, server_jar_ready};
 use chunker_data::McVersion;
 use mcseedr_core::{
     Aspect, Dimension, Edition, Seed, StructureKind, VersionEntry, default_cache_dir, find,
-    jar_version_ids,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, is_structure_supported, structure_config, structure_pos,
 };
 use mcseedr_java::Java263Data;
-use std::path::PathBuf;
 
 #[derive(Clone, Debug)]
 pub struct BatchStructureRow {
@@ -18,22 +16,6 @@ pub struct BatchStructureRow {
     pub z: i64,
     pub distance: f64,
     pub status: &'static str,
-}
-
-fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
-    let ids = jar_version_ids(version_id);
-    let mut paths = Vec::new();
-    for id in &ids {
-        paths.push(
-            default_cache_dir()
-                .join(id)
-                .join(format!("server-{id}.jar")),
-        );
-    }
-    for id in &ids {
-        paths.push(default_jars_dir().join(id).join(format!("server-{id}.jar")));
-    }
-    paths
 }
 
 pub fn structure_rows_for_saved_seed(
@@ -58,17 +40,14 @@ pub fn structure_rows_for_saved_seed(
     let [center_x, center_z] = center;
     if version.backend == "chunker-worldgen" {
         let cache = default_cache_dir();
-        let jar = server_jar_candidates(version.id)
-            .into_iter()
-            .find(|path| stored_jar_ready(path, version.id))
-            .ok_or_else(|| {
-                format!(
-                    "No usable official {} server jar in {} or {}.",
-                    version.id,
-                    cache.display(),
-                    default_jars_dir().display()
-                )
-            })?;
+        let jar = server_jar_ready(version.id).ok_or_else(|| {
+            format!(
+                "No usable official {} server jar in {} or {}.",
+                version.id,
+                cache.display(),
+                default_jars_dir().display()
+            )
+        })?;
         let mc_version = McVersion::parse(version.id)
             .ok_or_else(|| format!("unsupported chunker version {}", version.id))?;
         let data = Java263Data::open_version(&cache, mc_version, Some(&jar), false, None)

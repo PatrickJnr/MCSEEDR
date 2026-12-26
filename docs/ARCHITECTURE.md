@@ -26,6 +26,8 @@ Nothing from Minecraft is part of this repository. The app downloads the client 
 
 The jars of 1.21.11 and older are obfuscated. `crates/java/src/jvm/names.txt` maps the few hundred names the reader needs for each version.
 
+Snapshots use the generator of a release with the data of their own jar. `crates/java/src/snapshot.rs` compares the checksums of their generator classes with `generator-classes.txt`, and if the class with the biome layout differs, the interpreter runs it to read the layout. Data the generator cannot read is left out and listed instead of stopping the world, but only for snapshots.
+
 ## Generating a world
 
 `crates/java/src/lib.rs` drives the generator in tiles of 2 x 2 chunks. A tile gets a ring of neighbour chunks so that trees, structures and caves cross its borders correctly:
@@ -109,6 +111,7 @@ The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is
 | `tools/tour.py` | Starts the app, visits a list of views, saves a picture and the timings of each |
 | `tools/names.py`, `tools/fetch_mappings.py` | Rebuild the name table for obfuscated versions |
 | `tools/block_tables.py` | Asks the classes of a version about its blocks and animals and writes the tables in `vendor/chunker-data`, needs a JDK |
+| `tools/generator_classes.py` | Writes the checksums of the generator classes of the newest releases, to compare snapshots with |
 | `tools/check-docs.py` | Checks links, pictures and the version table of the documentation |
 | `tools/compare_official_chunks.py` | Compares generated chunks with region files of an official server |
 | `tools/make_branding.py` | Draws every logo, icon and banner in `assets/branding`, `--check` compares them with the drawings |

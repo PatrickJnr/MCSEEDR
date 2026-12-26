@@ -23,6 +23,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Code of terrain features and trees, compared method by method across the jars of all 21 versions | The differences that change the world are built in |
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Animals of 4,097 new Overworld chunks and 2,469 Nether chunks in the 21 versions. The spawn, light and set-up code of each official server ran on chunks made by MCSEEDR | Same kinds, numbers, places, turns and light. Same looks and gear, apart from the point about looks below |
+| Layout of the Overworld's biomes, built by the official classes of 26.1 to 26.4.1 in MCSEEDR's Java interpreter, against the tables of chunker | Identical |
 | Every file of the official 26.4.1 server against 26.4 | Same generator classes and world data. Only the version number inside the templates differs, so the 21 versions above stand for 26.4.1 too |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
 

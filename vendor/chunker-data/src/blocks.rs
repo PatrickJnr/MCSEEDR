@@ -285,13 +285,13 @@ impl BlockId {
     pub const MISSING: BlockId = BlockId(u16::MAX);
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Property {
     pub name: String,
     pub values: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BlockInfo {
     pub name: Identifier,
     pub properties: Vec<Property>,
@@ -309,6 +309,7 @@ impl BlockInfo {
     }
 }
 
+#[derive(Clone)]
 pub struct BlockRegistry {
     pub version: McVersion,
     blocks: Vec<BlockInfo>,
@@ -328,6 +329,8 @@ pub struct BlockRegistry {
     shapes: Vec<u16>,
     /// Per block: `NoteBlockInstrument` under or over a note block (`block_instruments.txt`).
     instruments: Vec<Box<str>>,
+    /// The states behind the embedded ones, each as the embedded state it is a copy of.
+    copies: Vec<BlockState>,
 }
 
 /// The embedded tables of one release, parsed once per version that uses them.
@@ -543,7 +546,70 @@ impl BlockRegistry {
             loaded_block_entities,
             shapes,
             instruments,
+            copies: Vec::new(),
         })
+    }
+
+    /// The known block most like a new one: the first whose name ends in the same words, or stone.
+    fn similar(&self, name: &Identifier) -> BlockId {
+        let words = |name: &Identifier| name.path().split('_').rev().map(str::to_owned).collect::<Vec<_>>();
+        let wanted = words(name);
+        let common = |info: &BlockInfo| {
+            let own = words(&info.name);
+            let same = own.iter().zip(&wanted).take_while(|(a, b)| a == b).count();
+            if wanted[0] == "block" { 0 } else { same }
+        };
+        let best = self.blocks.iter().map(common).max().unwrap_or(0);
+        let found = self.blocks.iter().position(|info| best > 0 && common(info) == best);
+        found.map_or_else(|| self.by_name[&Identifier::vanilla("stone")], |at| BlockId(at as u16))
+    }
+
+    /// This registry with the blocks a snapshot adds at its end. What the tables hold for a block
+    /// (properties, light, shape, turns) is copied from the known block most like it. Gives the names
+    /// of the new blocks with those of their models too.
+    pub fn with_new_blocks(&self, names: &[Identifier]) -> (Self, Vec<(Identifier, Identifier)>) {
+        let mut out = self.clone();
+        let mut added = Vec::new();
+        for name in names.iter().filter(|name| self.block_by_name(name).is_none()) {
+            let like = self.similar(name);
+            let info = self.block(like);
+            let from = info.first_state as usize..info.first_state as usize + info.state_count as usize;
+            let first = out.state_to_block.len();
+            if first + from.len() > u16::MAX as usize {
+                break;
+            }
+            let moved = |state: BlockState| match from.contains(&(state.0 as usize)) {
+                true => BlockState((state.0 as usize - from.start + first) as u16),
+                false => state,
+            };
+            let id = BlockId(out.blocks.len() as u16);
+            out.by_name.insert(name.clone(), id);
+            out.state_to_block.extend(from.clone().map(|_| id));
+            out.flags.extend_from_within(from.clone());
+            out.colors.extend_from_within(from.clone());
+            out.shapes.extend_from_within(from.clone());
+            let turned = self.transforms[from.clone()].iter().map(|turns| turns.map(moved));
+            out.transforms.extend(turned);
+            out.copies.extend(from.clone().map(|state| BlockState(state as u16)));
+            out.classes.push(self.classes[like.0 as usize].clone());
+            out.block_entities.push(self.block_entities[like.0 as usize].clone());
+            out.loaded_block_entities
+                .push(self.loaded_block_entities[like.0 as usize].clone());
+            out.instruments.push(self.instruments[like.0 as usize].clone());
+            out.blocks.push(BlockInfo {
+                name: name.clone(),
+                first_state: first as u16,
+                default_state: moved(info.default_state),
+                ..info.clone()
+            });
+            added.push((name.clone(), info.name.clone()));
+        }
+        (out, added)
+    }
+
+    /// The embedded states that the states behind them are copies of, in order.
+    pub fn copies(&self) -> &[BlockState] {
+        &self.copies
     }
 
     /// The block's block entity as loaded from empty NBT (fields absent from loaded data take these).
@@ -776,6 +842,29 @@ mod tests {
         assert!(new.parse_state_str("minecraft:icicle").is_ok());
         let old = BlockRegistry::for_version(McVersion::V26_3);
         assert!(old.parse_state_str("minecraft:icicle").is_err());
+    }
+
+    #[test]
+    fn new_blocks_are_copies_of_similar_ones() {
+        let old = BlockRegistry::for_version(McVersion::V26_3);
+        let names = ["stone", "ice_brick_stairs", "ice_block", "ebony_log", "ebony_wall_sign", "glimmer"];
+        let (reg, added) = old.with_new_blocks(&names.map(Identifier::vanilla));
+        let added: Vec<_> = added.iter().map(|(new, like)| (new.path(), like.path())).collect();
+        let wanted = [
+            ("ice_brick_stairs", "brick_stairs"),
+            ("ice_block", "stone"),
+            ("ebony_log", "oak_log"),
+            ("ebony_wall_sign", "oak_wall_sign"),
+            ("glimmer", "stone"),
+        ];
+        assert_eq!(added, wanted);
+        assert_eq!(reg.state_count(), old.state_count() + reg.copies().len());
+        let log = reg.parse_state_str("minecraft:ebony_log[axis=x]").unwrap();
+        assert_eq!(reg.describe(reg.rotate(log, 1)), "minecraft:ebony_log[axis=z]");
+        let oak = old.parse_state_str("minecraft:oak_log[axis=x]").unwrap();
+        assert_eq!(reg.copies()[log.0 as usize - old.state_count()], oak);
+        assert_eq!(reg.flags(log).0, old.flags(oak).0);
+        assert_eq!(reg.block_of(log).0 as usize, old.blocks().len() + 2);
     }
 
     fn check_lookups(version: McVersion) {

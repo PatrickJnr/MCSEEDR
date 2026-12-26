@@ -5,6 +5,7 @@
 ### World
 
 - Real 3D worlds for Java 1.18.2 to 26.4.1 in all three dimensions, generated from the official game files.
+- Java snapshots, pre-releases and release candidates since 26.1 open like a release. The app says which parts of their generator differ, which new blocks it draws in the shape of a similar one, and what it leaves out.
 - The generator follows the code of every version, for example the older rules for lakes, disks, corals, geodes, mushrooms and bee nests.
 - Facts about blocks, such as light, shape and what they can carry, come from the classes of each version. Before, 19 older versions shared those of 26.3.
 - Kelp, bamboo and other plants that thin out are counted with the precision of each version.

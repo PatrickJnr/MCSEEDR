@@ -56,6 +56,7 @@ use mcseedr_core::version::ALL_ASPECTS;
 use mcseedr_core::{
     Aspect, CapabilityLevel, ChunkPos, Dimension, Edition, Seed, StructureKind, VersionEntry,
     VoxelFluid, default_cache_dir, default_version, find, for_edition, jar_version_ids,
+    snapshot_release,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, SeedSearchEvent, SeedSearchHandle, SeedSearchRequest,
@@ -65,12 +66,13 @@ use mcseedr_cubiomes::{
 use mcseedr_export::{
     ExportConfig, ExportProgress, ExportSummary, JarDownloadProgress, JarDownloadSummary,
     default_export_dir, default_jars_dir, download_all_java_jars, download_version_jars, export,
-    stored_jar_ready, structure_rows_for_saved_seed,
+    list_snapshots, server_jar_ready, stored_jar_ready, structure_rows_for_saved_seed,
     structure_rows_json as batch_structure_rows_json,
 };
 use mcseedr_java::{
     BlockTextures, CHUNK_CACHE_REVISION, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
-    EnvironmentColors, Java263Data, StructureCacheRequest, jar_fingerprint, structure_cache_key,
+    EnvironmentColors, Java263Data, SnapshotReport, StructureCacheRequest, jar_fingerprint,
+    structure_cache_key,
 };
 use mcseedr_renderer::{FrameGlobals, Photo, SETUP_THREAD, WaterQuality};
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug, write_whole};
@@ -129,7 +131,10 @@ struct McseedrApp {
     dimension: Dimension,
     kinds: Vec<StructureKind>,
     kinds_for: &'static str,
-    kinds_job: Job<(), Vec<StructureKind>>,
+    kinds_job: Job<(), (Vec<StructureKind>, Option<SnapshotReport>)>,
+    snapshot: Option<SnapshotReport>,
+    snapshot_job: Job<(), Vec<String>>,
+    snapshot_family: String,
     saved_seeds: SavedSeeds,
     renaming: Option<(usize, String)>,
     recent: Vec<SavedSeed>,
@@ -208,6 +213,9 @@ impl McseedrApp {
             kinds: Vec::new(),
             kinds_for: "",
             kinds_job: Job::default(),
+            snapshot: None,
+            snapshot_job: Job::default(),
+            snapshot_family: String::new(),
             saved_seeds: SavedSeeds::load(&default_saved_seeds_path()),
             renaming: None,
             recent: Vec::new(),

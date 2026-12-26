@@ -317,12 +317,35 @@ fn terrain_without_data_does_not_download() {
         "--cache-dir".to_string(),
         cache,
     ];
-    let output = run(&command);
+    let output = Command::new(env!("CARGO_BIN_EXE_mcseedr"))
+        .args(&command)
+        .env("MCSEEDR_JARS_DIR", &dir)
+        .output()
+        .unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("server jar"), "unexpected stderr: {stderr}");
     assert!(!dir.join("26.3").join("server-26.3.jar").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_snapshot_without_its_files_says_so() {
+    let dir = std::env::temp_dir().join(format!("mcseedr-snapshot-{}", std::process::id()));
+    let ask = |values: &[&str]| {
+        let mut program = Command::new(env!("CARGO_BIN_EXE_mcseedr"));
+        program.args(values).env("MCSEEDR_JARS_DIR", &dir);
+        let output = program.env("MCSEEDR_CACHE_DIR", &dir).output().unwrap();
+        assert!(!output.status.success());
+        String::from_utf8_lossy(&output.stderr).to_string()
+    };
+    let missing = ask(&["snapshots", "26.5-snapshot-1"]);
+    assert!(missing.contains("--allow-download"), "{missing}");
+    let release = ask(&["snapshots", "26.4"]);
+    assert!(release.contains("not a snapshot"), "{release}");
+    let old = ask(&["terrain", "--version", "25w14a", "--seed", "1"]);
+    assert!(old.contains("unknown Java version 25w14a"), "{old}");
+    assert!(!dir.exists());
 }
 
 #[test]

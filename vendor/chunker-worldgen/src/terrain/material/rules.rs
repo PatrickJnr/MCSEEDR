@@ -140,8 +140,15 @@ impl<'a> MaterialParser<'a> {
             return Ok(r);
         }
         let ty = codec::type_name(json)?;
-        let blocks = &self.reg.blocks;
-        Ok(Arc::new(match ty.as_str() {
+        let rule = self.rule_of_type(&ty, json).or_else(|error| {
+            self.reg.packs.leave_out(format_args!("surface rule {ty}"), error)?;
+            anyhow::Ok(MaterialRule::Sequence(Vec::new()))
+        });
+        Ok(Arc::new(rule?))
+    }
+
+    fn rule_of_type(&self, ty: &str, json: &Value) -> Result<MaterialRule> {
+        Ok(match ty {
             "block" => MaterialRule::Block(self.reg.parse_block_state(field(json, "result_state")?)?),
             "bandlands" => MaterialRule::Bandlands,
             "sequence" => {
@@ -152,20 +159,17 @@ impl<'a> MaterialParser<'a> {
                 self.condition(field(json, "if_true")?)?,
                 self.rule(field(json, "then_run")?)?,
             ),
-            "ore_vein" => {
-                let _ = blocks;
-                MaterialRule::OreVein {
-                    ore: self.reg.parse_block_state(field(json, "ore_block")?)?,
-                    raw_ore: self.reg.parse_block_state(field(json, "raw_ore_block")?)?,
-                    filler: self.reg.parse_block_state(field(json, "filler_block")?)?,
-                    raw_ore_chance: codec::f32_field(json, "raw_ore_chance")?,
-                    density: self.reg.parse_density_function(field(json, "density")?)?,
-                    richness: self.reg.parse_density_function(field(json, "richness")?)?,
-                    filler_gap: self.reg.parse_density_function(field(json, "filler_gap")?)?,
-                }
-            }
+            "ore_vein" => MaterialRule::OreVein {
+                ore: self.reg.parse_block_state(field(json, "ore_block")?)?,
+                raw_ore: self.reg.parse_block_state(field(json, "raw_ore_block")?)?,
+                filler: self.reg.parse_block_state(field(json, "filler_block")?)?,
+                raw_ore_chance: codec::f32_field(json, "raw_ore_chance")?,
+                density: self.reg.parse_density_function(field(json, "density")?)?,
+                richness: self.reg.parse_density_function(field(json, "richness")?)?,
+                filler_gap: self.reg.parse_density_function(field(json, "filler_gap")?)?,
+            },
             other => bail!("unknown material rule type {other}"),
-        }))
+        })
     }
 
     pub fn condition(&self, json: &Value) -> Result<Arc<MaterialCondition>> {

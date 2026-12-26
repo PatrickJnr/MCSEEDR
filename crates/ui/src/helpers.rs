@@ -20,28 +20,6 @@ pub(super) fn is_terrain(entry: &VersionEntry) -> bool {
     entry.backend == "chunker-worldgen"
 }
 
-pub(super) fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
-    let ids = jar_version_ids(version_id);
-    let mut paths = Vec::new();
-    for id in &ids {
-        paths.push(
-            default_cache_dir()
-                .join(id)
-                .join(format!("server-{id}.jar")),
-        );
-    }
-    for id in &ids {
-        paths.push(default_jars_dir().join(id).join(format!("server-{id}.jar")));
-    }
-    paths
-}
-
-pub(super) fn server_jar_ready(version_id: &str) -> Option<PathBuf> {
-    server_jar_candidates(version_id)
-        .into_iter()
-        .find(|path| stored_jar_ready(path, version_id))
-}
-
 pub(super) fn client_jar_candidates(version_id: &str) -> Vec<PathBuf> {
     jar_version_ids(version_id)
         .into_iter()
@@ -164,7 +142,7 @@ pub(super) fn all_versions_text() -> String {
         .map(|entry| entry.id)
         .collect();
     format!(
-        "{} entries: Java {} ({}); Bedrock {} ({}).",
+        "{} entries: Java {} ({}); Bedrock {} ({}). Java snapshots since 26.1 open as well.",
         java.len() + bedrock.len(),
         java.len(),
         java.join(", "),

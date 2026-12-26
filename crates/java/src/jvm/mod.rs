@@ -7,6 +7,8 @@ pub(crate) mod space;
 
 use class::{Bootstrap, ClassFile, Code, Constant, STATIC};
 use rustc_hash::FxHashMap;
+use std::cell::RefCell;
+use std::io::{Read, Seek};
 use std::sync::Arc;
 
 const CLASS_FUEL: u64 = 4_000_000;
@@ -75,7 +77,7 @@ impl Value {
         }
     }
 
-    fn long(self) -> i64 {
+    pub(crate) fn long(self) -> i64 {
         match self {
             Self::Long(value) => value,
             Self::Int(value) => value.into(),
@@ -188,6 +190,21 @@ struct Class {
 }
 
 pub(crate) type Source = Box<dyn Fn(&str) -> Option<Vec<u8>> + Send>;
+
+pub(crate) fn unpack(jar: impl Read + Seek + Send + 'static) -> Option<(Vec<String>, Source)> {
+    let archive = zip::ZipArchive::new(jar).ok()?;
+    let names = archive.file_names().flatten();
+    let files = names.map(|name| name.into_owned()).collect();
+    let archive = RefCell::new(archive);
+    let source = move |name: &str| {
+        let mut archive = archive.borrow_mut();
+        let mut file = archive.by_name(name).ok()?;
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).ok()?;
+        Some(data)
+    };
+    Some((files, Box::new(source)))
+}
 
 pub(crate) struct Vm {
     source: Source,

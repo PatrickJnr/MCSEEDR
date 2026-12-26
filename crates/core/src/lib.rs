@@ -25,7 +25,7 @@ pub use structure::{StructureConfig, StructureKind};
 pub use version::{
     ASPECT_COUNT, Aspect, CapabilityLevel, CapabilitySet, DEFAULT_JAVA_VERSION, VERSIONS,
     VersionEntry, default_version, find, for_edition, jar_version_ids, manifest_id,
-    matrix_markdown,
+    matrix_markdown, snapshot_release,
 };
 pub use voxel::{
     ATLAS_CELL, ATLAS_MIP_LEVELS, ATLAS_PAD, ATLAS_SIZE, ATLAS_TILE_COLS, AtlasAnimation,

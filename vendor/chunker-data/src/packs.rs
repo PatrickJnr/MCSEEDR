@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Display;
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -177,11 +178,38 @@ pub enum TagEntry {
 #[derive(Clone, Default)]
 pub struct DataPacks {
     sources: Vec<PackSource>,
+    /// What a snapshot holds and this generator cannot read, each with the reason. `None` for a
+    /// release, where anything unknown is an error.
+    left_out: Option<Arc<Mutex<BTreeMap<String, String>>>>,
 }
 
 impl DataPacks {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The packs of a snapshot. What the generator cannot read in them is left out and noted.
+    pub fn for_snapshot() -> Self {
+        Self {
+            left_out: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+
+    /// Goes on without the part of a snapshot that `what` names. In a release `error` stays one.
+    pub fn leave_out(&self, what: impl Display, error: anyhow::Error) -> Result<()> {
+        let Some(notes) = &self.left_out else {
+            return Err(error);
+        };
+        let reason = || error.root_cause().to_string();
+        notes.lock().entry(what.to_string()).or_insert_with(reason);
+        Ok(())
+    }
+
+    /// The parts of a snapshot that were left out so far, each with the reason.
+    pub fn left_out(&self) -> Vec<(String, String)> {
+        let notes = self.left_out.as_ref().map(|notes| notes.lock().clone());
+        notes.unwrap_or_default().into_iter().collect()
     }
 
     pub fn push(&mut self, source: PackSource) {
@@ -332,7 +360,8 @@ impl DataPacks {
                     if exists(&e) {
                         push(&mut out, e);
                     } else if required {
-                        anyhow::bail!("tag #{id} references missing element {e}");
+                        let error = anyhow::anyhow!("tag #{id} references missing element {e}");
+                        self.leave_out(format_args!("{kind} {e}"), error)?;
                     }
                 }
                 TagEntry::Tag { id: t, required } => {
@@ -376,7 +405,8 @@ impl DataPacks {
                     });
                     if !has {
                         if required {
-                            anyhow::bail!("tag #{id} references missing tag #{t}");
+                            let error = anyhow::anyhow!("tag #{id} references missing tag #{t}");
+                            self.leave_out(format_args!("{kind} tag {t}"), error)?;
                         }
                         continue;
                     }

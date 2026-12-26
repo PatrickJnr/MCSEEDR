@@ -32,13 +32,13 @@ fn jar_candidates_include_entry_and_manifest_ids() {
                     == Some(id)
         })
     };
-    let server = server_jar_candidates("1.20");
+    let server = mcseedr_export::server_jar_candidates("1.20");
     assert!(has(&server, "1.20", "server"));
     assert!(has(&server, "1.20.6", "server"));
     let client = client_jar_candidates("1.20");
     assert!(has(&client, "1.20", "client"));
     assert!(has(&client, "1.20.6", "client"));
-    let single = server_jar_candidates("1.21.4");
+    let single = mcseedr_export::server_jar_candidates("1.21.4");
     assert!(has(&single, "1.21.4", "server"));
 }
 
@@ -81,6 +81,48 @@ fn version_list_includes_every_registered_entry() {
         assert!(text.contains(entry.id), "missing {}", entry.id);
     }
     assert_eq!(text.matches(',').count(), java + bedrock - 2);
+}
+
+#[test]
+fn snapshots_are_grouped_by_the_release_they_lead_to() {
+    let known = [
+        "26.5-snapshot-2",
+        "26.5-snapshot-1",
+        "26.4.1-rc-1",
+        "26.4-rc-1",
+    ];
+    let families = snapshot_families(&known, "26.4.1");
+    let names: Vec<&str> = families.iter().map(|(name, _)| *name).collect();
+    assert_eq!(names, ["26.5", "26.4.1", "26.4"]);
+    assert_eq!(families[0].1, known[..2]);
+    let alone = snapshot_families(&[], "26.5-snapshot-2");
+    assert_eq!(alone, [("26.5", vec!["26.5-snapshot-2"])]);
+}
+
+#[test]
+fn a_snapshot_says_what_differs() {
+    let pair = |what: &str, about: &str| (what.to_string(), about.to_string());
+    let mut report = SnapshotReport {
+        id: "26.5-snapshot-1".to_string(),
+        rules: "26.4.1",
+        changed: Vec::new(),
+        new_blocks: Vec::new(),
+        left_out: Vec::new(),
+        broken: Vec::new(),
+    };
+    assert_eq!(snapshot_lines(&report).len(), 1);
+    report.changed = vec!["Aquifer".to_string(), "Beardifier".to_string()];
+    report.new_blocks = vec![pair("ruby_bricks", "bricks")];
+    report.left_out = vec![pair("feature minecraft:gem", "unknown feature")];
+    report.broken = vec![(Dimension::End, "unknown function".to_string())];
+    let lines = snapshot_lines(&report);
+    let [_, broken, changed, blocks, left_out] = &lines[..] else {
+        panic!("{lines:?}");
+    };
+    assert_eq!(broken.1, "End: unknown function");
+    assert!(changed.0.ends_with("26.4.1: 2"), "{changed:?}");
+    assert_eq!(blocks.1, "ruby_bricks: bricks");
+    assert_eq!(left_out.1, "feature minecraft:gem: unknown feature");
 }
 
 fn sample_rows() -> Vec<StructureRow> {

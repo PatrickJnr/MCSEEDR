@@ -123,14 +123,19 @@ impl McVersion {
         }
     }
 
+    /// The version whose rules drive a world of the game version `s`. A snapshot, any id with a
+    /// dash, has those of the release it leads to, or of the newest release while that one is not
+    /// known.
     pub fn parse(s: &str) -> Option<Self> {
-        if s == "1.20" {
-            return Some(McVersion::V1_20_6);
+        let known = |id: &str| Self::ALL.iter().copied().find(|v| v.id() == id);
+        match s {
+            "1.20" => Some(McVersion::V1_20_6),
+            "1.18" => Some(McVersion::V1_18_2),
+            _ => match s.split_once('-') {
+                Some((release, _)) => known(release).or(Some(Self::LATEST)),
+                None => known(s),
+            },
         }
-        if s == "1.18" {
-            return Some(McVersion::V1_18_2);
-        }
-        Self::ALL.iter().copied().find(|v| v.id() == s)
     }
 
     pub fn from_data_version(data_version: i32) -> Option<Self> {
@@ -158,6 +163,10 @@ mod tests {
             assert_eq!(McVersion::from_data_version(v.data_version()), Some(v));
             assert_eq!(v.release().release(), v.release());
         }
+        assert_eq!(McVersion::parse("26.4-snapshot-10"), Some(McVersion::V26_4));
+        assert_eq!(McVersion::parse("26.4.1-rc-1"), Some(McVersion::V26_4_1));
+        assert_eq!(McVersion::parse("99.1-pre-2"), Some(McVersion::LATEST));
+        assert_eq!(McVersion::parse("25w14a"), None);
         assert!(McVersion::ALL.is_sorted());
         assert_eq!(McVersion::ALL.last(), Some(&McVersion::LATEST));
     }

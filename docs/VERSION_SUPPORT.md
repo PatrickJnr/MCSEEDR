@@ -1,6 +1,6 @@
 # Version support
 
-The short version: Java 1.18.2 and newer can be explored in 3D, older Java versions and Bedrock have maps.
+The short version: Java 1.18.2 and newer can be explored in 3D, older Java versions and Bedrock have maps. [Snapshots](#java-snapshots) of Java 26.1 and newer open in 3D too.
 
 The tables come from the version list in the program:
 
@@ -66,6 +66,34 @@ mcseedr versions --edition bedrock --matrix
 | 26.3 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 26.4 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 26.4.1 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
+
+## Java snapshots
+
+Snapshots, pre-releases and release candidates of Java 26.1 and newer open like a release. The version picker lists them under **Snapshots** after you ask Mojang for the list, and so does `mcseedr snapshots`. Older snapshots are not supported: their code has no readable names.
+
+A snapshot is read with the generator of the release it leads to, or with that of the newest release as long as MCSEEDR does not know the next one. Everything else comes from the files of the snapshot itself: the layout of the biomes, noise, surface, features, structures, animals, models, textures and mobs. The page **Version** in the app and `mcseedr snapshots 26.4-snapshot-10` say what that means for one snapshot:
+
+| Entry | Meaning |
+| --- | --- |
+| Parts of the generator that differ | Classes of the game's world generator that are not those of the release. Without any, the generator is the same. With some, places can differ from the game |
+| New blocks | Blocks the release does not have. They have their own models and textures, but the light, collision shape and other facts of the block with the most similar name |
+| Left out | Features, structures, surface rules and tags MCSEEDR cannot read. The world is built without them |
+| Dimensions that cannot be built | The terrain itself uses something unknown. The app shows the error and no stand-in |
+
+Every aspect counts as Approximate, slime chunks as Compatible. Worlds of snapshots have not been compared with the game. The seed search does not cover them, because its library knows releases only.
+
+These builds were tried, with 27 places in three dimensions each:
+
+| Snapshot | Parts that differ | Result |
+| --- | --- | --- |
+| 26.1-rc-1, 26.2-pre-6, 26.3-rc-3, 26.4-rc-2, 26.4.1-rc-1 | 0 | The generator of the release |
+| 26.4-pre-1, 26.4-snapshot-10, 26.4-snapshot-7, 26.4-snapshot-5 | 2, 27, 55, 64 | All dimensions |
+| 26.3-snapshot-1 | 229 | All dimensions |
+| 26.1-snapshot-1 | 160 | All dimensions, but only a few mobs have a picture |
+| 26.3-snapshot-10, 26.3-snapshot-5 | 41, 132 | All dimensions, without some corals |
+| 26.2-snapshot-5, 26.2-snapshot-1 | 56, 107 | All dimensions, without one surface rule |
+| 26.1-snapshot-6 | 124 | All dimensions, without trees |
+| 26.4-snapshot-3, 26.4-snapshot-1 | 105, 144 | None. Their terrain uses a function that 26.4 no longer has |
 
 ## Bedrock Edition
 

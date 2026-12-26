@@ -58,7 +58,8 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 2. Check that `vendor/chunker-data` knows its blocks and animals. `python tools/block_tables.py VERSION` writes the tables from the official classes.
 3. Run `python tools/fetch_mappings.py --all-cached` and `python tools/names.py` if the version is obfuscated (1.21.11 and older).
 4. Generate a few chunks of every dimension and add one to the hash test.
-5. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).
+5. Add the version to `tools/generator_classes.py` and run it. Snapshots are compared with this table.
+6. Update the tables in [VERSION_SUPPORT.md](VERSION_SUPPORT.md).
 
 ## Environment variables
 

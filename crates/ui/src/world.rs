@@ -86,6 +86,57 @@ fn version_summary(entry: &VersionEntry) -> &'static str {
     }
 }
 
+pub(super) fn snapshot_families<'a>(
+    known: &[&'a str],
+    open: &'a str,
+) -> Vec<(&'a str, Vec<&'a str>)> {
+    let mut families: Vec<(&str, Vec<&str>)> = Vec::new();
+    let missing = (!known.contains(&open)).then_some(open);
+    for id in missing.into_iter().chain(known.iter().copied()) {
+        let Some(release) = snapshot_release(id) else {
+            continue;
+        };
+        match families.iter_mut().find(|(name, _)| *name == release) {
+            Some((_, builds)) => builds.push(id),
+            None => families.push((release, vec![id])),
+        }
+    }
+    families
+}
+
+pub(super) fn snapshot_lines(report: &SnapshotReport) -> Vec<(String, String)> {
+    let rules = report.rules;
+    let first = match report.changed.is_empty() {
+        true => format!("Its generator is the one of {rules}."),
+        false => format!("Read with the generator of {rules}, so places can differ from the game."),
+    };
+    let list = |pairs: &[(String, String)]| {
+        let pairs = pairs.iter().map(|(what, about)| format!("{what}: {about}"));
+        pairs.collect::<Vec<_>>()
+    };
+    let broken = report.broken.iter();
+    let broken = broken.map(|(dimension, error)| format!("{}: {error}", dimension.label()));
+    let changed = format!("Parts of the generator that differ from {rules}");
+    let counted = [
+        ("Dimensions this MCSEEDR cannot build", broken.collect()),
+        (changed.as_str(), report.changed.clone()),
+        (
+            "New blocks, in the shape of a similar one",
+            list(&report.new_blocks),
+        ),
+        (
+            "Things this MCSEEDR cannot read and leaves out",
+            list(&report.left_out),
+        ),
+    ];
+    let counted = counted.into_iter().filter(|(_, items)| !items.is_empty());
+    let counted =
+        counted.map(|(text, items)| (format!("{text}: {}", items.len()), items.join("\n")));
+    std::iter::once((first, String::new()))
+        .chain(counted)
+        .collect()
+}
+
 impl McseedrApp {
     pub(super) fn entry(&self) -> Option<&'static VersionEntry> {
         find(self.edition, &self.version_key)
@@ -317,7 +368,13 @@ impl McseedrApp {
         self.stream_status = StreamStatus::default();
         ctx.request_repaint();
         let text = self.seed_text.trim().to_string();
-        let (Some(entry), Ok(seed)) = (self.entry(), Seed::parse(self.edition, &text)) else {
+        let Some(entry) = self.entry() else {
+            let version = &self.version_key;
+            self.shell
+                .warn(format!("This MCSEEDR does not know version {version}"));
+            return;
+        };
+        let Ok(seed) = Seed::parse(self.edition, &text) else {
             self.shell.warn("That seed cannot be read");
             return;
         };
@@ -388,6 +445,7 @@ impl McseedrApp {
         }
         self.kinds_job.stop();
         self.kinds = Vec::new();
+        self.snapshot = None;
         self.kinds_for = entry.id;
         if !entry.capability(Aspect::Structures).is_supported() {
             return;
@@ -402,11 +460,12 @@ impl McseedrApp {
         };
         self.kinds_job.run(ctx, move |_| {
             let version = McVersion::parse(entry.id).ok_or("unknown version")?;
-            let data =
+            let game =
                 Java263Data::open_version(&default_cache_dir(), version, Some(&jar), false, None);
-            let found = data.and_then(|data| data.structure_inventory());
-            let found = found.map_err(|err| format!("{err:#}"))?;
-            Ok(found.into_iter().map(|detail| detail.kind).collect())
+            let found = game.and_then(|game| Ok((game.structure_inventory()?, game)));
+            let (found, game) = found.map_err(|err| format!("{err:#}"))?;
+            let kinds = found.into_iter().map(|detail| detail.kind).collect();
+            Ok((kinds, game.snapshot_report()))
         });
     }
 
@@ -551,8 +610,17 @@ impl McseedrApp {
         }
         if let Some(result) = self.kinds_job.poll() {
             match result {
-                Ok(kinds) => self.kinds = kinds,
+                Ok((kinds, snapshot)) => {
+                    self.kinds = kinds;
+                    self.snapshot = snapshot;
+                }
                 Err(error) => self.trouble.report(&error),
+            }
+        }
+        if let Some(result) = self.snapshot_job.poll() {
+            match result {
+                Ok(snapshots) => self.prefs.snapshots = snapshots,
+                Err(error) => self.shell.warn(error),
             }
         }
         if let Some(Ok((what, Some(path)))) = self.picker.poll() {
@@ -664,10 +732,64 @@ impl McseedrApp {
                 }
             });
         }
+        if let Some(id) = self.snapshot_chips(ui, ctx) {
+            picked = Some((Edition::Java, id));
+        }
         if let Some((edition, id)) = picked {
             self.choose_version(edition, id, ctx);
         }
         picked.is_some()
+    }
+
+    fn snapshot_chips(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<&'static str> {
+        section(ui, "Snapshots");
+        let mut picked = None;
+        let known: Vec<_> = self.prefs.snapshots.iter().map(String::as_str).collect();
+        let families = snapshot_families(&known, &self.version_key);
+        if !families
+            .iter()
+            .any(|(name, _)| *name == self.snapshot_family)
+        {
+            let own = snapshot_release(&self.version_key);
+            let first = own.or(families.first().map(|(name, _)| *name));
+            self.snapshot_family = first.unwrap_or_default().to_string();
+        }
+        let mut family = self.snapshot_family.clone();
+        let busy = self.snapshot_job.busy();
+        let mut ask = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for (name, _) in &families {
+                let on = *name == family;
+                if btn(name).small().on(on).clicked(ui) {
+                    family = name.to_string();
+                }
+            }
+            let tip = "Ask Mojang which snapshots there are";
+            ask = match known.is_empty() {
+                true => btn("Show snapshots").small().tip(tip),
+                false => icon_btn(icons::ARROW_CLOCKWISE, tip).small(),
+            }
+            .enabled(!busy)
+            .clicked(ui);
+        });
+        let builds = families.iter().find(|(name, _)| *name == family);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+            for id in builds.map_or(&[][..], |(_, builds)| builds) {
+                let short = id[family.len() + 1..].replace('-', " ");
+                let on = self.edition == Edition::Java && self.version_key == *id;
+                if btn(&short).small().on(on).tip(id).clicked(ui) {
+                    picked = find(Edition::Java, id).map(|entry| entry.id);
+                }
+            }
+        });
+        self.snapshot_family = family;
+        if ask {
+            let list = |_: &dyn Fn(())| list_snapshots().map_err(|err| format!("{err:#}"));
+            self.snapshot_job.run(ctx, list);
+        }
+        picked
     }
 
     pub(super) fn choose_version(&mut self, edition: Edition, id: &str, ctx: &egui::Context) {
@@ -695,6 +817,12 @@ impl McseedrApp {
         };
         section(ui, &title);
         note(ui, version_summary(entry)).on_hover_text(entry.notes);
+        for (text, more) in self.snapshot.iter().flat_map(snapshot_lines) {
+            let line = note(ui, text);
+            if !more.is_empty() {
+                line.on_hover_text(more);
+            }
+        }
         ui.add_space(4.0);
         ui.spacing_mut().item_spacing.y = 3.0;
         for aspect in ALL_ASPECTS {

@@ -10,11 +10,10 @@ pub(crate) use dress::DYES;
 
 use crate::jvm::names::Names;
 use crate::jvm::space::Grid;
-use crate::jvm::{ClassId, Id, Value, Vm};
+use crate::jvm::{ClassId, Id, Value, Vm, unpack};
 use crate::textures::{BlockTextures, Prop};
 use mcseedr_core::{ActorFace, ActorFinish as Finish, ActorMesh};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
 use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
@@ -194,12 +193,7 @@ pub fn read_look(look: &str) -> (&str, Vec<(&str, &str)>) {
 
 impl Zoo {
     pub fn open(jar: &Path) -> Option<Self> {
-        let archive = zip::ZipArchive::new(std::fs::File::open(jar).ok()?).ok()?;
-        let files: Vec<String> = archive
-            .file_names()
-            .flatten()
-            .map(|name| name.into_owned())
-            .collect();
+        let (files, source) = unpack(std::fs::File::open(jar).ok()?)?;
         let homes = ["assets/minecraft/items/", "assets/minecraft/models/item/"];
         let item = |file: &String| {
             let name = homes.iter().find_map(|home| file.strip_prefix(home))?;
@@ -208,17 +202,9 @@ impl Zoo {
         let mut items: Vec<String> = files.iter().filter_map(item).collect();
         items.sort();
         items.dedup();
-        let archive = RefCell::new(archive);
-        let source = move |name: &str| {
-            let mut archive = archive.borrow_mut();
-            let mut file = archive.by_name(name).ok()?;
-            let mut data = Vec::new();
-            std::io::Read::read_to_end(&mut file, &mut data).ok()?;
-            Some(data)
-        };
         let about: serde_json::Value = serde_json::from_slice(&source("version.json")?).ok()?;
         let names = Names::open(about["id"].as_str()?, files.iter().map(String::as_str))?;
-        let mut vm = Vm::new(names, Box::new(source));
+        let mut vm = Vm::new(names, source);
         vm.refuel(OPEN_FUEL);
         vm.freeze("Blocks", "block");
         vm.freeze("Items", "item");

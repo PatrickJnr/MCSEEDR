@@ -6,7 +6,8 @@ use chunker_data::McVersion;
 use mcseedr_core::cache::{default_jars_dir as core_jars_dir, exports_dir as core_export_dir};
 use mcseedr_core::{
     ActorClip, Aspect, AtlasImage, AtlasMapping, CapabilityLevel, Dimension, Edition, Mob, Seed,
-    VersionEntry, VoxelBlock, default_cache_dir, find, for_edition, manifest_id,
+    VersionEntry, VoxelBlock, default_cache_dir, find, for_edition, jar_version_ids, manifest_id,
+    snapshot_release,
 };
 use mcseedr_cubiomes::{CubiomesGenerator, GenFlags, GridPos, biome_color, shaded_relief_color};
 use mcseedr_java::{BlockTextures, Java263Data, Motion, SurfaceColumn, SurfaceTile};
@@ -622,6 +623,27 @@ pub fn stored_jar_ready(path: &Path, version_id: &str) -> bool {
         }
 }
 
+pub fn server_jar_candidates(version_id: &str) -> Vec<PathBuf> {
+    let ids = jar_version_ids(version_id);
+    let mut paths = Vec::new();
+    for id in &ids {
+        paths.push(
+            default_cache_dir()
+                .join(id)
+                .join(format!("server-{id}.jar")),
+        );
+    }
+    for id in &ids {
+        paths.push(default_jars_dir().join(id).join(format!("server-{id}.jar")));
+    }
+    paths
+}
+
+pub fn server_jar_ready(version_id: &str) -> Option<PathBuf> {
+    let mut paths = server_jar_candidates(version_id).into_iter();
+    paths.find(|path| stored_jar_ready(path, version_id))
+}
+
 fn jar_release(path: &Path) -> Option<String> {
     let mut archive = zip::ZipArchive::new(File::open(path).ok()?).ok()?;
     let about: Value = serde_json::from_reader(archive.by_name("version.json").ok()?).ok()?;
@@ -808,6 +830,15 @@ pub fn download_all_java_jars<F: FnMut(JarDownloadProgress)>(
         });
     }
     Ok(summary)
+}
+
+pub fn list_snapshots() -> Result<Vec<String>> {
+    let manifest = fetch_manifest()?;
+    let versions = manifest["versions"].as_array();
+    let versions = versions.context("the Mojang version manifest lists no versions")?;
+    let ids = versions.iter().filter_map(|entry| entry["id"].as_str());
+    let snapshots = ids.filter(|id| snapshot_release(id).is_some());
+    Ok(snapshots.map(str::to_string).collect())
 }
 
 fn fetch_manifest() -> Result<Value> {

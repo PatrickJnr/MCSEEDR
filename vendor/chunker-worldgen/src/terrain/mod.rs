@@ -72,7 +72,8 @@ pub struct TerrainGenerator {
     pub climate: ClimateSampler,
     pub biomes: Arc<BiomeRegistry>,
     pub biome_manager: BiomeManager,
-    carvers_by_biome: Vec<Vec<Arc<Carver>>>,
+    /// Per biome the carvers with their places in its list, which their seeds depend on.
+    carvers_by_biome: Vec<Vec<(usize, Arc<Carver>)>>,
     uncarvable: StateSet,
     /// `NetherWorldCarver` (up to 26.2): no aquifer, but lava at the bottom and cave air above.
     old_nether_caves: bool,
@@ -96,7 +97,7 @@ impl TerrainGenerator {
         let material = MaterialSystem::new(state.clone(), biomes.clone(), &settings, &parser)?;
         let noise = NoiseTerrain::new(settings.clone(), state.clone(), env.clone())?;
         let climate = ClimateSampler::new(&state, &settings.router);
-        let mut carver_cache: FxHashMap<Identifier, Arc<Carver>> = FxHashMap::default();
+        let mut carver_cache: FxHashMap<Identifier, Option<Arc<Carver>>> = FxHashMap::default();
         let mut carvers_by_biome = Vec::with_capacity(biomes.len());
         for i in 0..biomes.len() {
             let data = biomes.data(BiomeId(i as u16));
@@ -105,7 +106,7 @@ impl TerrainGenerator {
                 None => Vec::new(),
             };
             let mut out = Vec::with_capacity(list.len());
-            for id in list {
+            for (index, id) in list.into_iter().enumerate() {
                 let c = match carver_cache.get(&id) {
                     Some(c) => c.clone(),
                     None => {
@@ -114,14 +115,18 @@ impl TerrainGenerator {
                             .require_json("worldgen/carver", &id)
                             .or_else(|_| reg.packs.require_json("worldgen/configured_carver", &id))?;
                         let raw = normalize_carver_json(&raw);
-                        let c = Arc::new(
-                            Carver::parse(&raw).with_context(|| format!("carver {id}"))?,
-                        );
+                        let c = match Carver::parse(&raw).with_context(|| format!("carver {id}")) {
+                            Ok(carver) => Some(Arc::new(carver)),
+                            Err(error) => {
+                                reg.packs.leave_out(format_args!("carver {id}"), error)?;
+                                None
+                            }
+                        };
                         carver_cache.insert(id.clone(), c.clone());
                         c
                     }
                 };
-                out.push(c);
+                out.extend(c.map(|carver| (index, carver)));
             }
             carvers_by_biome.push(out);
         }
@@ -404,7 +409,7 @@ impl TerrainGenerator {
                         (sz << 4) >> 2,
                     )
                 });
-                for (index, carver) in self.carvers_by_biome[biome.0 as usize].iter().enumerate() {
+                for &(index, ref carver) in &self.carvers_by_biome[biome.0 as usize] {
                     random.set_large_feature_seed(self.state.seed.wrapping_add(index as i64), sx, sz);
                     if carver.is_start_chunk(&mut random) {
                         carver.carve(trig, &gen_ctx, &mut random, chunk_x, chunk_z, sx, sz, &mut mask);

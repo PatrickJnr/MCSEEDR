@@ -20,7 +20,7 @@ impl Names {
                 continue;
             };
             let short = path.rsplit('/').next().unwrap_or(path);
-            names.plain |= short == "EntityRenderers";
+            names.plain |= short == "EntityType";
             let known = names.classes.get(short);
             if known.is_none_or(|known| path.len() < known.len()) && !path.contains("/references/")
             {

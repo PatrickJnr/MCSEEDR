@@ -240,7 +240,11 @@ impl<'a> Parser<'a> {
                 .require_json("worldgen/feature", &id)
                 .or_else(|_| self.reg.packs.require_json("worldgen/configured_feature", &id))?;
             let j = old_json::normalize(&raw);
-            let f = Arc::new(Feature::parse(self, &j).with_context(|| format!("feature {id}"))?);
+            let f = Feature::parse(self, &j).or_else(|error| {
+                self.reg.packs.leave_out(format_args!("feature {id}"), error)?;
+                anyhow::Ok(Feature::NoOp)
+            });
+            let f = Arc::new(f.with_context(|| format!("feature {id}"))?);
             self.features.borrow_mut().insert(id, f.clone());
             return Ok(f);
         }
@@ -255,10 +259,17 @@ impl<'a> Parser<'a> {
                 return Ok(f.clone());
             }
             let j = self.reg.packs.require_json("worldgen/placed_feature", &id)?;
-            let f = Arc::new(
-                self.placed_direct(&j, Some(id.to_string()))
-                    .with_context(|| format!("placed feature {id}"))?,
-            );
+            let f = self.placed_direct(&j, Some(id.to_string())).or_else(|error| {
+                self.reg
+                    .packs
+                    .leave_out(format_args!("placed feature {id}"), error)?;
+                anyhow::Ok(PlacedFeature {
+                    id: Some(id.to_string()),
+                    feature: Arc::new(Feature::NoOp),
+                    placement: Vec::new(),
+                })
+            });
+            let f = Arc::new(f.with_context(|| format!("placed feature {id}"))?);
             self.placed.borrow_mut().insert(id, f.clone());
             return Ok(f);
         }

@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::McVersion;
-use crate::blocks::BlockState;
+use crate::blocks::{BlockRegistry, BlockState};
 
 /// `SpawnPlacementType`, as far as animals use it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub enum Placement {
 }
 
 /// An entity type of the creature category.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Animal {
     pub name: Box<str>,
     pub width: f32,
@@ -32,6 +32,7 @@ pub struct Animal {
 pub type ShapeBox = [f64; 6];
 
 /// What all states of one kind have in common; the masks have one bit per animal.
+#[derive(Clone)]
 struct Kind {
     ground: u64,
     space: u64,
@@ -40,6 +41,7 @@ struct Kind {
     reach: f32,
 }
 
+#[derive(Clone)]
 pub struct SpawnTables {
     animals: Vec<Animal>,
     shapes: Vec<Vec<ShapeBox>>,
@@ -88,6 +90,18 @@ impl SpawnTables {
             McVersion::V26_3 => embedded_spawns!("26.3"),
             McVersion::V26_4 | McVersion::V26_4_1 => embedded_spawns!("26.4"),
         }
+    }
+
+    /// The tables for a registry. A block copied from another one takes the rows of that one.
+    pub fn for_blocks(blocks: &BlockRegistry) -> Arc<SpawnTables> {
+        let mut tables = Self::for_version(blocks.version);
+        if !blocks.copies().is_empty() {
+            let rows = Arc::make_mut(&mut tables);
+            let more = blocks.copies().iter().map(|state| rows.states[state.0 as usize]);
+            let more: Vec<u16> = more.collect();
+            rows.states.extend(more);
+        }
+        tables
     }
 
     /// Blocks of lines with an empty line between them: animals, collision shapes, kinds of states,
@@ -210,7 +224,7 @@ fn parse_kind(line: &str) -> Result<Kind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::blocks::BlockRegistry;
+    use crate::Identifier;
 
     #[test]
     fn every_version_has_a_row_for_every_state() {
@@ -218,6 +232,10 @@ mod tests {
             let tables = SpawnTables::for_version(version);
             let blocks = BlockRegistry::for_version(version);
             assert_eq!(tables.states.len(), blocks.state_count(), "{version:?}");
+            let (more, _) = blocks.with_new_blocks(&[Identifier::vanilla("ebony_leaves")]);
+            let ebony = more.parse_state_str("minecraft:ebony_leaves").unwrap();
+            let parrot = tables.index("parrot").unwrap();
+            assert!(SpawnTables::for_blocks(&more).is_valid_spawn(ebony, parrot));
             let state = |name: &str| blocks.parse_state_str(name).unwrap();
             let [cow, parrot, bear] = ["cow", "parrot", "polar_bear"].map(|a| tables.index(a).unwrap());
             let grass = state("minecraft:grass_block");
