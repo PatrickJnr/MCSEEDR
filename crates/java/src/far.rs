@@ -384,7 +384,7 @@ impl Java263Generator {
         let at = |x: i32, z: i32| (z * side + x) as usize;
         let mut queries = Vec::with_capacity(ground.len());
         for (index, column) in ground.iter().enumerate() {
-            let Some([_, top]) = column else {
+            let Some([bottom, top]) = column else {
                 continue;
             };
             let (x, z) = (index as i32 % side, index as i32 / side);
@@ -393,14 +393,20 @@ impl Java263Generator {
                 near.map_or(*top, |[_, top]| top)
             };
             let slope = |low: i32, high: i32| ((high - low) as f32 / step as f32).round() as i32;
-            queries.push(SurfaceQuery {
+            let [gradient_x, gradient_z] = [
+                slope(height(x - 1, z), height(x + 1, z)),
+                slope(height(x, z - 1), height(x, z + 1)),
+            ];
+            queries.extend([0, CORE_DEPTH].map(|depth| SurfaceQuery {
                 x: min_x + x * step,
-                y: top - 1,
+                y: top - 1 - depth,
                 z: min_z + z * step,
-                gradient_x: slope(height(x - 1, z), height(x + 1, z)),
-                gradient_z: slope(height(x, z - 1), height(x, z + 1)),
+                gradient_x,
+                gradient_z,
+                stone_above: 1 + depth,
+                stone_below: (top - depth - bottom).max(1),
                 water_height: if floods && *top < sea { sea } else { i32::MIN },
-            });
+            }));
         }
         let states = terrain.material.surface_blocks(
             &mut ctx,
@@ -409,14 +415,12 @@ impl Java263Generator {
             &biomes.iter().copied().collect(),
             terrain.generation_context_for(self.min_y, self.height),
             &queries,
-            CORE_DEPTH,
         );
         let mut skin = vec![[terrain.settings.default_block; 2]; ground.len()];
-        for (query, states) in queries.iter().zip(states) {
+        for (query, state) in queries.iter().zip(states) {
             let index = at((query.x - min_x) / step, (query.z - min_z) / step);
-            for (skin, state) in skin[index].iter_mut().zip(states) {
-                *skin = state.unwrap_or(*skin);
-            }
+            let part = usize::from(query.stone_above > 1);
+            skin[index][part] = state.unwrap_or(skin[index][part]);
         }
         Field {
             corner,
@@ -734,12 +738,14 @@ mod tests {
         let sea = generator.generator.settings.sea_level;
         let flags = |state| data.registries.blocks.flags(state);
         let (mut close, mut wet, mut total) = (0, 0, 0);
-        for (cx, cz) in [(24, 188), (0, 100)] {
+        let (mut alike, mut level, mut wooded) = (0, 0, 0);
+        for (cx, cz) in [(24, 188), (0, 100), (2, 9)] {
             let (origin_x, origin_z) = (cx * 16, cz * 16);
             let tile = generator
                 .far_tile(i64::from(origin_x), i64::from(origin_z), 32, 4)
                 .unwrap();
             let mut chunks = generator.terrain_area(cx, cz, SPAN);
+            let field = generator.field([origin_x, origin_z], 32, 4, &[]);
             for index in 0..32 * 32 {
                 let (x, z) = (index % 32, index / 32);
                 let chunk = (z / 4 + 2) * (SPAN + 4) + x / 4 + 2;
@@ -749,14 +755,24 @@ mod tests {
                 let column = tile.column(x, z);
                 let ground = column.ground.unwrap();
                 close += usize::from((ground.top.floor() as i32 - top).abs() <= 1);
+                if field.top(block_x, block_z) == Some(top) {
+                    let real = chunk.get_block(block_x, top - 1, block_z);
+                    alike += usize::from(field.bare(block_x, top - 1, block_z) == Some(real));
+                    level += 1;
+                }
                 let flooded = flags(chunk.get_block(block_x, sea - 1, block_z)).has_fluid();
                 wet += usize::from(flooded == column.water.is_some());
                 total += 1;
             }
-            assert!(tile.columns.iter().any(|column| column.cover.is_some()));
+            wooded += usize::from(tile.columns.iter().any(|column| column.cover.is_some()));
         }
+        assert_eq!(wooded, 2);
         assert!(close * 100 > total * 85, "{close} of {total} heights");
         assert!(wet * 100 > total * 90, "{wet} of {total} water columns");
+        assert!(
+            level * 2 > total && alike * 100 > level * 95,
+            "{alike} of {level} blocks"
+        );
     }
 
     #[test]

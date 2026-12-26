@@ -1008,6 +1008,8 @@ pub struct SurfaceQuery {
     pub z: i32,
     pub gradient_x: i32,
     pub gradient_z: i32,
+    pub stone_above: i32,
+    pub stone_below: i32,
     pub water_height: i32,
 }
 
@@ -1164,8 +1166,7 @@ impl MaterialSystem {
         possible_biomes: &FxHashSet<BiomeId>,
         gen_ctx: GenerationContext,
         queries: &[SurfaceQuery],
-        core_depth: i32,
-    ) -> Vec<[Option<BlockState>; 2]> {
+    ) -> Vec<Option<BlockState>> {
         let volume = DensityVolume::blocks(1, 1, 1, grid.min_x, grid.min_y, grid.min_z);
         let mut ctx = RuleContext::new(
             self,
@@ -1180,11 +1181,8 @@ impl MaterialSystem {
         let mut out = Vec::with_capacity(queries.len());
         for query in queries {
             ctx.update_xz(query.x, query.z, query.gradient_x, query.gradient_z);
-            out.push([0, core_depth].map(|depth| {
-                let y = query.y - depth;
-                ctx.update_y(1 + depth, 1, query.water_height, y);
-                ctx.try_apply(&rule, query.x, y, query.z)
-            }));
+            ctx.update_y(query.stone_above, query.stone_below, query.water_height, query.y);
+            out.push(ctx.try_apply(&rule, query.x, query.y, query.z));
         }
         out
     }
