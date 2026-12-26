@@ -1,5 +1,6 @@
 //! `MossyCarpetBlock`: pale moss carpets that climb the walls around them.
 
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockRegistry, BlockState};
 
 use super::{can_attach_to, prop};
@@ -21,8 +22,10 @@ pub fn place_mossy_carpet(region: &mut Region, pos: BlockPos, flags: u32) {
     region.random = random;
     if !region.env.blocks.flags(top).is_air() {
         region.set(pos.above(), top, flags);
-        let updated = mossy_updated_state(region, adjusted, pos, true);
-        region.set(pos, updated, flags);
+        if region.env.version >= McVersion::V1_21_5 {
+            let updated = mossy_updated_state(region, adjusted, pos, true);
+            region.set(pos, updated, flags);
+        }
     }
 }
 

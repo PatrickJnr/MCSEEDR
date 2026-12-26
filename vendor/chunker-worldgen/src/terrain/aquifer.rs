@@ -1,5 +1,6 @@
 //! `Aquifer` (disabled and noise based).
 
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 use rustc_hash::FxHashMap;
 
@@ -104,9 +105,29 @@ pub struct NoiseBasedAquifer {
     grid_size_x: i32,
     grid_size_z: i32,
     surface_level_cache: FxHashMap<i64, i32>,
+    /// First quart X and Z and the last index of `NoiseChunk.FlatCache`, which exists up to 26.2.
+    flat_cache: Option<[i32; 3]>,
+    version: McVersion,
     blocks: FluidBlocks,
     reg: std::sync::Arc<chunker_data::blocks::BlockRegistry>,
 }
+
+/// The centre came eighth before 1.19.3, which decides where the search ends.
+const OLD_SURFACE_SAMPLING_OFFSETS: [[i32; 2]; 13] = [
+    [-2, -1],
+    [-1, -1],
+    [0, -1],
+    [1, -1],
+    [-3, 0],
+    [-2, 0],
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [-2, 1],
+    [-1, 1],
+    [0, 1],
+    [1, 1],
+];
 
 const SURFACE_SAMPLING_OFFSETS: [[i32; 2]; 13] = [
     [0, 0],
@@ -201,6 +222,7 @@ impl NoiseBasedAquifer {
         picker: FluidPicker,
         blocks: FluidBlocks,
         reg: std::sync::Arc<chunker_data::blocks::BlockRegistry>,
+        version: McVersion,
     ) -> Self {
         let min_grid_x = grid_x(volume.min_x - 5);
         let max_grid_x = grid_x(volume.max_x() - 5) + 1;
@@ -228,6 +250,11 @@ impl NoiseBasedAquifer {
             grid_size_x,
             grid_size_z,
             surface_level_cache: FxHashMap::default(),
+            version,
+            flat_cache: (version < McVersion::V26_3).then(|| {
+                let size = volume.max_x() - volume.min_x + 1;
+                [volume.min_x >> 2, volume.min_z >> 2, (size + 3) >> 2]
+            }),
             blocks,
             reg,
         };
@@ -507,7 +534,11 @@ impl NoiseBasedAquifer {
         let top = y + 12;
         let bottom = y - 12;
         let mut center_under = false;
-        for off in SURFACE_SAMPLING_OFFSETS {
+        let offsets = match self.version < McVersion::V1_19_3 {
+            true => OLD_SURFACE_SAMPLING_OFFSETS,
+            false => SURFACE_SAMPLING_OFFSETS,
+        };
+        for off in offsets {
             let sx = x + (off[0] << 4);
             let sz = z + (off[1] << 4);
             let level = self.surface_level(ctx, sx, sz);
@@ -537,6 +568,19 @@ impl NoiseBasedAquifer {
         }
     }
 
+    /// Where the erosion and the offset of a column are taken: the cache holds one value for 4x4
+    /// blocks inside of the chunk and asks for the exact place outside of it.
+    fn flat_position(&self, x: i32, z: i32) -> (i32, i32) {
+        match self.flat_cache {
+            Some([first_x, first_z, last])
+                if (0..=last).contains(&((x >> 2) - first_x)) && (0..=last).contains(&((z >> 2) - first_z)) =>
+            {
+                (x & !3, z & !3)
+            }
+            _ => (x, z),
+        }
+    }
+
     fn compute_surface_level(
         &mut self,
         ctx: &mut SamplerContext,
@@ -548,7 +592,8 @@ impl NoiseBasedAquifer {
         center_under: bool,
     ) -> i32 {
         let (partially, fully);
-        if self.s.exclusion.sample_value(ctx, x, y, z) as f64 > 0.0 {
+        let (flat_x, flat_z) = self.flat_position(x, z);
+        if self.s.exclusion.sample_value(ctx, flat_x, y, flat_z) as f64 > 0.0 {
             partially = -1.0;
             fully = -1.0;
         } else {
@@ -600,7 +645,13 @@ impl NoiseBasedAquifer {
         level: i32,
     ) -> BlockState {
         let mut fluid = global.fluid_type;
-        if level <= -10 && level != WAY_BELOW_MIN_Y && global.fluid_type != self.blocks.lava_default {
+        if level <= -10
+            && level != WAY_BELOW_MIN_Y
+            && global.fluid_type != self.blocks.lava_default
+            // 1.18 asked for the level before the ground cut it.
+            && (self.version >= McVersion::V1_19
+                || self.randomized_surface_level(ctx, x, y, z, i32::MAX) <= -10)
+        {
             let cx = floor_div(x, 64);
             let cy = floor_div(y, 40);
             let cz = floor_div(z, 64);

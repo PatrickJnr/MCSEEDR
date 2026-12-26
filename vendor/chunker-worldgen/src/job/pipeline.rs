@@ -375,11 +375,11 @@ pub(crate) fn decorate_chunk(
         match &dim.structures {
             Some(structures) => {
                 let refs = starts.references(structures, &dim.terrain, cx, cz);
-                let mut chunk_bb = writable_area(&region);
+                let chunk_bb = writable_area(&region);
                 decorate(
                     &mut region,
                     |region, step, random, seed| {
-                        decorate_step(region, structures, &refs, step, random, seed, &mut chunk_bb, None)
+                        decorate_step(region, structures, &refs, step, random, seed, chunk_bb, None)
                     },
                     None,
                 );

@@ -1,6 +1,6 @@
 //! `EndCityStructure` + `EndCityPieces` (recursive template layout and NBT).
 
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use chunker_nbt::Compound;
 
 use super::geom::{BlockPos, Direction, Mirror, Rotation};
@@ -8,7 +8,7 @@ use super::start::{PieceBase, PiecesBuilder};
 use super::template::{TemplateManager, transform};
 use super::{GenContext, Stub};
 use crate::piece_boilerplate;
-use crate::random::RandomSource;
+use crate::random::{LegacyRandom, RandomSource};
 
 /// `EndCityPieces.EndCityPiece`.
 #[derive(Clone)]
@@ -487,13 +487,22 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext) -> Option<Stub<'c>> {
         return None;
     }
     let rotation = Rotation::random(&mut ctx.random);
-    let (ox, oz) = match rotation {
+    let old = ctx.version() < McVersion::V1_19;
+    // `EndCityFeature.getYPositionForFeature` turned the ground check on its own, without the world seed.
+    let footprint = if old {
+        let seed = ctx.chunk_x.wrapping_add(ctx.chunk_z.wrapping_mul(10387313));
+        Rotation::random(&mut LegacyRandom::new(seed as i64))
+    } else {
+        rotation
+    };
+    let (ox, oz) = match footprint {
         Rotation::Clockwise90 => (-5, 5),
         Rotation::Clockwise180 => (-5, -5),
         Rotation::CounterClockwise90 => (5, -5),
         Rotation::None => (5, 5),
     };
-    let start = BlockPos::new(bx, ctx.lowest_y_at(bx, bz, ox, oz), bz);
+    let shift = old as i32;
+    let start = BlockPos::new(bx + shift, ctx.lowest_y_at(bx, bz, ox, oz), bz + shift);
     if start.y < 60 {
         return None;
     }

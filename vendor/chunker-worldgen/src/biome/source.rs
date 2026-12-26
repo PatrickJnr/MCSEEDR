@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 use chunker_data::{Identifier, McVersion};
 use serde_json::Value;
 
-use super::climate::{Parameter, ParameterList, ParameterPoint, TargetPoint, quantize};
+use super::climate::{LastResult, Parameter, ParameterList, ParameterPoint, TargetPoint, quantize};
 use super::{BiomeId, BiomeRegistry, nether_parameters, overworld_parameters};
 use crate::codec::{self, field, str_field};
 use crate::density::sampler::SamplerRef;
@@ -86,7 +86,7 @@ impl BoxResolver {
         match (&self.climate, source) {
             (Some((vol, c)), BiomeSource::MultiNoise(list)) => {
                 let i = vol.index(qx - self.min.0, qy - self.min.1, qz - self.min.2);
-                *list.find_value(&TargetPoint::new(
+                *list.find_value_afresh(&TargetPoint::new(
                     c[0][i], c[1][i], c[2][i], c[3][i], c[4][i], c[5][i],
                 ))
             }
@@ -125,8 +125,21 @@ impl BiomeSource {
         qy: i32,
         qz: i32,
     ) -> BiomeId {
+        self.next_noise_biome(climate, ctx, &mut LastResult::default(), qx, qy, qz)
+    }
+
+    /// One of several lookups that follow each other.
+    pub fn next_noise_biome(
+        &self,
+        climate: &ClimateSampler,
+        ctx: &mut SamplerContext,
+        last: &mut LastResult,
+        qx: i32,
+        qy: i32,
+        qz: i32,
+    ) -> BiomeId {
         match self {
-            BiomeSource::MultiNoise(list) => *list.find_value(&climate.sample(ctx, qx, qy, qz)),
+            BiomeSource::MultiNoise(list) => *list.find_value(&climate.sample(ctx, qx, qy, qz), last),
             BiomeSource::TheEnd {
                 end,
                 highlands,
@@ -194,6 +207,7 @@ impl BiomeSource {
                 let e = sample(&climate.erosion, ctx);
                 let d = sample(&climate.depth, ctx);
                 let w = sample(&climate.weirdness, ctx);
+                let mut last = LastResult::default();
                 for section in 0..size_y / 4 {
                     for x in 0..4 {
                         for yi in 0..4 {
@@ -201,7 +215,7 @@ impl BiomeSource {
                             for z in 0..4 {
                                 let i = vol.index(x, y, z);
                                 let target = TargetPoint::new(t[i], h[i], c[i], e[i], d[i], w[i]);
-                                put(&mut biomes, x, y, z, *list.find_value(&target));
+                                put(&mut biomes, x, y, z, *list.find_value(&target, &mut last));
                             }
                         }
                     }

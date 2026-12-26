@@ -488,14 +488,14 @@ impl StructureStart {
             .collect()
     }
 
-    /// `StructureStart.placeInChunk`. `chunk_bb` is the decoration's writable area, shared by all
-    /// starts of the chunk (ruined portals and nether fossils enlarge it, like vanilla).
+    /// `StructureStart.placeInChunk`. `chunk_bb` is the decoration's writable area. Ruined portals
+    /// and nether fossils enlarge it, but only for their own start: every start gets a new one.
     pub fn place_in_chunk(
         &self,
         region: &mut Region,
         structures: &StructureGenerator,
         random: &mut dyn RandomSource,
-        chunk_bb: &mut BoundingBox,
+        chunk_bb: BoundingBox,
     ) {
         let Some(first) = self.pieces.first() else { return };
         let center_bb = first.bbox();
@@ -505,7 +505,7 @@ impl StructureStart {
             chunk_z: region.center_z,
             region,
             structures,
-            chunk_bb: *chunk_bb,
+            chunk_bb,
             reference: BlockPos::new(c.x, center_bb.min_y, c.z),
             keep: Vec::new(),
             piece: self.key(0),
@@ -518,7 +518,6 @@ impl StructureStart {
         }
         let kind = &structures.registry.structures[self.structure].kind;
         super::after_place(kind, self, &mut ctx, random);
-        *chunk_bb = ctx.chunk_bb;
     }
 }
 
@@ -596,7 +595,7 @@ pub fn decorate_step(
     step: usize,
     random: &mut WorldgenRandom,
     decoration_seed: i64,
-    chunk_bb: &mut BoundingBox,
+    chunk_bb: BoundingBox,
     filter: Option<&dyn Fn(&str) -> bool>,
 ) {
     let reg = &structures.registry;

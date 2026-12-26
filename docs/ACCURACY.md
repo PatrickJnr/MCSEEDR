@@ -30,7 +30,8 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Every file of the official 26.4.1 server against 26.4 | Same generator classes and world data. Only the version number inside the templates differs, so the 21 versions above stand for 26.4.1 too |
 | Mojang's data generator of 1.19 against that of 1.19.2, and 1,600 chunks made by MCSEEDR from the files of either | Same block states and world generation files, same chunks down to their mobs and chests. So 1.19 stands for 1.19.2 |
 | 49 biomes of 1.19.2 at different heights in all dimensions against Cubiomes, which was written independently | Identical |
-| Fingerprints of 34 chunks from several versions and all dimensions | Guard against accidental changes |
+| Chunks made by the generator classes inside the official game files of 1.18.2 to 1.21.8, block by block against those of MCSEEDR: 1,162 places of the Overworld, one for nearly every kind of structure and biome, 16,050 chunks | 242 blocks of terrain and 8 biome cells differ, all through the rounding described below. With those put right, everything that stands and grows on them is the same too, apart from the points below |
+| Fingerprints of 39 chunks from several versions and all dimensions | Guard against accidental changes |
 
 The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker gives a chunk full light while it is filled. Official chunks show that it is dark then, so MCSEEDR keeps it dark. This decides where mushrooms and crops can stand.
 
@@ -39,6 +40,10 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 **World generation**
 
 - The game fills neighbouring chunks in no fixed order. Where two of them touch, single ores or plants depend on that order and can differ, also between two runs of the game. The first chunk also places the spawner of a spider corridor that runs through several, and from 26.1 on it decides how deep a beached ship lies. MCSEEDR always starts in the north-west.
+- Up to 26.2 the game computes the ground and the climate with double precision. MCSEEDR uses the single precision of 26.3 for every version. About one block in 70 chunks comes out differently, mostly at the edge of a cave, and in 2,000 chunks one biome cell of 4×4×4 blocks. What grows there can follow: in a lush cave or around sculk one such block can move moss, vines, sculk and even the trees above.
+- Now and then two biomes fit a spot equally well. The game then takes the one it found last, so the answer, and with it a mineshaft for example, depends on what it loaded before. MCSEEDR always gives the same answer.
+- Up to 26.1 the wind can lean a large dripstone against chunks the game may not have made yet. MCSEEDR takes them as empty.
+- In 1.18.2 the game keeps shuffling one list of directions for glow lichen as long as it runs, so the lichen depends on everything it has made before. Moss, clay, ores and dripstone next to it can follow.
 - Up to 1.21.1 the game shuffles the sides of a tree for a bee nest with a random generator of its own, which does not know the seed. Two runs of the game give two results, so there is nothing to reproduce. The nest is on the right tree but maybe on another side.
 - Animals need light. The game may add those of a chunk before the light of the next chunk has arrived, so one that stands near the edge can be missing there. MCSEEDR always waits for all light.
 - In 1.18.2 the game picks colours, markings, young and riders without the seed, for new animals and for mobs in structures. In 1.21.5 this is still so for the coats of cats. Kinds, numbers and places are right, the looks are one of the possible results.

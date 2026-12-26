@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, bail};
 use chunker_data::blocks::BlockState;
 use chunker_data::{Identifier, McVersion};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::codec::{self, field, i32_field};
 use crate::density::Df;
@@ -121,8 +121,21 @@ fn expand_old_router(value: &Value, noise: &Value, settings: &NoiseSettings) -> 
                 .map(|(key, part)| (key.clone(), expand_old_router(part, noise, settings)))
                 .collect();
             let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
-            if kind.trim_start_matches("minecraft:") != "slide" {
-                return Value::Object(parts);
+            match kind.trim_start_matches("minecraft:") {
+                "slide" => {}
+                "interpolated" => {
+                    // Up to 26.2 the noise settings hold the cell size; the End has cells of 8x4.
+                    for (cell, size) in [
+                        ("cell_size_xz", "size_horizontal"),
+                        ("cell_size_y", "size_vertical"),
+                    ] {
+                        if let Some(size) = noise.get(size).and_then(Value::as_i64) {
+                            parts.entry(cell).or_insert_with(|| Value::from(size * 4));
+                        }
+                    }
+                    return Value::Object(parts);
+                }
+                _ => return Value::Object(parts),
             }
             let mut density = parts
                 .remove("argument")
@@ -146,6 +159,50 @@ fn expand_old_router(value: &Value, noise: &Value, settings: &NoiseSettings) -> 
         ),
         other => other.clone(),
     }
+}
+
+/// `OreVeinifier` of the versions before 26.3, written as the material rules that took its place.
+fn old_ore_veins(router: &Value) -> [Value; 2] {
+    let binary = |kind: &str, a: Value, b: Value| json!({ "type": kind, "argument1": a, "argument2": b });
+    let add = |a, b| binary("minecraft:add", a, b);
+    let mul = |a, b| binary("minecraft:mul", a, b);
+    let clamp = |input: Value, min: f64, max: f64| {
+        json!({ "type": "minecraft:clamp", "input": input, "min": min, "max": max })
+    };
+    let within = |input: Value, from: i32, to: i32, then: Value| {
+        json!({
+            "type": "minecraft:range_choice",
+            "input": input,
+            "min_inclusive": from,
+            "max_exclusive": to,
+            "when_in_range": then,
+            "when_out_of_range": 0.0
+        })
+    };
+    let block = |name: &str| json!({ "Name": format!("minecraft:{name}") });
+    let y = json!("minecraft:y");
+    [
+        ("copper_ore", "raw_copper_block", "granite", 0, 50, 1),
+        ("deepslate_iron_ore", "raw_iron_block", "tuff", -60, -8, -1),
+    ]
+    .map(|(ore, raw_ore, filler, bottom, top, sign)| {
+        let strength = mul(json!(sign), router["vein_toggle"].clone());
+        let below_top = add(json!(top), mul(json!(-1), y.clone()));
+        let above_bottom = add(y.clone(), json!(-bottom));
+        let edge = clamp(binary("minecraft:min", below_top, above_bottom), 0.0, 20.0);
+        let surplus = add(add(strength.clone(), json!(-0.6)), mul(json!(0.01), edge));
+        let on_ridge = within(router["vein_ridged"].clone(), -1000, 0, json!(0.7));
+        json!({
+            "type": "minecraft:ore_vein",
+            "ore_block": block(ore),
+            "raw_ore_block": block(raw_ore),
+            "filler_block": block(filler),
+            "raw_ore_chance": 0.02,
+            "density": within(y.clone(), bottom, top + 1, within(surplus, 0, 1000, on_ridge)),
+            "richness": add(clamp(strength, 0.4, 0.6), json!(-0.3)),
+            "filler_gap": add(json!(-0.3), mul(json!(-1), router["vein_gap"].clone()))
+        })
+    })
 }
 
 fn value_has_beardifier(value: &Value) -> bool {
@@ -248,6 +305,16 @@ impl WorldgenRegistries {
                 )),
             ))
         };
+        let chunk_surface_level = if r.get("chunk_surface_level").is_some() {
+            surface_level(r)?
+        } else {
+            // `SurfaceRules.Context.getMinSurfaceLevel` blended the corners of the chunk itself.
+            Arc::new(crate::density::DensityFunction::Interpolated {
+                input: surface_level(r)?,
+                cell_size_xz: 16,
+                cell_size_y: 1,
+            })
+        };
         let router = NoiseRouter {
             temperature: df("temperature")?,
             vegetation: df("vegetation")?,
@@ -255,7 +322,7 @@ impl WorldgenRegistries {
             erosion: df("erosion")?,
             depth: df("depth")?,
             ridges: df("ridges")?,
-            chunk_surface_level: surface_level(r)?,
+            chunk_surface_level,
             final_density,
         };
         let aquifers = match json.get("aquifers") {
@@ -290,23 +357,28 @@ impl WorldgenRegistries {
                 };
                 let erosion = df("erosion")?;
                 let depth = df("depth")?;
-                let exclusion = df_bin(
-                    crate::density::BinaryKind::Min,
+                let exclusion = if self.version() < McVersion::V1_19 {
+                    // There was no deep dark to keep dry.
+                    const_df(0.0)
+                } else {
                     df_bin(
-                        crate::density::BinaryKind::Sub,
-                        const_df(-0.225),
-                        erosion,
-                    ),
-                    df_bin(
-                        crate::density::BinaryKind::Max,
+                        crate::density::BinaryKind::Min,
                         df_bin(
                             crate::density::BinaryKind::Sub,
-                            depth,
-                            const_df(0.9),
+                            const_df(-0.225),
+                            erosion,
                         ),
-                        const_df(0.0),
-                    ),
-                );
+                        df_bin(
+                            crate::density::BinaryKind::Max,
+                            df_bin(
+                                crate::density::BinaryKind::Sub,
+                                depth,
+                                const_df(0.9),
+                            ),
+                            const_df(0.0),
+                        ),
+                    )
+                };
                 Some(AquiferConfig {
                     barrier: df("barrier")?,
                     fluid_level_floodedness: df("fluid_level_floodedness")?,
@@ -330,7 +402,15 @@ impl WorldgenRegistries {
             router,
             material_rule: match json.get("material_rule") {
                 Some(rule) => rule.clone(),
-                None => field(json, "surface_rule")?.clone(),
+                None => {
+                    let surface = field(json, "surface_rule")?.clone();
+                    if json.get("ore_veins_enabled").and_then(Value::as_bool) == Some(true) {
+                        let [copper, iron] = old_ore_veins(r);
+                        json!({ "type": "minecraft:sequence", "sequence": [copper, iron, surface] })
+                    } else {
+                        surface
+                    }
+                }
             },
             spawn_target: json
                 .get("spawn_target")
@@ -346,8 +426,23 @@ impl WorldgenRegistries {
 
 #[cfg(test)]
 mod tests {
-    use super::value_has_beardifier;
+    use super::{NoiseSettings, expand_old_router, value_has_beardifier};
     use serde_json::json;
+
+    #[test]
+    fn old_noise_settings_give_the_interpolation_cells() {
+        let settings = NoiseSettings { min_y: 0, height: 128 };
+        let router = json!({
+            "type": "minecraft:squeeze",
+            "argument": { "type": "minecraft:interpolated", "argument": 1.0 }
+        });
+        let end = json!({ "size_horizontal": 2, "size_vertical": 1 });
+        let cells = &expand_old_router(&router, &end, &settings)["argument"];
+        assert_eq!((&cells["cell_size_xz"], &cells["cell_size_y"]), (&json!(8), &json!(4)));
+        let own = json!({ "type": "minecraft:interpolated", "cell_size_xz": 16, "cell_size_y": 1 });
+        assert_eq!(expand_old_router(&own, &end, &settings), own);
+        assert_eq!(expand_old_router(&router, &json!({}), &settings), router);
+    }
 
     #[test]
     fn detects_beardifier_marker() {

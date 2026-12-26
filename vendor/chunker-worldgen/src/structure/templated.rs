@@ -723,7 +723,7 @@ impl TemplatedPiece {
             TemplatedKind::Shipwreck { .. } | TemplatedKind::NetherFossil => s.processors.push(ignore_air()),
             TemplatedKind::Igloo => {
                 s.processors.push(ignore());
-                s.waterlogging = false;
+                s.waterlogging = env.version < McVersion::V1_21_1;
             }
             TemplatedKind::OceanRuin { integrity, warm, .. } => {
                 s.processors.push(Arc::new(Processor::BlockRot {
@@ -737,9 +737,10 @@ impl TemplatedPiece {
                 } else {
                     "suspicious_gravel"
                 };
-                if let Some(replacement) = env
-                    .blocks
-                    .default_state(&chunker_data::Identifier::vanilla(suspicious))
+                if env.version >= McVersion::V1_20_1
+                    && let Some(replacement) = env
+                        .blocks
+                        .default_state(&chunker_data::Identifier::vanilla(suspicious))
                 {
                     let (candidate, table) = if *warm {
                         (b.sand, "minecraft:archaeology/ocean_ruin_warm")
@@ -1025,8 +1026,10 @@ impl TemplatedPiece {
                 && !env.t.features_cannot_replace.contains(s)
                 && (in_nether || id != b.lava)
         };
+        // Older versions check the block in `spreadNetherrack` only, so the columns below replace anything.
+        let checks_columns = env.version >= McVersion::V26_3;
         let place = |ctx: &mut PieceCtx, random: &mut dyn RandomSource, p: BlockPos| {
-            if can_replace(ctx, p) {
+            if !checks_columns || can_replace(ctx, p) {
                 let s = if !*cold && random.next_float() < 0.07 {
                     ctx.state(b.magma_block)
                 } else {

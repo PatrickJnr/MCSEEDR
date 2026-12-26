@@ -48,7 +48,8 @@ impl SimpleBlock {
             let above = region.get(origin.above());
             let af = blocks.flags(above);
             if !af.is_air()
-                && (blocks.flags(state).fluid() != af.fluid()
+                && (env.version < McVersion::V26_3
+                    || blocks.flags(state).fluid() != af.fluid()
                     || blocks.flags(state).fluid_amount() != af.fluid_amount()
                     || !af.can_be_replaced())
             {

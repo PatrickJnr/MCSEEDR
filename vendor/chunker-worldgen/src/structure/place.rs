@@ -80,7 +80,7 @@ pub fn process_block_infos(
         });
         for p in &settings.processors {
             let Some(c) = current else { break };
-            current = p.process_block(region, position, reference, info.pos, c, &mut random);
+            current = p.process_block(region, position, reference, info, c, &mut random);
         }
         if let Some(c) = current {
             processed.push(c);

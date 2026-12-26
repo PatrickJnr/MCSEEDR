@@ -8,6 +8,7 @@ use super::start::{PieceBase, PiecesBuilder};
 use super::template::zero_position_with_transform;
 use super::util::shuffle;
 use super::{GenContext, Stub};
+use crate::chunk::HeightmapKind;
 use crate::piece_boilerplate;
 use crate::random::RandomSource;
 
@@ -1197,18 +1198,24 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext) -> Option<Stub<'c>> {
         Rotation::CounterClockwise90 => (5, -5),
         Rotation::None => (5, 5),
     };
-    let old_point = ctx.structures.templates.version() == Some(chunker_data::McVersion::V1_18_2);
+    let old_point = ctx.version() < chunker_data::McVersion::V1_19;
     let lowest = ctx.lowest_y_at(bx, bz, ox, oz);
-    let start = if old_point {
-        BlockPos::new(bx + 1, lowest + 1, bz + 1)
+    // Before 1.19 the biome counts at the first corner, not where the mansion starts.
+    let (start, tested) = if old_point {
+        let corner = ctx.first_occupied_height(bx, bz, HeightmapKind::WorldSurfaceWg);
+        (
+            BlockPos::new(bx + 1, lowest + 1, bz + 1),
+            BlockPos::new(bx, corner, bz),
+        )
     } else {
-        BlockPos::new(bx, lowest, bz)
+        let start = BlockPos::new(bx, lowest, bz);
+        (start, start)
     };
-    if start.y < 60 {
+    if lowest < 60 {
         return None;
     }
     Some(Stub::lazy(
-        start,
+        tested,
         move |ctx: &mut GenContext, b: &mut PiecesBuilder| {
             let mut random = std::mem::replace(&mut ctx.random, super::util::legacy_worldgen_random());
             let grid = MansionGrid::new(&mut random);

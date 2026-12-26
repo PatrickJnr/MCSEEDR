@@ -29,6 +29,7 @@ use chunker_data::blocks::BlockState;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::biome::BiomeId;
+use crate::biome::climate::LastResult;
 use crate::chunk::HeightmapKind;
 use crate::density::SamplerContext;
 use crate::generator::DimensionOverrides;
@@ -491,7 +492,9 @@ impl StructureGenerator {
             StructureKind::RuinedPortal { setups } => templated::ruined_portal(&mut ctx, setups),
             StructureKind::NetherFossil { height } => templated::nether_fossil(&mut ctx, height),
         }?;
-        if !ctx.is_valid_biome(stub.pos) {
+        // Before 1.19 a stronghold stands in every biome.
+        let any_biome = matches!(s.kind, StructureKind::Stronghold) && ctx.version() < McVersion::V1_19;
+        if !any_biome && !ctx.is_valid_biome(stub.pos) {
             return None;
         }
         let builder = match stub.pieces {
@@ -556,6 +559,10 @@ fn generate_ring_positions(
     if count == 0 {
         return Vec::new();
     }
+    let search = |x: i32, z: i32, random: &mut dyn RandomSource| {
+        find_biome_horizontal(terrain, (x << 4) + 8, 0, (z << 4) + 8, 112, preferred, random)
+            .map_or((x, z), |(x, z)| (x >> 4, z >> 4))
+    };
     let mut random = LegacyRandom::new(0);
     random.set_seed(seed);
     let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
@@ -563,13 +570,18 @@ fn generate_ring_positions(
     let mut circle = 0;
     let mut spread = spread;
     let mut tasks = Vec::with_capacity(count as usize);
+    let mut rings = Vec::new();
     for i in 0..count {
         let dist = (4 * distance + distance * circle * 6) as f64
             + (random.next_double() - 0.5) * (distance as f64 * 2.5);
         let initial_x = crate::math::round_f64(crate::math::trig::cos(angle) * dist) as i32;
         let initial_z = crate::math::round_f64(crate::math::trig::sin(angle) * dist) as i32;
-        let search_random = random.fork();
-        tasks.push((initial_x, initial_z, search_random));
+        if terrain.version < McVersion::V1_19_3 {
+            // The biome search went on with the same random.
+            rings.push(search(initial_x, initial_z, &mut random));
+        } else {
+            tasks.push((initial_x, initial_z, random.fork()));
+        }
         angle += std::f64::consts::PI * 2.0 / spread as f64;
         position_in_circle += 1;
         if position_in_circle == spread {
@@ -581,7 +593,7 @@ fn generate_ring_positions(
         }
     }
     // The biome searches are independent (vanilla runs them on the background executor).
-    let results: Vec<(i32, i32)> = std::thread::scope(|scope| {
+    rings.extend(std::thread::scope(|scope| {
         let threads = std::thread::available_parallelism()
             .map_or(4, |n| n.get())
             .clamp(1, 16);
@@ -591,20 +603,7 @@ fn generate_ring_positions(
             .map(|part| {
                 scope.spawn(move || {
                     part.iter_mut()
-                        .map(|(x, z, r)| {
-                            match find_biome_horizontal(
-                                terrain,
-                                (*x << 4) + 8,
-                                0,
-                                (*z << 4) + 8,
-                                112,
-                                preferred,
-                                r,
-                            ) {
-                                Some((bx, bz)) => (bx >> 4, bz >> 4),
-                                None => (*x, *z),
-                            }
-                        })
+                        .map(|(x, z, r)| search(*x, *z, r))
                         .collect::<Vec<_>>()
                 })
             })
@@ -612,9 +611,9 @@ fn generate_ring_positions(
         handles
             .into_iter()
             .flat_map(|h| h.join().expect("ring search panicked"))
-            .collect()
-    });
-    results
+            .collect::<Vec<_>>()
+    }));
+    rings
 }
 
 /// `BiomeSource.findBiomeHorizontal(x, y, z, radius, 1, allowed, random, false, randomState)`.
@@ -625,10 +624,11 @@ fn find_biome_horizontal(
     z: i32,
     radius: i32,
     allowed: &FxHashSet<BiomeId>,
-    random: &mut crate::random::AnyRandom,
+    random: &mut dyn RandomSource,
 ) -> Option<(i32, i32)> {
     let (cx, cz, r, qy) = (x >> 2, z >> 2, radius >> 2, y >> 2);
     let mut ctx = SamplerContext::cached(Default::default());
+    let mut last = LastResult::default();
     let mut result = None;
     let mut found = 0;
     for dz in -r..=r {
@@ -636,7 +636,7 @@ fn find_biome_horizontal(
             let (qx, qz) = (cx + dx, cz + dz);
             let b = terrain
                 .biome_source
-                .noise_biome(&terrain.climate, &mut ctx, qx, qy, qz);
+                .next_noise_biome(&terrain.climate, &mut ctx, &mut last, qx, qy, qz);
             if allowed.contains(&b) {
                 if result.is_none() || random.next_int_bounded(found + 1) == 0 {
                     result = Some((qx << 2, qz << 2));

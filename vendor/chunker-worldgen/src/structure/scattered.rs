@@ -1,6 +1,7 @@
 //! `postProcess` of the `ScatteredFeaturePiece` family: swamp hut, desert pyramid, jungle temple
 //! (bodies translated statement by statement from vanilla).
 
+use chunker_data::McVersion;
 use chunker_data::blocks::BlockState;
 
 use super::build::{BlockSelector, PieceCtx};
@@ -704,11 +705,13 @@ impl ScatteredPiece {
                         );
                     }
                 }
-                // `addCellar`
-                let room_center = BlockPos::new(16, -4, 13);
-                cellar_stairs(ctx, b, room_center);
-                let (sands, roof) = cellar_room(ctx, b, room_center);
-                live.sand = Some((sands, roof));
+                // `addCellar`, new in 1.20
+                if ctx.region.env.version >= McVersion::V1_20_1 {
+                    let room_center = BlockPos::new(16, -4, 13);
+                    cellar_stairs(ctx, b, room_center);
+                    let (sands, roof) = cellar_room(ctx, b, room_center);
+                    live.sand = Some((sands, roof));
+                }
             }
             ScatteredKind::JungleTemple { .. } => {
                 if !Self::update_average_ground_height(live, ctx, 0) {
@@ -1334,13 +1337,7 @@ fn collapsed_roof(
 
 /// `DesertPyramidStructure.afterPlace`: some of the cellar sand becomes suspicious sand.
 pub fn desert_pyramid_after_place(start: &super::start::StructureStart, ctx: &mut PieceCtx) {
-    if ctx
-        .region
-        .env
-        .blocks
-        .default_state(&chunker_data::Identifier::vanilla("suspicious_sand"))
-        .is_none()
-    {
+    if ctx.region.env.version < McVersion::V1_20_1 {
         return;
     }
     let mut unique: Vec<BlockPos> = Vec::new();

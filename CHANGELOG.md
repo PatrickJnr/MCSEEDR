@@ -12,6 +12,9 @@
 - A spider corridor has one spawner, however many chunks it runs through. A beached ship lies at one height, except before 26.1, where the game itself cuts it at the borders of chunks.
 - Chests, piston heads and other turned blocks in structures of older versions face the right way.
 - The Nether and End of Java 1.18.2 have the right terrain and biomes.
+- The generator of each version was checked block by block against the one inside its own game file. For older versions this corrected badlands, swamps, water and lava underground, ore veins, the ground of the End, tall plants, pale moss, and strongholds, mansions, villages, mineshafts, ruined portals, ocean ruins, temples, ancient cities and End cities.
+- In every version, a structure that shares a chunk with a ruined portal is no longer cut in the wrong place.
+- A structure at the edge of two equally fitting biomes no longer depends on which chunks were made before.
 - New chunks load as in the game. Water and lava flow from springs, aquifers and cliffs, however far they run, loose sand and gravel fall, fences and walls join, bubble columns rise, and plants that have lost their hold are gone.
 - Mobs that belong to structures, spawners, chests with loot, signs and banners.
 - The animals that the game adds to new chunks, from sheep to striders with their riders: the same kinds in the same places, with the young, colours and gear of each version.

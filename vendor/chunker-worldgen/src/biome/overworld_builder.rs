@@ -965,7 +965,8 @@ impl Builder {
 
     fn pick_badlands(&self, hi: usize, w: P) -> &'static str {
         if hi < 2 {
-            if w.max < 0 { "badlands" } else { "eroded_badlands" }
+            // The two were swapped in 1.18.
+            if (w.max < 0) == (self.version >= McVersion::V1_19) { "badlands" } else { "eroded_badlands" }
         } else if hi < 3 {
             "badlands"
         } else {
@@ -1013,15 +1014,18 @@ impl Builder {
 /// The `minecraft:overworld` preset (biome paths without namespace).
 pub fn overworld_parameters(version: McVersion) -> Vec<(ParameterPoint, &'static str)> {
     let mut out = Vec::with_capacity(8000);
-    Builder::new(version).add_biomes(&mut out);
+    let builder = Builder::new(version);
+    builder.add_biomes(&mut out);
     if version < McVersion::V1_19 {
-        out.retain(|(_, biome)| *biome != "deep_dark");
+        out.retain(|(_, biome)| !matches!(*biome, "deep_dark" | "mangrove_swamp"));
+        for (point, _) in out.iter_mut().filter(|(_, biome)| *biome == "swamp") {
+            point.temperature = builder.unfrozen;
+        }
     }
     for (_, biome) in &mut out {
         *biome = match *biome {
             "pale_garden" if version < McVersion::V1_21_4 => "dark_forest",
             "cherry_grove" if version < McVersion::V1_20_1 => "meadow",
-            "mangrove_swamp" if version < McVersion::V1_19 => "swamp",
             same => same,
         };
     }
@@ -1031,6 +1035,22 @@ pub fn overworld_parameters(version: McVersion) -> Vec<(ParameterPoint, &'static
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overworld_1_18_2_matches_official_code_order() {
+        let parameters = overworld_parameters(McVersion::V1_18_2);
+        assert_eq!(parameters.len(), 7578);
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for (_, name) in &parameters {
+            for byte in name.as_bytes().iter().copied().chain(std::iter::once(b'\n')) {
+                hash ^= byte as u64;
+                hash = hash.wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(hash, 0x552434d968849ecf);
+        let swamps = parameters.iter().filter(|(_, name)| *name == "swamp");
+        assert!(swamps.clone().count() == 14 && swamps.clone().all(|(p, _)| p.temperature.max == 10000));
+    }
 
     #[test]
     fn overworld_1_21_3_matches_official_report_order() {

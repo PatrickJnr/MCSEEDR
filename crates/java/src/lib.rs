@@ -2052,7 +2052,7 @@ impl Java263Generator {
             let references =
                 self.starts
                     .references(structures, &self.generator, center_x, center_z);
-            let mut chunk_bb = writable_area(region);
+            let chunk_bb = writable_area(region);
             decorate(
                 region,
                 |region, step, random, seed| {
@@ -2063,7 +2063,7 @@ impl Java263Generator {
                         step,
                         random,
                         seed,
-                        &mut chunk_bb,
+                        chunk_bb,
                         None,
                     )
                 },
@@ -2930,6 +2930,7 @@ mod tests {
     fn nether_and_end_keep_their_shape_in_every_version() {
         let cache = default_cache_dir();
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let mut outer_island: Option<Vec<bool>> = None;
         for version in [McVersion::V1_18_2, McVersion::V1_20_1, McVersion::V26_3] {
             let id = version.id();
             let jar = cache.join(id).join(format!("server-{id}.jar"));
@@ -2942,6 +2943,19 @@ mod tests {
             assert!(main_island.is_some_and(|y| (50..75).contains(&y)), "{id}");
             let gap = end.generate(20, 0).unwrap().surface_y(8, 8);
             assert!(gap.is_none_or(|y| y < 0), "{id} {gap:?}");
+            let island = end.generate(64, -34).unwrap();
+            let stone: Vec<bool> = island
+                .blocks
+                .iter()
+                .map(|&block| {
+                    island.block_palette[usize::from(block)].name == "minecraft:end_stone"
+                })
+                .collect();
+            assert!(stone.iter().any(|&stone| stone), "{id}");
+            assert!(
+                *outer_island.get_or_insert_with(|| stone.clone()) == stone,
+                "{id}"
+            );
             let nether = data.generator(seed, Dimension::Nether).unwrap();
             let roof = nether.generate(0, 0).unwrap();
             for y in [0, 127] {
@@ -4105,7 +4119,7 @@ mod tests {
             }
             hash
         };
-        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 34] = [
+        let fixtures: [(&str, McVersion, &str, Dimension, i64, i64, u64); 39] = [
             (
                 "26.3",
                 McVersion::V26_3,
@@ -4212,7 +4226,7 @@ mod tests {
                 Dimension::Overworld,
                 8,
                 83,
-                0x1fd7335871fde326,
+                0x9128e52690efcb78,
             ),
             (
                 "1.20.4",
@@ -4257,7 +4271,7 @@ mod tests {
                 Dimension::End,
                 0,
                 0,
-                0xcb6e78e4d3463555,
+                0x96a25d8febd68f74,
             ),
             (
                 "26.3",
@@ -4293,7 +4307,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0xe6b6ab0ef58c6b3f,
+                0x7db1fff1f5f70483,
             ),
             (
                 "1.20.4",
@@ -4302,7 +4316,7 @@ mod tests {
                 Dimension::Overworld,
                 -1,
                 -1,
-                0x482916706a14658f,
+                0x5bcc2028842ff30d,
             ),
             (
                 "1.19",
@@ -4329,7 +4343,7 @@ mod tests {
                 Dimension::Nether,
                 0,
                 0,
-                0xdfbee76031431a45,
+                0xb056315008b91761,
             ),
             (
                 "1.19",
@@ -4338,7 +4352,7 @@ mod tests {
                 Dimension::End,
                 0,
                 0,
-                0xcb6e78e4d3463555,
+                0x96a25d8febd68f74,
             ),
             (
                 "1.19.2",
@@ -4365,7 +4379,7 @@ mod tests {
                 Dimension::Nether,
                 0,
                 0,
-                0xdfbee76031431a45,
+                0xb056315008b91761,
             ),
             (
                 "1.19.2",
@@ -4374,7 +4388,7 @@ mod tests {
                 Dimension::End,
                 0,
                 0,
-                0xcb6e78e4d3463555,
+                0x96a25d8febd68f74,
             ),
             (
                 "1.18.2",
@@ -4383,7 +4397,52 @@ mod tests {
                 Dimension::End,
                 -462,
                 -459,
-                0xb3ee9057bf1b4190,
+                0x96aaf1100b757094,
+            ),
+            (
+                "1.18.2",
+                McVersion::V1_18_2,
+                "7000",
+                Dimension::Overworld,
+                -131,
+                136,
+                0x3632052784d8101a,
+            ),
+            (
+                "1.18.2",
+                McVersion::V1_18_2,
+                "7000",
+                Dimension::Overworld,
+                15,
+                -18,
+                0x998497789239400c,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "7001",
+                Dimension::Overworld,
+                -26,
+                42,
+                0xe9de5d4624a34ec3,
+            ),
+            (
+                "1.19",
+                McVersion::V1_19,
+                "7001",
+                Dimension::Overworld,
+                54,
+                -20,
+                0xc3085e031d38262d,
+            ),
+            (
+                "1.21.4",
+                McVersion::V1_21_4,
+                "7010",
+                Dimension::Overworld,
+                14,
+                -112,
+                0xe3eace7299a8ce89,
             ),
             (
                 "1.18.2",
@@ -4392,7 +4451,7 @@ mod tests {
                 Dimension::Overworld,
                 20,
                 -19,
-                0xb8abba0a1ee4bfc0,
+                0x8cb0390355f8564d,
             ),
             (
                 "1.18.2",

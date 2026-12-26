@@ -1,9 +1,6 @@
 //! `Climate`: quantised parameter points and the R-tree used by multi-noise biome lookup.
 
-use std::cell::RefCell;
-
 use chunker_data::McVersion;
-use rustc_hash::FxHashMap;
 
 /// `Climate.quantizeCoord`.
 #[inline]
@@ -156,10 +153,11 @@ impl Node {
     }
 }
 
-thread_local! {
-    /// `RTree.lastResult` is a `ThreadLocal` in vanilla; searches start from the previous result.
-    static LAST_RESULT: RefCell<FxHashMap<usize, usize>> = RefCell::new(FxHashMap::default());
-}
+/// `RTree.lastResult`: a search starts from the previous result, which wins when two biomes are
+/// equally near. Vanilla keeps it per thread, so there a tie depends on what the thread did before;
+/// here it lasts for one chunk or one search, so that a place always looks the same.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LastResult(Option<usize>);
 
 /// `Climate.ParameterList<T>` with its `RTree` index.
 #[derive(Debug)]
@@ -167,16 +165,18 @@ pub struct ParameterList<T> {
     pub values: Vec<(ParameterPoint, T)>,
     nodes: Vec<Node>,
     root: usize,
-    /// Node index of the leaf for each value.
-    tree_id: usize,
     end_gap: i64,
 }
 
-static NEXT_TREE_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-
 impl<T: Clone> ParameterList<T> {
     pub fn new(version: McVersion, values: Vec<(ParameterPoint, T)>) -> Self {
-        Self::with_children_per_node(version, values, 19)
+        // The shape of the tree decides which of two equally near biomes is found first.
+        let per_node = match version {
+            v if v >= McVersion::V26_3 => 19,
+            v if v >= McVersion::V1_19_3 => 6,
+            _ => 10,
+        };
+        Self::with_children_per_node(version, values, per_node)
     }
 
     pub fn with_children_per_node(
@@ -202,29 +202,24 @@ impl<T: Clone> ParameterList<T> {
             })
             .collect();
         let root = build(&mut nodes, leaves, per_node);
-        let tree_id = NEXT_TREE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Self {
             values,
             nodes,
             root,
-            tree_id,
             end_gap: (version >= McVersion::V26_4) as i64,
         }
     }
 
-    /// `findValue` (R-tree search warm-started with this thread's previous result).
-    pub fn find_value(&self, target: &TargetPoint) -> &T {
-        let target = target.to_array();
-        let candidate = LAST_RESULT.with(|m| m.borrow().get(&self.tree_id).copied());
-        let leaf = self.search(self.root, &target, candidate);
-        LAST_RESULT.with(|m| m.borrow_mut().insert(self.tree_id, leaf));
+    /// `findValue` (R-tree search warm-started with the previous result).
+    pub fn find_value(&self, target: &TargetPoint, last: &mut LastResult) -> &T {
+        let leaf = self.search(self.root, &target.to_array(), last.0);
+        last.0 = Some(leaf);
         &self.values[self.nodes[leaf].leaf.unwrap()].1
     }
 
-    /// `findValue` without the previous result, for maps: ties always end the same way.
+    /// `findValue` without a previous result.
     pub fn find_value_afresh(&self, target: &TargetPoint) -> &T {
-        let leaf = self.search(self.root, &target.to_array(), None);
-        &self.values[self.nodes[leaf].leaf.unwrap()].1
+        self.find_value(target, &mut LastResult::default())
     }
 
     /// `findValueBruteForce` (for tests).

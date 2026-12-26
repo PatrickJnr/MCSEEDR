@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
+use chunker_data::McVersion;
 use chunker_data::blocks::{BlockId, BlockState};
 use chunker_nbt::Compound;
 use serde_json::Value;
@@ -303,14 +304,15 @@ impl Processor {
         matches!(self, Processor::Capped { .. })
     }
 
-    /// `processBlock(level, targetPosition, referencePos, templateRelativePos, info, settings)`.
+    /// `processBlock(level, targetPosition, referencePos, templateRelativePos, info, settings)`;
+    /// up to 26.1 it gets the whole block of the template.
     /// `random` is the settings random (`None`: a positional random per block).
     pub fn process_block(
         &self,
         region: &mut Region,
         _target: BlockPos,
         reference: BlockPos,
-        template_pos: BlockPos,
+        original: &BlockInfo,
         info: BlockInfo,
         random: &mut Option<&mut dyn RandomSource>,
     ) -> Option<BlockInfo> {
@@ -325,7 +327,12 @@ impl Processor {
                 integrity,
             } => {
                 let r = settings_random(random, &mut positional, info.pos);
-                let rottable = set.as_ref().is_none_or(|s| s.contains(info.state));
+                let tested = if env.version < McVersion::V26_2 {
+                    original.state
+                } else {
+                    info.state
+                };
+                let rottable = set.as_ref().is_none_or(|s| s.contains(tested));
                 if rottable && !(r.next_float() <= *integrity) {
                     None
                 } else {
@@ -335,7 +342,7 @@ impl Processor {
             Processor::Gravity { heightmap, offset } => {
                 let height = region.height(*heightmap, info.pos.x, info.pos.z) + offset;
                 Some(BlockInfo {
-                    pos: BlockPos::new(info.pos.x, height + template_pos.y, info.pos.z),
+                    pos: BlockPos::new(info.pos.x, height + original.pos.y, info.pos.z),
                     ..info
                 })
             }
@@ -432,7 +439,7 @@ impl Processor {
                 region,
                 position,
                 reference,
-                original[index].pos,
+                &original[index],
                 before.clone(),
                 random,
             );
@@ -492,6 +499,18 @@ fn block_age(
         };
         list[random.next_int_bounded(list.len() as i32) as usize]
     };
+    // Before 1.21.9 only the direction of stairs is kept.
+    let keep = |id: BlockId| {
+        if env.version >= McVersion::V1_21_9 {
+            return crate::feature::provider::copy_properties(blocks, default(id), info.state);
+        }
+        ["facing", "half"].iter().fold(default(id), |s, name| {
+            blocks
+                .get_property(info.state, name)
+                .and_then(|value| blocks.with_property(s, name, value))
+                .unwrap_or(s)
+        })
+    };
     let new_state = if block == b.stone_bricks || block == b.stone || block == b.chiseled_stone_bricks {
         if random.next_float() >= 0.5 {
             None
@@ -512,23 +531,15 @@ fn block_age(
         } else {
             let non_mossy = [default(b.stone_slab), default(b.stone_brick_slab)];
             let mossy = [
-                crate::feature::provider::copy_properties(
-                    blocks,
-                    default(b.mossy_stone_brick_stairs),
-                    info.state,
-                ),
+                keep(b.mossy_stone_brick_stairs),
                 default(b.mossy_stone_brick_slab),
             ];
             Some(pick(random, &non_mossy, &mossy))
         }
     } else if env.t.slabs.contains(info.state) {
-        (random.next_float() < mossiness).then(|| {
-            crate::feature::provider::copy_properties(blocks, default(b.mossy_stone_brick_slab), info.state)
-        })
+        (random.next_float() < mossiness).then(|| keep(b.mossy_stone_brick_slab))
     } else if env.t.walls.contains(info.state) {
-        (random.next_float() < mossiness).then(|| {
-            crate::feature::provider::copy_properties(blocks, default(b.mossy_stone_brick_wall), info.state)
-        })
+        (random.next_float() < mossiness).then(|| keep(b.mossy_stone_brick_wall))
     } else if block == b.obsidian {
         (random.next_float() < 0.15).then(|| default(b.crying_obsidian))
     } else {

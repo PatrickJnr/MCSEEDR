@@ -1,5 +1,6 @@
 //! `MineshaftStructure` + `MineshaftPieces` (piece layout and NBT).
 
+use chunker_data::McVersion;
 use chunker_nbt::{Compound, List};
 
 use super::geom::{BlockPos, BoundingBox, Direction};
@@ -436,7 +437,10 @@ impl Gen<'_> {
 
 /// `MineshaftStructure.findGenerationPoint`.
 pub fn find_generation_point<'c>(ctx: &mut GenContext, mesa: bool) -> Option<Stub<'c>> {
-    ctx.random.next_double();
+    let old = ctx.version() < McVersion::V1_19;
+    if !old {
+        ctx.random.next_double();
+    }
     let start = BlockPos::new(ctx.middle_block_x(), 50, ctx.min_block_z());
     let (room_x, room_z) = (ctx.min_block_x() + 2, ctx.min_block_z() + 2);
     let mut builder = PiecesBuilder::default();
@@ -483,8 +487,14 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, mesa: bool) -> Option<Stu
             builder.move_below_sea_level(sea_level, min_y, &mut ctx.random, 10)
         }
     };
+    // `MineshaftFeature.checkLocation` looked at the biome in the middle of the chunk, before the shift.
+    let pos = if old {
+        BlockPos::new(start.x, start.y, ctx.middle_block_z())
+    } else {
+        start.offset(0, dy, 0)
+    };
     Some(Stub {
-        pos: start.offset(0, dy, 0),
+        pos,
         pieces: StubPieces::Built(builder),
     })
 }

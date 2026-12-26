@@ -428,11 +428,9 @@ impl Java263Generator {
                     return;
                 }
                 region.piece_states = pieces.clone();
-                let mut area = writable_area(region);
+                let area = writable_area(region);
                 let place = |region: &mut Region, step, random: &mut _, seed| {
-                    decorate_step(
-                        region, structures, &near, step, random, seed, &mut area, None,
-                    );
+                    decorate_step(region, structures, &near, step, random, seed, area, None);
                 };
                 decorate(region, place, Some(&|_| false));
             });

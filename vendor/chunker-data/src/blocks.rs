@@ -797,8 +797,9 @@ impl BlockRegistry {
 
     /// Parses `minecraft:oak_log[axis=y]` syntax.
     pub fn parse_state_str(&self, s: &str) -> Result<BlockState> {
+        // Like the game, which stops at the first `]`: a lamp post of the savanna villages has two.
         let (name, props) = match s.split_once('[') {
-            Some((n, rest)) => (n, Some(rest.strip_suffix(']').context("missing ]")?)),
+            Some((n, rest)) => (n, Some(rest.split_once(']').context("missing ]")?.0)),
             None => (s, None),
         };
         let id = Identifier::parse(name).with_context(|| format!("bad block name {name}"))?;
@@ -843,6 +844,11 @@ mod tests {
         assert!(new.parse_state_str("minecraft:icicle").is_ok());
         let old = BlockRegistry::for_version(McVersion::V26_3);
         assert!(old.parse_state_str("minecraft:icicle").is_err());
+        assert_eq!(
+            old.parse_state_str("minecraft:oak_log[axis=x]]").unwrap(),
+            old.parse_state_str("minecraft:oak_log[axis=x]").unwrap()
+        );
+        assert!(old.parse_state_str("minecraft:oak_log[axis=x").is_err());
     }
 
     #[test]

@@ -463,6 +463,8 @@ pub struct Pool {
     /// Elements repeated by weight (`templates`).
     pub templates: Vec<Arc<PoolElement>>,
     max_size: OnceLock<i32>,
+    /// 1.18.2 shuffled with `ObjectArrays`, which also draws a number for the first element.
+    shuffles_first: bool,
 }
 
 impl Pool {
@@ -487,6 +489,7 @@ impl Pool {
             fallback,
             templates,
             max_size: OnceLock::new(),
+            shuffles_first: reg.version() < McVersion::V1_19,
         })
     }
 
@@ -507,6 +510,9 @@ impl Pool {
     pub fn shuffled(&self, random: &mut dyn RandomSource) -> Vec<Arc<PoolElement>> {
         let mut v = self.templates.clone();
         shuffle(&mut v, random);
+        if self.shuffles_first && !v.is_empty() {
+            random.next_int_bounded(1);
+        }
         v
     }
 
@@ -970,7 +976,9 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, config: &'c JigsawConfig)
     };
     let old_ground = bbox.min_y + center.ground_level_delta;
     super::start::Piece::move_by(&mut center, 0, bottom_y - old_ground, 0);
-    if let Some((bottom, top)) = config.dimension_padding {
+    if let Some((bottom, top)) = config.dimension_padding
+        && ctx.version() >= McVersion::V1_21_4
+    {
         let b = center.base.bbox;
         if b.min_y < ctx.min_y + bottom || b.max_y > ctx.max_y() - top {
             return None;
@@ -990,8 +998,11 @@ pub fn find_generation_point<'c>(ctx: &mut GenContext, config: &'c JigsawConfig)
                 let h = config.max_distance_horizontal;
                 let v = config.max_distance_vertical;
                 // AABB corners (sorted like the AABB constructor), then converted to block cells.
-                let y_a = (center_y - v).max(ctx.min_y + bottom);
-                let y_b = (center_y + v + 1).min(ctx.max_y() + 1 - top);
+                let (mut y_a, mut y_b) = (center_y - v, center_y + v + 1);
+                if ctx.version() >= McVersion::V1_21_1 {
+                    y_a = y_a.max(ctx.min_y + bottom);
+                    y_b = y_b.min(ctx.max_y() + 1 - top);
+                }
                 let (y0, y1) = (y_a.min(y_b), y_a.max(y_b));
                 let outer = (y1 > y0).then(|| {
                     BoundingBox::new(center_x - h, y0, center_z - h, center_x + h, y1 - 1, center_z + h)

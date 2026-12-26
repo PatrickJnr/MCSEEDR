@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use chunker_data::Identifier;
+use chunker_data::{Identifier, McVersion};
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 
@@ -163,11 +163,28 @@ pub struct StructureRegistry {
     pub pools: super::jigsaw::PoolRegistry,
 }
 
+/// `Structures.bootstrap` up to 1.19.2. The number of a structure is part of the seed of its blocks;
+/// since 1.19.3 the registry is read from files, in the order of their names.
+#[rustfmt::skip]
+const CODE_ORDER: [&str; 32] = [
+    "pillager_outpost", "mineshaft", "mineshaft_mesa", "mansion", "jungle_pyramid", "desert_pyramid",
+    "igloo", "shipwreck", "shipwreck_beached", "swamp_hut", "stronghold", "monument",
+    "ocean_ruin_cold", "ocean_ruin_warm", "fortress", "nether_fossil", "end_city", "buried_treasure",
+    "bastion_remnant", "village_plains", "village_desert", "village_savanna", "village_snowy",
+    "village_taiga", "ruined_portal", "ruined_portal_desert", "ruined_portal_jungle",
+    "ruined_portal_swamp", "ruined_portal_mountain", "ruined_portal_ocean", "ruined_portal_nether",
+    "ancient_city",
+];
+
 impl StructureRegistry {
     pub fn load(reg: &WorldgenRegistries, biomes: &BiomeRegistry) -> Result<Self> {
         let mut structures = Vec::new();
         let mut by_id = FxHashMap::default();
-        for id in reg.packs.list("worldgen/structure") {
+        let mut ids = reg.packs.list("worldgen/structure");
+        if reg.version() < McVersion::V1_19_3 {
+            ids.sort_by_key(|id| CODE_ORDER.iter().position(|name| *name == id.path()));
+        }
+        for id in ids {
             let json = reg.packs.require_json("worldgen/structure", &id)?;
             let s = parse_structure(reg, biomes, &id, &json).with_context(|| format!("structure {id}"));
             let s = match s {

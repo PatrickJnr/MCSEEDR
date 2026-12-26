@@ -1,5 +1,6 @@
 //! `StrongholdStructure` + `StrongholdPieces` (piece layout and NBT).
 
+use chunker_data::McVersion;
 use chunker_nbt::Compound;
 
 use super::geom::{BlockPos, BoundingBox, Direction};
@@ -1511,7 +1512,13 @@ impl ShPiece {
                             ctx.place_block(b, ctx.bs("cobblestone"), 6, y, 6);
                         }
 
-                        ctx.place_block(b, ctx.bs("wall_torch"), 5, 3, 5);
+                        // The torch on the pillar stands up to 1.19.4.
+                        let torch = if ctx.region.env.version < McVersion::V1_20_1 {
+                            "torch"
+                        } else {
+                            "wall_torch"
+                        };
+                        ctx.place_block(b, ctx.bs(torch), 5, 3, 5);
 
                         for z in 2..=8 {
                             ctx.place_block(b, ctx.bs("oak_planks"), 2, 3, z);

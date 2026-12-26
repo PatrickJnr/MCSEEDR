@@ -117,6 +117,7 @@ impl NoiseTerrain {
                 self.picker,
                 self.fluid_blocks,
                 self.env.blocks.clone(),
+                self.state.registries.version(),
             ))),
             None => Aquifer::Disabled(self.picker),
         };
