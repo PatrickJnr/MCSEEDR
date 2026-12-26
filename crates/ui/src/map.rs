@@ -389,6 +389,11 @@ fn jar_tile(world: &World, min: [i32; 2], step: i32) -> Result<MapTile, String> 
     let far = generator
         .far_tile(x, z, SIDE as usize, step)
         .map_err(|err| format!("{err:#}"))?;
+    let tops = far.tops();
+    let height = |x: i32, z: i32| match [x, z].iter().all(|at| (0..SIDE).contains(at)) {
+        true => tops[(z * SIDE + x) as usize].map(|(top, _)| top),
+        false => column_top(far.column(x, z)),
+    };
     let mut biomes = Biomes::new();
     let mut tile = MapTile {
         land: Vec::with_capacity(AREA),
@@ -400,9 +405,12 @@ fn jar_tile(world: &World, min: [i32; 2], step: i32) -> Result<MapTile, String> 
     for z in 0..SIDE {
         for x in 0..SIDE {
             let column = far.column(x, z);
-            let top = column_top(column);
-            let at = |x: i32, z: i32| column_top(far.column(x, z)).or(top).unwrap_or(0.0);
-            tile.land.push(column_color(column, tiles));
+            let top = height(x, z);
+            let at = |x: i32, z: i32| height(x, z).or(top).unwrap_or(0.0);
+            tile.land.push(match tops[(z * SIDE + x) as usize] {
+                Some((_, roof)) if top > column_top(column) => block_color(roof, tiles),
+                _ => column_color(column, tiles),
+            });
             tile.shade.push(match top {
                 Some(_) => relief(step, at(x - 1, z), at(x + 1, z), at(x, z - 1), at(x, z + 1)),
                 None => FLAT,

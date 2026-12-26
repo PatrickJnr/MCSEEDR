@@ -16,7 +16,7 @@
 - Mobs that belong to structures, spawners, chests with loot, signs and banners.
 - The animals that the game adds to new chunks, from sheep to striders with their riders: the same kinds in the same places, with the young, colours and gear of each version.
 - Sheep, cats and other animals of villages in Java 1.18.2 to 1.21.1 have different colours, not all the same.
-- The landscape of the seed continues for up to 32 km, with real terrain and trees.
+- The landscape of the seed continues for up to 32 km. Around the loaded chunks its trees, villages and other buildings stand where the game puts them, also on the map.
 - Chunks are cached on disk, up to 2 GB.
 
 ### Picture

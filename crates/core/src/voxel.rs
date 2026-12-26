@@ -24,6 +24,14 @@ pub struct LodColumn {
     pub cover: Option<LodLayer>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodBox {
+    pub block: VoxelBlock,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub faces: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct LodTile {
     pub origin_x: i64,
@@ -31,12 +39,40 @@ pub struct LodTile {
     pub step: i32,
     pub cells: usize,
     pub columns: Vec<LodColumn>,
+    pub boxes: Vec<LodBox>,
     pub biomes: Vec<u16>,
 }
 
 impl LodTile {
     pub fn column(&self, x: i32, z: i32) -> &LodColumn {
         &self.columns[(z + 1) as usize * (self.cells + 2) + (x + 1) as usize]
+    }
+
+    pub fn tops(&self) -> Vec<Option<(f32, &VoxelBlock)>> {
+        const UP: u8 = 1 << 2;
+        let side = self.cells as i32;
+        let mut tops: Vec<Option<(f32, &VoxelBlock)>> = (0..side * side)
+            .map(|index| {
+                let column = self.column(index % side, index / side);
+                let layers = [&column.ground, &column.water, &column.cover];
+                let layers = layers.into_iter().flatten();
+                layers
+                    .max_by(|a, b| a.top.total_cmp(&b.top))
+                    .map(|layer| (layer.top, &layer.block))
+            })
+            .collect();
+        for part in self.boxes.iter().filter(|part| part.faces & UP != 0) {
+            let cell = |edge: f32| (edge / self.step as f32 - 0.5).ceil().max(0.0) as usize;
+            let [left, front] = [part.low[0], part.low[2]].map(cell);
+            let [right, back] = [part.high[0], part.high[2]].map(|edge| cell(edge).min(self.cells));
+            for index in (front..back).flat_map(|z| (left..right).map(move |x| z * self.cells + x))
+            {
+                if tops[index].is_none_or(|(top, _)| top < part.high[1]) {
+                    tops[index] = Some((part.high[1], &part.block));
+                }
+            }
+        }
+        tops
     }
 }
 

@@ -1,8 +1,10 @@
+mod building;
 mod disk_cache;
 mod display;
 mod environment;
 mod far;
 mod fluids;
+mod growth;
 mod jvm;
 mod loading;
 mod mobs;
@@ -1262,6 +1264,7 @@ impl Java263Data {
         )?;
         let (registry, templates) = self.structure_data().map_err(anyhow::Error::msg)?;
         features.templates = templates.clone();
+        let hidden = building::hidden_sets(&registry);
         let structures = Some(StructureGenerator::new(registry, templates, &generator));
         let washed_away = Identifier::vanilla("washed_away_by_fluids");
         let washed_away = self
@@ -1288,8 +1291,11 @@ impl Java263Data {
             structures,
             fluids: Arc::new(fluids),
             starts: StartCache::new(spec.min_y, spec.height),
+            sights: StartCache::new(spec.min_y, spec.height).without(hidden),
             terrain: TerrainCache::default(),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
+            landmarks: OnceLock::new(),
+            buildings: Default::default(),
             surface,
             estimate,
         })
@@ -1904,8 +1910,11 @@ pub struct Java263Generator {
     structures: Option<StructureGenerator>,
     fluids: Arc<Fluids>,
     starts: StartCache,
+    sights: StartCache,
     terrain: TerrainCache,
     canopies: Vec<OnceLock<Option<far::Canopy>>>,
+    landmarks: OnceLock<HashSet<String>>,
+    buildings: building::Buildings,
     surface: SamplerRef,
     estimate: SamplerRef,
 }

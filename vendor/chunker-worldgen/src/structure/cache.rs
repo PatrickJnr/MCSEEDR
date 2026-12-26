@@ -1,7 +1,7 @@
 //! Structure starts per chunk shared by a generation job, plus `structure_references` and the
 //! beardifier input derived from them.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
 use rustc_hash::FxHashMap;
@@ -15,19 +15,25 @@ use crate::terrain::beardifier::Beardifier;
 /// Starts of one chunk (usually empty).
 pub type ChunkStarts = Arc<Vec<StructureStart>>;
 
+/// Filled by the first worker that needs it; the others wait instead of doing the same work.
+type Slot = Arc<OnceLock<ChunkStarts>>;
+
 const SHARDS: usize = 64;
 
 /// `structure_starts` results by chunk, computed once and shared by all workers.
 pub struct StartCache {
-    shards: Vec<Mutex<FxHashMap<(i32, i32), ChunkStarts>>>,
+    shards: Vec<Mutex<FxHashMap<(i32, i32), Slot>>>,
     empty: ChunkStarts,
     pub min_y: i32,
     pub height: i32,
     /// Changes to the pieces for jobs that decorate every chunk once.
     pub piece_states: super::build::PieceStates,
+    /// Structure sets without starts, for previews that only need some of the structures.
+    skipped: Vec<usize>,
 }
 
 /// A start referenced by a chunk (`structure_references`).
+#[derive(Clone)]
 pub struct Reference {
     pub structure: usize,
     pub chunk_x: i32,
@@ -51,10 +57,16 @@ impl StartCache {
             min_y,
             height,
             piece_states: Default::default(),
+            skipped: Vec::new(),
         }
     }
 
-    fn shard(&self, x: i32, z: i32) -> &Mutex<FxHashMap<(i32, i32), ChunkStarts>> {
+    /// Leaves out the given structure sets (indices into `StructureRegistry::sets`).
+    pub fn without(self, skipped: Vec<usize>) -> Self {
+        Self { skipped, ..self }
+    }
+
+    fn shard(&self, x: i32, z: i32) -> &Mutex<FxHashMap<(i32, i32), Slot>> {
         let h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (z as u32).wrapping_mul(0x85EB_CA6B);
         &self.shards[(h >> 26) as usize % SHARDS]
     }
@@ -67,16 +79,16 @@ impl StartCache {
         x: i32,
         z: i32,
     ) -> ChunkStarts {
-        if let Some(s) = self.shard(x, z).lock().get(&(x, z)) {
-            return s.clone();
-        }
-        let list = structures.create_starts(terrain, x, z, self.min_y, self.height);
-        let value = if list.is_empty() {
-            self.empty.clone()
-        } else {
-            Arc::new(list)
-        };
-        self.shard(x, z).lock().entry((x, z)).or_insert(value).clone()
+        let slot = self.shard(x, z).lock().entry((x, z)).or_default().clone();
+        let starts = slot.get_or_init(|| {
+            let list = structures.create_starts(terrain, x, z, self.min_y, self.height, &self.skipped);
+            if list.is_empty() {
+                self.empty.clone()
+            } else {
+                Arc::new(list)
+            }
+        });
+        starts.clone()
     }
 
     /// Drops cached chunks outside the given chunk box (keeps memory bounded on long jobs).

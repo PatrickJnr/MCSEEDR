@@ -15,7 +15,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
 
-`vendor/chunker-data` and `vendor/chunker-worldgen` are copies of the chunker crates 0.3.3 with support for 19 older versions added. `native/dxc` holds the shader compiler that ships with the Windows build.
+`vendor/chunker-data` and `vendor/chunker-worldgen` are copies of the chunker crates 0.3.3 with support for 20 older versions added. `native/dxc` holds the shader compiler that ships with the Windows build.
 
 ## Reading the game
 
@@ -44,7 +44,15 @@ Finished chunks go to a disk cache, packed with lz4 and limited to 2 GB. `CHUNK_
 
 A stream can be longer than the ring of neighbours is wide. A tile therefore ends its streams 15 blocks from where they start and remembers these places. In the app `streams.rs` lets them run on as soon as the chunks around them are there, and the chunks they reach are drawn again. This part is not stored, because it depends on the chunks that are loaded.
 
-**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It samples the same noise and surface rules at growing steps and adds tree tops that were grown with the biome's real trees, so the horizon shows the landscape of the seed.
+**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It is a set of square tiles of 32 x 32 columns. A column stands for 1 block next to the loaded chunks, and for 2, 4, 8 and up to 1,024 blocks farther out: a tile is split as long as it is closer than 64 times its step.
+
+| Distance | Step | Ground | Trees | Buildings |
+| --- | --- | --- | --- | --- |
+| up to 512 blocks | 1 to 4 | Noise and surface rules of the game, levelled around buildings as in the game | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
+| up to 2 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
+| up to 32 km | 32 to 1,024 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
+
+`building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. The map uses the same tiles.
 
 **Old Java versions and Bedrock** have no generator here. For them the Cubiomes library supplies biomes, structure positions and slime chunks.
 

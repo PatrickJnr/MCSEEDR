@@ -226,19 +226,9 @@ impl World {
             .generator()?
             .far_tile(x * size, z * size, FAR_CELLS as usize, 1 << level)
             .map_err(|err| format!("{err:#}"))?;
-        let cells = 0..FAR_CELLS as i32;
-        let tops = cells
-            .clone()
-            .flat_map(|z| cells.clone().map(move |x| (x, z)))
-            .map(|(x, z)| {
-                let column = tile.column(x, z);
-                [column.ground, column.water, column.cover]
-                    .iter()
-                    .flatten()
-                    .map(|layer| layer.top.ceil() as i16)
-                    .max()
-                    .unwrap_or(i16::MIN)
-            })
+        let tops = tile.tops().into_iter();
+        let tops = tops
+            .map(|top| top.map_or(i16::MIN, |(top, _)| top.ceil() as i16))
             .collect();
         Ok(Done::Far(mesh_lod_tile(&tile), tops))
     }

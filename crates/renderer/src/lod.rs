@@ -3,7 +3,7 @@ use crate::pack::{
     PackedMesh, mesh_id,
 };
 use crate::voxel::{FACES, unit_byte};
-use mcseedr_core::{LodColumn, LodLayer, LodTile, TRAIT_LEAVES, VoxelBlock, VoxelFluid};
+use mcseedr_core::{LodBox, LodColumn, LodLayer, LodTile, TRAIT_LEAVES, VoxelBlock, VoxelFluid};
 
 const UP: usize = 2;
 const DOWN: usize = 3;
@@ -220,6 +220,20 @@ impl Shape {
         walls.clear();
         self.walls = walls;
     }
+
+    fn solid_box(&mut self, solid: &LodBox) {
+        let height = whole_byte((solid.high[1] - solid.low[1]).max(1.0));
+        for face in (0..FACES.len()).filter(|face| solid.faces >> face & 1 != 0) {
+            let mut look = Look::of(&solid.block, face);
+            let shade = if face / 2 == UP / 2 {
+                [255, 0]
+            } else {
+                look.light[3] = 254;
+                [height; 2]
+            };
+            self.push(&look, face, solid.low, solid.high, shade);
+        }
+    }
 }
 
 pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
@@ -312,6 +326,13 @@ pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
         }
         shape.build_walls();
     }
+    for solid in &tile.boxes {
+        if split {
+            let [x, z] = [solid.low[0], solid.low[2]].map(|at| at as i32 / CHUNK);
+            shape.cell = z * across + x;
+        }
+        shape.solid_box(solid);
+    }
     let origin = [tile.origin_x, tile.origin_z];
     let mesh = PackedMesh::grouped(shape.quads, |cell| {
         if !split {
@@ -361,6 +382,7 @@ mod tests {
                 .flat_map(|z| (-1..=side).map(move |x| (x, z)))
                 .map(|(x, z)| column(x, z))
                 .collect(),
+            boxes: Vec::new(),
             biomes: Vec::new(),
         }
     }
@@ -438,6 +460,24 @@ mod tests {
         assert_eq!(quads(&mesh), first + second);
         assert!((mesh.bounds_min[1] - 40.0).abs() < 1.0);
         assert_eq!(mesh.bounds_max[1], 60.0);
+    }
+
+    #[test]
+    fn boxes_belong_to_the_chunk_they_stand_in() {
+        let mut empty = tile(16, 2, |_, _| LodColumn::default());
+        let block = VoxelBlock::untextured([90; 3], true, true, VoxelFluid::None);
+        let part = |x: f32, faces: u8| LodBox {
+            block,
+            low: [x, 64.0, 20.0],
+            high: [x + 3.0, 70.0, 21.0],
+            faces,
+        };
+        empty.boxes = vec![part(2.0, 0b11_1111), part(17.0, 0b100)];
+        let mesh = mesh_lod_tile(&empty);
+        assert_eq!(quads(&mesh), 6 + 1);
+        let ids: Vec<u64> = mesh.sections.iter().map(|part| part.hidden_by).collect();
+        assert_eq!(ids, [mesh_id(0, -2, 2), mesh_id(0, -1, 2)]);
+        assert_eq!((mesh.bounds_min[1], mesh.bounds_max[1]), (64.0, 70.0));
     }
 
     #[test]

@@ -392,7 +392,7 @@ impl StructureGenerator {
         }
     }
 
-    /// `ChunkGenerator.createStructures` for a fresh chunk.
+    /// `ChunkGenerator.createStructures` for a fresh chunk, without the sets in `skipped`.
     pub fn create_starts(
         &self,
         terrain: &TerrainGenerator,
@@ -400,12 +400,13 @@ impl StructureGenerator {
         chunk_z: i32,
         min_y: i32,
         height: i32,
+        skipped: &[usize],
     ) -> Vec<StructureStart> {
         let mut ctx = SamplerContext::cached(Default::default());
         let mut out = Vec::new();
         for &si in &self.possible_sets {
             let set = &self.registry.sets[si];
-            if !self.is_structure_chunk(terrain, si, chunk_x, chunk_z) {
+            if skipped.contains(&si) || !self.is_structure_chunk(terrain, si, chunk_x, chunk_z) {
                 continue;
             }
             let attempt = |structure: usize, ctx: &mut SamplerContext| {
