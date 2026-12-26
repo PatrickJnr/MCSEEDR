@@ -473,7 +473,7 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeDiscord {
         running: Arc<AtomicBool>,
-        heard: Arc<std::sync::Mutex<Vec<String>>>,
+        heard: Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
     }
 
     impl FakeDiscord {
@@ -484,17 +484,29 @@ mod tests {
         }
 
         fn hear(&self, what: String) -> Result<(), Error> {
-            if self.running.load(Ordering::Relaxed) {
-                self.heard.lock().unwrap().push(what);
-                Ok(())
-            } else {
-                Err(Error::NotConnected)
-            }
+            let there = self.running.load(Ordering::Relaxed);
+            let what = if there { what } else { "nobody".to_string() };
+            self.heard.lock().unwrap().push((Instant::now(), what));
+            there.then_some(()).ok_or(Error::NotConnected)
+        }
+
+        fn times(&self, what: &str) -> Vec<Instant> {
+            let heard = self.heard.lock().unwrap();
+            let hits = heard.iter().filter(|(_, text)| text.contains(what));
+            hits.map(|(at, _)| *at).collect()
         }
 
         fn count(&self, what: &str) -> usize {
-            let heard = self.heard.lock().unwrap();
-            heard.iter().filter(|text| text.contains(what)).count()
+            self.times(what).len()
+        }
+
+        fn until(&self, what: &str, least: usize) -> Vec<Instant> {
+            let since = Instant::now();
+            while self.count(what) < least {
+                assert!(since.elapsed() < Duration::from_secs(60), "{what}");
+                thread::sleep(Duration::from_millis(5));
+            }
+            self.times(what)
         }
     }
 
@@ -554,10 +566,6 @@ mod tests {
         drop(orders);
         worker.join().unwrap();
         std::fs::remove_file(turn(name)).unwrap();
-    }
-
-    fn wait(part: Duration) {
-        thread::sleep(part + Duration::from_millis(300));
     }
 
     #[test]
@@ -696,21 +704,20 @@ mod tests {
     #[test]
     fn quick_changes_wait_and_only_the_last_one_is_shown() {
         let discord = FakeDiscord::running();
-        let (orders, worker) = start(&discord, "quick");
+        let (orders, queue) = mpsc::channel();
         for seed in 1..=9 {
             order(&orders, Some(exploring(seed)), false);
         }
-        wait(FAST.settle);
-        assert_eq!(discord.count("Exploring seed"), 1);
+        let profile = Profile::new(discord.clone(), turn("quick"), FAST);
+        let worker = thread::spawn(move || profile.follow(&queue));
+        assert_eq!(discord.until("Exploring seed", 1).len(), 1);
         assert_eq!(discord.count("Exploring seed 9"), 1);
         for seed in 11..=19 {
             order(&orders, Some(exploring(seed)), false);
         }
-        wait(FAST.settle);
-        assert_eq!(discord.count("Exploring seed"), 1);
-        wait(FAST.change);
-        assert_eq!(discord.count("Exploring seed"), 2);
-        assert_eq!(discord.count("Exploring seed 19"), 1);
+        let shown = discord.until("Exploring seed", 2);
+        assert_eq!(discord.times("Exploring seed 19"), shown[1..]);
+        assert!(shown[1] - shown[0] >= FAST.change);
         finish(orders, worker, "quick");
         assert_eq!(discord.count("\"activity\":null"), 1);
         assert_eq!(discord.count("close"), 1);
@@ -723,13 +730,11 @@ mod tests {
         let hidden = exploring(1).allowed(PresenceMode::HideSeed);
         order(&orders, Some(exploring(1)), true);
         order(&orders, hidden, true);
-        wait(Duration::ZERO);
+        discord.until("Exploring a world", 1);
         assert_eq!(discord.count("Exploring seed 1"), 1);
-        assert_eq!(discord.count("Exploring a world"), 1);
         order(&orders, None, true);
-        wait(Duration::ZERO);
+        discord.until("close", 1);
         assert_eq!(discord.count("\"activity\":null"), 1);
-        assert_eq!(discord.count("close"), 1);
         finish(orders, worker, "choice");
         assert_eq!(discord.count("close"), 1);
     }
@@ -759,13 +764,12 @@ mod tests {
         let discord = FakeDiscord::running();
         let (orders, worker) = start(&discord, "restart");
         order(&orders, Some(exploring(1)), true);
-        wait(Duration::ZERO);
+        discord.until("Exploring seed 1", 1);
         discord.running.store(false, Ordering::Relaxed);
-        wait(FAST.refresh);
+        discord.until("nobody", 1);
         discord.running.store(true, Ordering::Relaxed);
-        wait(FAST.refresh);
-        assert_eq!(discord.count("connect"), 2);
-        assert!(discord.count("Exploring seed 1") >= 2);
+        discord.until("connect", 2);
+        discord.until("Exploring seed 1", 2);
         finish(orders, worker, "restart");
     }
 
@@ -774,17 +778,16 @@ mod tests {
         let discord = FakeDiscord::running();
         let (first, one) = start(&discord, "windows");
         order(&first, Some(exploring(1)), true);
-        wait(Duration::ZERO);
+        discord.until("Exploring seed 1", 1);
         let (second, two) = start(&discord, "windows");
         order(&second, Some(exploring(2)), true);
-        wait(FAST.retry * 3);
+        thread::sleep(FAST.retry * 4);
         assert_eq!(discord.count("connect"), 1);
         assert_eq!(discord.count("Exploring seed 2"), 0);
         drop(first);
         one.join().unwrap();
-        wait(FAST.refresh);
-        assert_eq!(discord.count("connect"), 2);
-        assert!(discord.count("Exploring seed 2") >= 1);
+        discord.until("connect", 2);
+        discord.until("Exploring seed 2", 1);
         finish(second, two, "windows");
     }
 }
