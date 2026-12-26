@@ -651,7 +651,7 @@ pub fn is_slime_chunk(seed: Seed, chunk_x: i32, chunk_z: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mcseedr_core::{Edition, find};
+    use mcseedr_core::{Edition, VERSIONS, find};
 
     fn entry(id: &str) -> &'static VersionEntry {
         find(Edition::Java, id).unwrap()
@@ -668,6 +668,15 @@ mod tests {
             Some(biome_color(BiomeId(186)))
         );
         assert_eq!(biome_color_by_name("minecraft:not_a_biome"), None);
+    }
+
+    #[test]
+    fn seeds_can_be_searched_in_every_java_version() {
+        for version in VERSIONS.iter().filter(|v| v.edition == Edition::Java) {
+            assert!(mc_id_for_version(version).is_some(), "{}", version.id);
+            let villages = is_structure_supported(version, StructureKind::Village);
+            assert!(villages || version.id == "b1.7", "{}", version.id);
+        }
     }
 
     #[test]

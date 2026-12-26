@@ -1715,7 +1715,7 @@ fn cmd_search(
     unordered: bool,
     json: bool,
 ) -> Result<()> {
-    let version = cubiomes_version(version_id)?;
+    let version = java_version(version_id)?;
     let start = parse_java_seed(start_text)?;
     let kind = StructureKind::parse(kind_text)
         .ok_or_else(|| anyhow!("unknown structure kind {kind_text}"))?;
