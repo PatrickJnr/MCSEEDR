@@ -22,6 +22,7 @@ pub struct LodColumn {
     pub ground: Option<LodLayer>,
     pub water: Option<LodLayer>,
     pub cover: Option<LodLayer>,
+    pub lit: Option<f32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,14 +45,22 @@ pub struct LodTile {
 }
 
 impl LodTile {
-    pub fn column(&self, x: i32, z: i32) -> &LodColumn {
-        &self.columns[(z + 1) as usize * (self.cells + 2) + (x + 1) as usize]
+    pub fn sheets(&self) -> usize {
+        self.columns.len() / (self.cells + 2).pow(2)
     }
 
-    pub fn tops(&self) -> Vec<Option<(f32, &VoxelBlock)>> {
-        const UP: u8 = 1 << 2;
+    pub fn column(&self, x: i32, z: i32) -> &LodColumn {
+        self.layer(0, x, z)
+    }
+
+    pub fn layer(&self, sheet: usize, x: i32, z: i32) -> &LodColumn {
+        let side = self.cells + 2;
+        &self.columns[(sheet * side + (z + 1) as usize) * side + (x + 1) as usize]
+    }
+
+    pub fn floors(&self) -> Vec<Option<(f32, &VoxelBlock)>> {
         let side = self.cells as i32;
-        let mut tops: Vec<Option<(f32, &VoxelBlock)>> = (0..side * side)
+        (0..side * side)
             .map(|index| {
                 let column = self.column(index % side, index / side);
                 let layers = [&column.ground, &column.water, &column.cover];
@@ -60,7 +69,12 @@ impl LodTile {
                     .max_by(|a, b| a.top.total_cmp(&b.top))
                     .map(|layer| (layer.top, &layer.block))
             })
-            .collect();
+            .collect()
+    }
+
+    pub fn tops(&self) -> Vec<Option<(f32, &VoxelBlock)>> {
+        const UP: u8 = 1 << 2;
+        let mut tops = self.floors();
         for part in self.boxes.iter().filter(|part| part.faces & UP != 0) {
             let cell = |edge: f32| (edge / self.step as f32 - 0.5).ceil().max(0.0) as usize;
             let [left, front] = [part.low[0], part.low[2]].map(cell);

@@ -1,5 +1,7 @@
-use crate::building::Brick;
-use crate::growth::{ALL_FACES, Crown, Field, any_feature, blend, grows_trees, sites_near};
+use crate::building::{Brick, plants};
+use crate::growth::{
+    ALL_FACES, Crown, Field, Growth, Slab, any_feature, blend, grows_trees, sites_near,
+};
 use crate::{BiomeEntry, BlockEntry, Java263Generator, describe_block};
 use anyhow::{Result, bail};
 use chunker_data::blocks::BlockState;
@@ -22,6 +24,9 @@ const CANOPY_SIDE: i32 = CANOPY_CHUNKS * 16;
 const CANOPY_GROUND: i32 = 100;
 const CORE_DEPTH: i32 = 7;
 const TOP: usize = 2;
+const UNDERSIDE: usize = 3;
+const LAVA_REACH: i32 = 14;
+const SURFACE_DIP: f32 = 1.0 / 9.0;
 const GROWN_SPAN: i32 = 160;
 const ISLE_SPAN: i32 = 256;
 const TRUNK_STEP: i32 = 2;
@@ -132,6 +137,7 @@ struct Blocks<'a> {
     generator: &'a Java263Generator,
     shapes: Arc<SpawnTables>,
     known: HashMap<BlockState, BlockEntry>,
+    biomes: HashMap<BiomeId, BiomeEntry>,
 }
 
 impl Blocks<'_> {
@@ -142,6 +148,15 @@ impl Blocks<'_> {
             let registry = &data.registries.blocks;
             describe_block(registry, &self.shapes, state, textures, &mut Vec::new())
         })
+    }
+
+    fn paint(&mut self, state: BlockState, biome: BiomeId, [x, z]: [i32; 2]) -> VoxelBlock {
+        let generator = self.generator;
+        let climate = self.biomes.entry(biome);
+        let climate = climate
+            .or_insert_with(|| generator.biome_entry(biome))
+            .clone();
+        self.get(state).in_biome(&climate, x.into(), z.into())
     }
 
     fn snowy(&mut self, mut block: VoxelBlock) -> VoxelBlock {
@@ -157,6 +172,34 @@ impl Blocks<'_> {
         block.tinted &= !(1 << TOP);
         block
     }
+}
+
+fn lava_light(field: &Field, sea: i32) -> Vec<Option<f32>> {
+    let side = field.side as usize;
+    let dry = |slab: &Slab| slab.bottom < sea && slab.top >= sea;
+    let columns = field.slabs.iter();
+    let mut away: Vec<i32> = columns
+        .map(|slabs| if slabs.iter().any(dry) { LAVA_REACH } else { 0 })
+        .collect();
+    let near = |away: &mut Vec<i32>, index: usize, beside: Option<usize>, behind: Option<usize>| {
+        for next in [beside, behind].into_iter().flatten() {
+            away[index] = away[index].min(away[next] + 1);
+        }
+    };
+    for index in 0..away.len() {
+        let beside = (index % side > 0).then(|| index - 1);
+        near(&mut away, index, beside, index.checked_sub(side));
+    }
+    for index in (0..away.len()).rev() {
+        let beside = (index % side + 1 < side).then_some(index + 1);
+        let behind = Some(index + side).filter(|next| *next < away.len());
+        near(&mut away, index, beside, behind);
+    }
+    let light = |cells: i32| {
+        let blocks = (cells * field.step - field.step / 2).max(0);
+        (blocks < LAVA_REACH).then_some((sea + LAVA_REACH - blocks) as f32)
+    };
+    away.into_iter().map(light).collect()
 }
 
 impl Java263Generator {
@@ -256,13 +299,14 @@ impl Java263Generator {
         side: i32,
         step: i32,
         beards: &HashMap<[i32; 2], Beardifier>,
-    ) -> Vec<Option<[i32; 2]>> {
+    ) -> Vec<Vec<Slab>> {
         let noise = &self.generator.noise;
         let (min_y, height) = noise.clamped_noise_range(self.min_y, self.height);
-        let floating = self.dimension == Dimension::End;
-        let cell = if floating { 8 } else { 4 };
+        let end = self.dimension == Dimension::End;
+        let hollow = self.dimension != Dimension::Overworld;
+        let cell = if end { 8 } else { 4 };
         let spacing = step.max(cell);
-        let rise = if floating && spacing == cell { 4 } else { 8 };
+        let rise = if end && spacing == cell { 4 } else { 8 };
         let edge = min.map(|min| min.div_euclid(cell) * cell);
         let offset = [min[0] - edge[0], min[1] - edge[1]];
         let size = offset.map(|offset| (offset + (side - 1) * step + spacing - 1) / spacing + 1);
@@ -280,7 +324,7 @@ impl Java263Generator {
         let columns = (size[0] * size[1]) as usize;
         lattice.values = vec![f32::NAN; columns * lattice.levels];
         let mut start = vec![highest; columns];
-        if floating {
+        if hollow {
             lattice.fill(ctx, 0, highest + 1);
         } else {
             let mut estimate = vec![0.0f32; columns];
@@ -293,6 +337,12 @@ impl Java263Generator {
             let sea_level = self.generator.settings.sea_level;
             lattice.fill(ctx, ((sea_level - min_y) / rise) as usize, 1);
         }
+        let blocks = [self.generator.settings.default_block; 3];
+        let slab = |bottom: i32, top: i32| Slab {
+            bottom,
+            top,
+            blocks,
+        };
         let mut ground = Vec::with_capacity((side * side) as usize);
         for index in 0..side * side {
             let (x, z) = (
@@ -315,26 +365,9 @@ impl Java263Generator {
                 used.map(|(column, part)| part * lattice.value(ctx, *column, level))
                     .sum()
             };
-            let mut at = |level: usize| raw(level) + lift(min_y + level as i32 * rise);
-            let mut level = start[column];
-            if let Some(reach) = beard.and_then(|beard| beard.affected) {
-                let top = (reach.max_y - min_y).div_euclid(rise) + 1;
-                level = level.max(top.clamp(0, highest as i32) as usize);
-            }
-            while level < highest && at(level) > 0.0 {
-                level += 1;
-            }
-            while level > 0 && at(level) <= 0.0 {
-                level -= 1;
-            }
-            if at(level) <= 0.0 {
-                ground.push(None);
-                continue;
-            }
-            let gap = (0..level).rev().find(|below| floating && at(*below) <= 0.0);
-            let mut crossing = |below: usize| {
-                let (low, high) = (raw(below), raw(below + 1));
-                let base = min_y + below as i32 * rise;
+            let solid = |level: usize, value: f32| value + lift(min_y + level as i32 * rise) > 0.0;
+            let edge = |level: usize, [low, high]: [f32; 2]| {
+                let base = min_y + level as i32 * rise;
                 if beard.is_none() {
                     return base + (low / (low - high) * rise as f32).ceil() as i32;
                 }
@@ -344,12 +377,45 @@ impl Java263Generator {
                 };
                 base + (0..rise).rev().find(solid).map_or(0, |up| up + 1)
             };
-            let top = if level < highest {
-                crossing(level)
-            } else {
-                min_y + height
-            };
-            ground.push(Some([gap.map_or(min_y, crossing), top]));
+            let mut slabs = Vec::new();
+            if hollow {
+                let levels: Vec<f32> = (0..=highest).map(&mut raw).collect();
+                let mut roof = solid(highest, levels[highest]).then_some(min_y + height);
+                for level in (0..highest).rev() {
+                    let ends = [levels[level], levels[level + 1]];
+                    match (solid(level, ends[0]), roof) {
+                        (true, None) => roof = Some(edge(level, ends)),
+                        (false, Some(top)) => {
+                            slabs.push(slab(edge(level, ends), top));
+                            roof = None;
+                        }
+                        _ => {}
+                    }
+                }
+                slabs.extend(roof.map(|top| slab(min_y, top)));
+                ground.push(slabs);
+                continue;
+            }
+            let mut level = start[column];
+            if let Some(reach) = beard.and_then(|beard| beard.affected) {
+                let top = (reach.max_y - min_y).div_euclid(rise) + 1;
+                level = level.max(top.clamp(0, highest as i32) as usize);
+            }
+            while level < highest && solid(level, raw(level)) {
+                level += 1;
+            }
+            while level > 0 && !solid(level, raw(level)) {
+                level -= 1;
+            }
+            if solid(level, raw(level)) {
+                let top = if level < highest {
+                    edge(level, [raw(level), raw(level + 1)])
+                } else {
+                    min_y + height
+                };
+                slabs.push(slab(min_y, top));
+            }
+            ground.push(slabs);
         }
         ground
     }
@@ -380,33 +446,41 @@ impl Java263Generator {
                 }
             }
         }
-        let ground = self.far_ground(&mut ctx, [min_x, min_z], side, step, &beards);
+        let mut slabs = self.far_ground(&mut ctx, [min_x, min_z], side, step, &beards);
+        let faces = if self.dimension == Dimension::Overworld {
+            2
+        } else {
+            3
+        };
         let at = |x: i32, z: i32| (z * side + x) as usize;
-        let mut queries = Vec::with_capacity(ground.len());
-        for (index, column) in ground.iter().enumerate() {
-            let Some([bottom, top]) = column else {
+        let mut queries = Vec::with_capacity(slabs.len() * faces);
+        for (index, column) in slabs.iter().enumerate() {
+            let Some(highest) = column.first() else {
                 continue;
             };
             let (x, z) = (index as i32 % side, index as i32 / side);
             let height = |x: i32, z: i32| {
-                let near = ground[at(x.clamp(0, side - 1), z.clamp(0, side - 1))];
-                near.map_or(*top, |[_, top]| top)
+                let near = &slabs[at(x.clamp(0, side - 1), z.clamp(0, side - 1))];
+                near.first().unwrap_or(highest).top
             };
             let slope = |low: i32, high: i32| ((high - low) as f32 / step as f32).round() as i32;
             let [gradient_x, gradient_z] = [
                 slope(height(x - 1, z), height(x + 1, z)),
                 slope(height(x, z - 1), height(x, z + 1)),
             ];
-            queries.extend([0, CORE_DEPTH].map(|depth| SurfaceQuery {
-                x: min_x + x * step,
-                y: top - 1 - depth,
-                z: min_z + z * step,
-                gradient_x,
-                gradient_z,
-                stone_above: 1 + depth,
-                stone_below: (top - depth - bottom).max(1),
-                water_height: if floods && *top < sea { sea } else { i32::MIN },
-            }));
+            for Slab { bottom, top, .. } in column {
+                let depths = [1, CORE_DEPTH + 1, top - bottom].map(|depth| depth.min(top - bottom));
+                queries.extend(depths[..faces].iter().map(|depth| SurfaceQuery {
+                    x: min_x + x * step,
+                    y: top - depth,
+                    z: min_z + z * step,
+                    gradient_x,
+                    gradient_z,
+                    stone_above: *depth,
+                    stone_below: top - depth - bottom + 1,
+                    water_height: if floods && *top < sea { sea } else { i32::MIN },
+                }));
+            }
         }
         let states = terrain.material.surface_blocks(
             &mut ctx,
@@ -416,20 +490,40 @@ impl Java263Generator {
             terrain.generation_context_for(self.min_y, self.height),
             &queries,
         );
-        let mut skin = vec![[terrain.settings.default_block; 2]; ground.len()];
-        for (query, state) in queries.iter().zip(states) {
-            let index = at((query.x - min_x) / step, (query.z - min_z) / step);
-            let part = usize::from(query.stone_above > 1);
-            skin[index][part] = state.unwrap_or(skin[index][part]);
+        let slices = slabs.iter_mut().flatten();
+        let blocks = slices.flat_map(|slab| &mut slab.blocks[..faces]);
+        for (block, state) in blocks.zip(states) {
+            *block = state.unwrap_or(*block);
+        }
+        if self.dimension == Dimension::Nether {
+            self.carve(&mut slabs, [min_x, min_z], side, step);
         }
         Field {
             corner,
             step,
             side,
             sea: if floods { sea } else { i32::MIN },
-            ground,
-            skin,
+            slabs,
             biomes,
+        }
+    }
+
+    fn carve(&self, slabs: &mut [Vec<Slab>], [min_x, min_z]: [i32; 2], side: i32, step: i32) {
+        let mut masks = HashMap::new();
+        for (index, column) in slabs.iter_mut().enumerate() {
+            let [x, z] = [
+                min_x + index as i32 % side * step,
+                min_z + index as i32 / side * step,
+            ];
+            let [cx, cz] = [x >> 4, z >> 4];
+            let mask = masks.entry([cx, cz]);
+            let mask =
+                mask.or_insert_with(|| self.generator.carved(cx, cz, self.min_y, self.height));
+            let carved = |y: i32| mask.is_carved(x & 15, y, z & 15);
+            *column = column
+                .iter()
+                .flat_map(|slab| slab.without(carved))
+                .collect();
         }
     }
 
@@ -455,8 +549,14 @@ impl Java263Generator {
         }
         let span = cells as i32 * step;
         let end = self.dimension == Dimension::End;
+        let nether = self.dimension == Dimension::Nether;
         let grown = span <= if end { ISLE_SPAN } else { GROWN_SPAN };
-        let rim = if grown { CROWN_REACH / step + 1 } else { 1 };
+        let reach = match () {
+            _ if nether => LAVA_REACH,
+            _ if grown => CROWN_REACH,
+            _ => 0,
+        };
+        let rim = reach / step + 1;
         let side = cells as i32 + 2 * rim;
         let origin = [origin_x as i32, origin_z as i32];
         let corner = origin.map(|edge| edge - rim * step);
@@ -486,41 +586,91 @@ impl Java263Generator {
             generator: self,
             shapes: SpawnTables::for_blocks(registry),
             known: HashMap::new(),
+            biomes: HashMap::new(),
         };
-        let mut entries = HashMap::new();
+        let lit = if nether {
+            lava_light(&field, sea)
+        } else {
+            vec![None; field.slabs.len()]
+        };
+        let total = (cells + 2) * (cells + 2);
         let mut boxes = Vec::new();
-        let mut columns = Vec::with_capacity((cells + 2) * (cells + 2));
-        let mut biomes = Vec::with_capacity(columns.capacity());
+        let mut columns = vec![LodColumn::default(); total];
+        let mut biomes = Vec::with_capacity(total);
         let shown = rim - 1..side - rim + 1;
-        for (gx, gz) in shown
+        let shown = shown
             .clone()
-            .flat_map(|z| shown.clone().map(move |x| (x, z)))
-        {
+            .flat_map(|z| shown.clone().map(move |x| (x, z)));
+        for (cell, (gx, gz)) in shown.enumerate() {
             let index = (gz * side + gx) as usize;
-            let biome_id = field.biomes[index];
-            biomes.push(biome_id.0);
-            let mut column = LodColumn::default();
-            let biome = entries
-                .entry(biome_id)
-                .or_insert_with(|| self.biome_entry(biome_id));
-            let [cell_x, cell_z] = [corner[0] + gx * step, corner[1] + gz * step];
-            let [x, z] = [cell_x, cell_z].map(|edge| i64::from(edge + middle(step)));
+            let biome = field.biomes[index];
+            biomes.push(biome.0);
+            let area = [corner[0] + gx * step, corner[1] + gz * step, step];
+            let [cell_x, cell_z, _] = area;
+            let at = [cell_x, cell_z].map(|edge| edge + middle(step));
             let inside = [gx, gz].iter().all(|at| (rim..side - rim).contains(at));
             let spots = (0..step * step).map(|i| [cell_x + i % step, cell_z + i / step]);
+            let storey = |blocks: &mut Blocks, growth: &mut Option<Growth>, slab: &Slab| {
+                let [skin, core, under] = slab.blocks;
+                let grown = growth.as_mut();
+                let grown =
+                    grown.and_then(|growth| growth.skin(registry, area, slab.top - 1, nether));
+                let state = grown.unwrap_or(skin);
+                let pool = registry.flags(state).has_fluid();
+                let top = slab.top as f32;
+                let mut block = blocks.paint(if pool { core } else { state }, biome, at);
+                block.face_tiles[UNDERSIDE] = blocks.get(under).face_tiles[UNDERSIDE];
+                let deep = if nether { sea } else { self.min_y + 1 };
+                let ground = LodLayer {
+                    block,
+                    core: blocks.get(core).face_tiles[0],
+                    bottom: if end || slab.bottom >= deep {
+                        slab.bottom as f32
+                    } else {
+                        f32::NEG_INFINITY
+                    },
+                    top: if pool { top - 1.0 } else { top },
+                };
+                let water = pool.then(|| LodLayer {
+                    block: blocks.paint(state, biome, at),
+                    core: 0,
+                    bottom: ground.top,
+                    top: top - SURFACE_DIP,
+                });
+                (ground, water)
+            };
+            let slabs = &field.slabs[index][..];
+            let (main, others) = if nether {
+                let above = slabs.partition_point(|slab| slab.bottom >= sea);
+                let floor = slabs.get(above).filter(|slab| slab.top >= sea);
+                (floor, &slabs[..above])
+            } else {
+                (slabs.first(), slabs.get(1..).unwrap_or_default())
+            };
+            for (sheet, slab) in others.iter().enumerate() {
+                let start = (sheet + 1) * total;
+                columns.resize(columns.len().max(start + total), LodColumn::default());
+                let (ground, water) = storey(&mut blocks, &mut growth, slab);
+                columns[start + cell] = LodColumn {
+                    ground: Some(ground),
+                    water,
+                    cover: None,
+                    lit: lit[index],
+                };
+            }
             if let Some(growth) = growth
                 .as_mut()
                 .filter(|_| end && inside && step <= STALK_STEP)
             {
-                let floor = field.ground[index].map_or(self.min_y, |[_, top]| top);
+                let floor = main.map_or(self.min_y, |slab| slab.top);
                 for spot in spots.clone() {
                     let [stems, limbs] = growth.stalks(registry, chorus, spot, floor);
                     let limbs = limbs.into_iter().filter(|_| step <= TRUNK_STEP);
                     for stalk in stems.into_iter().chain(limbs) {
                         let [x, z] = [spot[0] - origin[0], spot[1] - origin[1]];
                         let at = |[u, y, v]: [f32; 3]| [x as f32 + u, y, z as f32 + v];
-                        let block = blocks.get(stalk.block);
                         boxes.push(LodBox {
-                            block: block.in_biome(biome, spot[0].into(), spot[1].into()),
+                            block: blocks.paint(stalk.block, biome, spot),
                             low: at(stalk.low),
                             high: at(stalk.high),
                             faces: stalk.faces,
@@ -528,63 +678,63 @@ impl Java263Generator {
                     }
                 }
             }
-            let Some([bottom, top]) = field.ground[index] else {
-                let isle = growth.as_mut().and_then(|growth| {
-                    growth.over(registry, &wood, [cell_x, cell_z, step], self.min_y)
-                });
-                column.ground = isle.map(|(state, [bottom, top])| {
-                    let block = blocks.get(state);
-                    LodLayer {
-                        block: block.in_biome(biome, x, z),
-                        core: block.face_tiles[0],
+            let mut column = LodColumn {
+                lit: lit[index],
+                ..LodColumn::default()
+            };
+            let Some(slab) = main else {
+                column.ground = if nether {
+                    Some(LodLayer {
+                        block: blocks.paint(self.generator.settings.default_fluid, biome, at),
+                        core: 0,
+                        bottom: f32::NEG_INFINITY,
+                        top: sea as f32 - SURFACE_DIP,
+                    })
+                } else {
+                    let isle = growth.as_mut();
+                    let isle = isle.and_then(|isle| isle.over(registry, &wood, area, self.min_y));
+                    isle.map(|(state, [bottom, top])| LodLayer {
+                        block: blocks.paint(state, biome, at),
+                        core: blocks.get(state).face_tiles[0],
                         bottom,
                         top,
-                    }
-                });
-                columns.push(column);
+                    })
+                };
+                columns[cell] = column;
                 continue;
             };
-            let climate = self.data.biomes.data(biome_id);
-            let cold = |y: i32| climate.cold_enough_to_snow(x as i32, y, z as i32, sea);
-            let [skin, core] = field.skin[index];
-            let state = growth
-                .as_mut()
-                .and_then(|growth| growth.skin(registry, [cell_x, cell_z, step], top - 1))
-                .unwrap_or(skin);
-            let mut surface = LodLayer {
-                block: blocks.get(state).in_biome(biome, x, z),
-                core: blocks.get(core).face_tiles[0],
-                bottom: if end {
-                    bottom as f32
-                } else {
-                    f32::NEG_INFINITY
-                },
-                top: top as f32,
-            };
+            let (mut surface, pool) = storey(&mut blocks, &mut growth, slab);
+            if nether {
+                (column.ground, column.water) = (Some(surface), pool);
+                columns[cell] = column;
+                continue;
+            }
+            let top = slab.top;
+            let climate = self.data.biomes.data(biome);
+            let cold = |y: i32| climate.cold_enough_to_snow(at[0], y, at[1], sea);
             let depth = if floods { (sea - top).max(0) } else { 0 };
             let snows = climate.climate.has_precipitation && cold(top);
             if depth > 0 && cold(sea - 1) {
-                let ice = blocks.get(registry.vanilla_default("ice"));
-                surface.block = ice.in_biome(biome, x, z);
+                surface.block = blocks.paint(registry.vanilla_default("ice"), biome, at);
                 surface.top = sea as f32;
             } else if depth > 0 {
-                let water = blocks.get(self.generator.settings.default_fluid);
                 column.water = Some(LodLayer {
-                    block: water.in_biome(biome, x, z),
+                    block: blocks.paint(self.generator.settings.default_fluid, biome, at),
                     core: 0,
                     bottom: surface.top,
-                    top: sea as f32 - 1.0 / 9.0,
+                    top: sea as f32 - SURFACE_DIP,
                 });
             } else if snows {
                 surface.block = blocks.snowy(surface.block);
                 surface.top += 0.125;
             }
             column.ground = Some(surface);
+            let skin = slab.blocks[0];
             let crown = match &mut growth {
-                Some(growth) => growth.over(registry, &wood, [cell_x, cell_z, step], top + depth),
+                Some(growth) => growth.over(registry, &wood, area, top + depth),
                 None if self.features.t.supports_vegetation.contains(skin) => self.canopies
-                    [biome_id.0 as usize]
-                    .get_or_init(|| self.grow_canopy(biome_id))
+                    [biome.0 as usize]
+                    .get_or_init(|| self.grow_canopy(biome))
                     .as_ref()
                     .filter(|canopy| depth <= canopy.water_depth)
                     .and_then(|canopy| canopy.over(cell_x, cell_z, step))
@@ -592,7 +742,7 @@ impl Java263Generator {
                 None => None,
             };
             if let Some((leaves, [low, high])) = crown {
-                let block = blocks.get(leaves).in_biome(biome, x, z);
+                let block = blocks.paint(leaves, biome, at);
                 column.cover = Some(LodLayer {
                     block: if snows { blocks.snowy(block) } else { block },
                     core: 0,
@@ -600,7 +750,7 @@ impl Java263Generator {
                     top: high,
                 });
             }
-            columns.push(column);
+            columns[cell] = column;
             let Some(growth) = growth.as_mut().filter(|_| step <= TRUNK_STEP && inside) else {
                 continue;
             };
@@ -613,9 +763,7 @@ impl Java263Generator {
                         high: [x + 1, trunk.top, z + 1],
                         faces: ALL_FACES,
                     };
-                    let block = blocks.get(trunk.block);
-                    let block = block.in_biome(biome, i64::from(x), i64::from(z));
-                    boxes.push(brick.solid(block, origin));
+                    boxes.push(brick.solid(blocks.paint(trunk.block, biome, [x, z]), origin));
                 }
             }
         }
@@ -626,34 +774,31 @@ impl Java263Generator {
         if end && origin.iter().all(central) {
             buildings.push(self.pillars());
         }
-        for building in buildings {
-            for brick in building.bricks(step) {
-                let [x0, z0] = [0, 1].map(|i| brick.low[2 * i].max(origin[i]) - origin[i]);
-                let [x1, z1] = [0, 1].map(|i| brick.high[2 * i].min(far[i]) - origin[i]);
-                let parts = |low: i32, high: i32| low / grain..(high + grain - 1) / grain;
-                let parts = parts(z0, z1).flat_map(|z| parts(x0, x1).map(move |x| [x, z]));
-                for part in parts {
-                    let [x, z] = [0, 1].map(|i| origin[i] + part[i] * grain);
-                    let [x_end, z_end] = [(x + grain).min(far[0]), (z + grain).min(far[1])];
-                    let Some(brick) = brick.cut([x, z, x_end, z_end]) else {
-                        continue;
-                    };
-                    let [x, y, z] = brick.low;
-                    let biome_id = field.biomes[field.cell(x, z)];
-                    let biome = entries
-                        .entry(biome_id)
-                        .or_insert_with(|| self.biome_entry(biome_id));
-                    let climate = self.data.biomes.data(biome_id);
-                    let block = blocks.get(brick.block);
-                    let mut block = block.in_biome(biome, i64::from(x), i64::from(z));
-                    if climate.climate.has_precipitation
-                        && climate.cold_enough_to_snow(x, y, z, sea)
-                        && y >= sea
-                    {
-                        block = blocks.snowy(block);
-                    }
-                    boxes.push(brick.solid(block, origin));
+        let risen = growth.filter(|_| nether);
+        let risen = risen.map(|growth| plants(&growth.risen(registry, origin, span), step));
+        let buildings = buildings.iter().map(|building| building.bricks(step));
+        for brick in buildings.chain(risen.as_deref()).flatten() {
+            let [x0, z0] = [0, 1].map(|i| brick.low[2 * i].max(origin[i]) - origin[i]);
+            let [x1, z1] = [0, 1].map(|i| brick.high[2 * i].min(far[i]) - origin[i]);
+            let parts = |low: i32, high: i32| low / grain..(high + grain - 1) / grain;
+            let parts = parts(z0, z1).flat_map(|z| parts(x0, x1).map(move |x| [x, z]));
+            for part in parts {
+                let [x, z] = [0, 1].map(|i| origin[i] + part[i] * grain);
+                let [x_end, z_end] = [(x + grain).min(far[0]), (z + grain).min(far[1])];
+                let Some(brick) = brick.cut([x, z, x_end, z_end]) else {
+                    continue;
+                };
+                let [x, y, z] = brick.low;
+                let biome = field.biomes[field.cell(x, z)];
+                let climate = self.data.biomes.data(biome);
+                let mut block = blocks.paint(brick.block, biome, [x, z]);
+                if climate.climate.has_precipitation
+                    && climate.cold_enough_to_snow(x, y, z, sea)
+                    && y >= sea
+                {
+                    block = blocks.snowy(block);
                 }
+                boxes.push(brick.solid(block, origin));
             }
         }
         Ok(LodTile {
@@ -943,6 +1088,98 @@ mod tests {
             let name = format!("minecraft:{}", word("biome"));
             assert_eq!(generator.biome(found).name, name, "{vector}");
         }
+    }
+
+    #[test]
+    fn far_nether_is_the_same_as_the_chunks_when_data_is_present() {
+        const SPAN: i32 = 4;
+        let cache = default_cache_dir();
+        for version in [McVersion::V26_3, McVersion::V26_4] {
+            let id = version.id();
+            let jar = cache.join(id).join(format!("server-{id}.jar"));
+            if !jar.exists() {
+                continue;
+            }
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
+            let generator = data.generator(seed, Dimension::Nether).unwrap();
+            let (mut holes, mut blocks, mut alike, mut faces) = (0, 0, 0, 0);
+            for (cx, cz) in [(-4, 2), (54, 32), (22, 34)] {
+                let corner = [cx * 16, cz * 16];
+                let field = generator.field(corner, SPAN * 16, 1, &[]);
+                let mut chunks = generator.terrain_area(cx, cz, SPAN);
+                for index in 0..SPAN * SPAN * 256 {
+                    let [x, z] = [index % (SPAN * 16), index / (SPAN * 16)];
+                    let chunk = &mut chunks[((z / 16 + 2) * (SPAN + 4) + x / 16 + 2) as usize];
+                    let [x, z] = [corner[0] + x, corner[1] + z];
+                    for y in 32..128 {
+                        let real = chunk.get_block(x, y, z);
+                        let rock = !data.registries.blocks.flags(real).is_air();
+                        holes += usize::from(rock != field.bare(x, y, z).is_some());
+                        blocks += 1;
+                    }
+                    for slab in &field.slabs[field.cell(x, z)] {
+                        for y in [slab.top - 1, slab.bottom].into_iter().filter(|y| *y >= 32) {
+                            alike += usize::from(slab.at(y) == Some(chunk.get_block(x, y, z)));
+                            faces += 1;
+                        }
+                    }
+                }
+            }
+            assert!(holes * 1000 < blocks, "{id}: {holes} of {blocks} blocks");
+            assert!(alike * 100 > faces * 97, "{id}: {alike} of {faces} faces");
+
+            let [cx, cz] = [36, 8];
+            let origin = [cx * 16, cz * 16];
+            let edge = origin.map(|at| at - 32);
+            let field = generator.field(edge, (SPAN + 4) * 16, 1, &[]);
+            let growth = generator.grow(&field, [cx, cz], SPAN, &[], generator.landmarks());
+            let registry = &data.registries.blocks;
+            let glowstone = registry.vanilla_default("glowstone");
+            let mut lamps = growth.risen(registry, origin, SPAN * 16);
+            lamps.retain(|(_, state)| *state == glowstone);
+            let chunks = generator.decorated_area(cx, cz, SPAN);
+            let real = lamps.iter().filter(|([x, y, z], _)| {
+                let [u, v] = [(x >> 4) - cx + 2, (z >> 4) - cz + 2];
+                chunks[(v * (SPAN + 4) + u) as usize].get_block(*x, *y, *z) == glowstone
+            });
+            let real = real.count();
+            assert!(real > 100, "{id}: {real} lamps");
+            assert!(real * 100 > lamps.len() * 95, "{id}: {real} lamps");
+        }
+    }
+
+    #[test]
+    fn light_of_lava_ends_after_fourteen_blocks() {
+        let slab = |top: i32| Slab {
+            bottom: 0,
+            top,
+            blocks: [BlockState(1); 3],
+        };
+        let field = |step: i32| Field {
+            corner: [0, 0],
+            step,
+            side: 20,
+            sea: 32,
+            slabs: (0..400)
+                .map(|i| vec![slab(if i == 0 { 20 } else { 40 })])
+                .collect(),
+            biomes: vec![BiomeId(0); 400],
+        };
+        let light = lava_light(&field(1), 32);
+        assert_eq!(
+            [0, 1, 13, 14].map(|x| light[x]),
+            [Some(46.0), Some(45.0), Some(33.0), None]
+        );
+        assert_eq!(
+            [20, 21, 3 * 20 + 4].map(|at| light[at]),
+            [Some(45.0), Some(44.0), Some(39.0)]
+        );
+        let light = lava_light(&field(4), 32);
+        assert_eq!(
+            [0, 1, 3, 4].map(|x| light[x]),
+            [Some(46.0), Some(44.0), Some(36.0), None]
+        );
     }
 
     #[test]

@@ -382,6 +382,12 @@ impl TerrainGenerator {
         }
     }
 
+    /// What the carvers cut out of a chunk of a dimension height range, whatever blocks are there.
+    pub fn carved(&self, chunk_x: i32, chunk_z: i32, min_y: i32, height: i32) -> CarvingMask {
+        let ctx = self.generation_context_for(min_y, height);
+        self.carving_mask(chunk_x, chunk_z, ctx.min_y, ctx.min_y + ctx.height - 1, ctx)
+    }
+
     /// Everything the carvers of the chunks around cut out of this one, between the given heights
     /// without the protected blocks at the bottom and the top.
     fn carving_mask(

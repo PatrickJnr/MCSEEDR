@@ -222,7 +222,7 @@ impl McseedrApp {
             ui,
             &mut prefs.lod_enabled,
             "Far terrain",
-            "Shows the real landscape of this seed up to the horizon.",
+            "Shows the real landscape of this seed up to the horizon. In the Nether it ends after 768 blocks, where the haze hides it.",
         );
         if prefs.lod_enabled {
             let range = stream::LOD_RANGE_MIN..=LOD_RANGE_MAX;

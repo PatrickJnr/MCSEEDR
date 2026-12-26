@@ -6,6 +6,7 @@ use mcseedr_renderer::{
 
 const CLEAR_AIR: (f32, f32) = (1.0e6, 2.0e6);
 const NEAR_DETAIL: f64 = 128.0;
+const NETHER_RANGE: i32 = 768;
 const PIXELS_PER_CELL: f64 = 8.0;
 const SAMPLE_WEIGHTS: [f64; 7] = [0.0, 1.0, 4.0, 6.0, 4.0, 1.0, 0.0];
 const END_FLASH_LIGHT: [f32; 3] = [172.0 / 255.0, 96.0 / 255.0, 205.0 / 255.0];
@@ -79,13 +80,18 @@ impl McseedrApp {
         Lens::new(self.rig.camera(), self.rig.ortho(), rect)
     }
 
-    fn far_terrain(&self) -> bool {
-        self.prefs.lod_enabled && self.dimension != Dimension::Nether && self.applied_cut.is_none()
+    fn far_terrain(&self) -> Option<i32> {
+        let limit = match self.dimension {
+            Dimension::Nether => NETHER_RANGE,
+            _ => LOD_RANGE_MAX,
+        };
+        let shown = self.prefs.lod_enabled && self.applied_cut.is_none();
+        shown.then(|| self.prefs.lod_range.min(limit))
     }
 
     fn sight(&self) -> f64 {
-        if self.far_terrain() {
-            return f64::from(self.prefs.lod_range);
+        if let Some(range) = self.far_terrain() {
+            return f64::from(range);
         }
         let orbit = if self.rig.mode().at_eye() {
             0.0
@@ -109,7 +115,7 @@ impl McseedrApp {
             eye: camera.eye,
             ahead,
             radius: self.prefs.view_distance,
-            far_range: far.then_some(self.prefs.lod_range),
+            far_range: far,
             far_detail: NEAR_DETAIL,
             max_y: self.applied_cut,
             smooth_lighting: self.prefs.smooth_lighting,
@@ -120,7 +126,8 @@ impl McseedrApp {
             let [x, _, z] = self.rig.now().at;
             view.eye = [x, 80.0 + step * NEAR_DETAIL / 0.7, z];
             let range = (tall * 5.0).clamp(1024.0, f64::from(LOD_RANGE_MAX));
-            view.far_range = far.then_some(range as i32);
+            let nether = self.dimension == Dimension::Nether;
+            view.far_range = far.map(|_| if nether { NETHER_RANGE } else { range as i32 });
         }
         view
     }
@@ -512,7 +519,7 @@ impl McseedrApp {
         self.streamer
             .raycast(origin, dir, reach, self.applied_cut)
             .or_else(|| {
-                let range = if self.far_terrain() {
+                let range = if self.far_terrain().is_some() {
                     self.sight() + orbit
                 } else {
                     0.0
@@ -781,8 +788,9 @@ impl McseedrApp {
             }
             return marks;
         }
+        let open = self.dimension != Dimension::Nether;
         for mark in &mut marks {
-            let ground = self.streamer.surface(mark.x, mark.z);
+            let ground = self.streamer.surface(mark.x, mark.z).filter(|_| open);
             let own = mark.y.unwrap_or(64.0);
             mark.y = Some(ground.map_or(own, |ground| ground.max(own)));
         }

@@ -44,25 +44,27 @@ Finished chunks go to a disk cache, packed with lz4 and limited to 2 GB. `CHUNK_
 
 A stream can be longer than the ring of neighbours is wide. A tile therefore ends its streams 15 blocks from where they start and remembers these places. In the app `streams.rs` lets them run on as soon as the chunks around them are there, and the chunks they reach are drawn again. This part is not stored, because it depends on the chunks that are loaded.
 
-**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It is a set of square tiles of 32 x 32 columns. A column stands for 1 block next to the loaded chunks, and for 2, 4, 8 and up to 1,024 blocks farther out: a tile is split as long as it is closer than 64 times its step.
+**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It is a set of square tiles of 32 x 32 columns. A column stands for 1 block next to the loaded chunks, and for 2, 4, 8 and up to 256 blocks farther out: a tile is split as long as it is closer than 128 times its step.
 
 | Distance | Step | Ground | Trees | Buildings |
 | --- | --- | --- | --- | --- |
-| up to 512 blocks | 1 to 4 | Noise and surface rules of the game, levelled around buildings as in the game | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
-| up to 2 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
-| up to 32 km | 32 to 1,024 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
+| up to 1 km | 1 to 4 | Noise and surface rules of the game, levelled around buildings as in the game | The game's own trees with the seed of the world (`growth.rs`) | Real pieces as plain blocks |
+| up to 4 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
+| up to 32 km | 32 to 256 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
 
-In the End, columns of up to 8 blocks use the grid of the game itself, so the far ground is the real one for about 1 km. The game's own features add the rest:
+In the End, columns of up to 8 blocks use the grid of the game itself, so the far ground is the real one for about 2 km. The game's own features add the rest:
 
 | In the End | Shown up to |
 | --- | --- |
-| Whole chorus plants | 256 blocks |
-| Stems of chorus plants | 512 blocks |
-| Small islands | 1 km |
-| End cities and ships | 2 km |
-| Obsidian pillars of the main island | 4 km |
+| Whole chorus plants | 512 blocks |
+| Stems of chorus plants | 1 km |
+| Small islands | 2 km |
+| End cities and ships | 4 km |
+| Obsidian pillars of the main island | 8 km |
 
-`building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. The map uses the same tiles.
+In the Nether a column has several storeys, so a tile holds one sheet of tops and undersides for each of them. The carving masks of the game cut the caves into the rock. Lava fills everything below its sea level and lights the rock for the 14 blocks above. Fungi, basalt columns, deltas, glowstone and buildings are boxes in this space. The far Nether ends after 768 blocks, where the haze has long hidden it.
+
+`building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. The map uses the same tiles. In the 3D view, pins name the structures within 640 blocks, also where no chunks are loaded.
 
 **Old Java versions and Bedrock** have no generator here. For them the Cubiomes library supplies biomes, structure positions and slime chunks.
 

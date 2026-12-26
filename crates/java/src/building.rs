@@ -1,12 +1,12 @@
 use crate::Java263Generator;
 use crate::growth::{Field, Growth};
-use chunker_data::blocks::BlockState;
+use chunker_data::blocks::{BlockRegistry, BlockState};
 use chunker_worldgen::chunk::HeightmapKind;
 use chunker_worldgen::feature::kinds::Feature;
 use chunker_worldgen::structure::cache::Reference;
 use chunker_worldgen::structure::geom::BoundingBox;
 use chunker_worldgen::structure::registry::StructureRegistry;
-use mcseedr_core::{LodBox, VoxelBlock};
+use mcseedr_core::{Dimension, LodBox, VoxelBlock};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -21,7 +21,9 @@ const SIDES: [[i32; 3]; 6] = [
 const OPEN: u16 = u16::MAX;
 const FILLED: u16 = u16::MAX - 1;
 const SCALES: usize = 4;
+const GRAIN: i32 = 1 << (SCALES - 1);
 const FOOTING: i32 = 3;
+const LEAST: usize = 3;
 const LAND_STEP: i32 = 4;
 const MOST_BUILDINGS: usize = 1024;
 const PILLAR_CHUNKS: i32 = 3;
@@ -103,6 +105,24 @@ impl Voxels {
         }
     }
 
+    fn holding(found: &[([i32; 3], BlockState)]) -> Option<Self> {
+        let mut low = found.first()?.0;
+        let mut high = low;
+        for (at, _) in found {
+            low = std::array::from_fn(|i| low[i].min(at[i]));
+            high = std::array::from_fn(|i| high[i].max(at[i]));
+        }
+        let low = low.map(|at| at.div_euclid(GRAIN) * GRAIN);
+        let size = std::array::from_fn(|i| (high[i] - low[i]) / GRAIN * GRAIN + GRAIN);
+        let mut voxels = Self::new(low, size, 1);
+        for (at, state) in found {
+            if let Some(index) = voxels.index(std::array::from_fn(|i| at[i] - low[i])) {
+                voxels.cells[index] = state.0;
+            }
+        }
+        Some(voxels)
+    }
+
     fn index(&self, at: [i32; 3]) -> Option<usize> {
         let inside = (0..3).all(|axis| (0..self.size[axis]).contains(&at[axis]));
         inside.then(|| ((at[1] * self.size[2] + at[2]) * self.size[0] + at[0]) as usize)
@@ -145,8 +165,7 @@ impl Voxels {
         }
     }
 
-    fn halved(&self) -> Self {
-        const LEAST: usize = 3;
+    fn halved(&self, least: usize) -> Self {
         let mut half = Self::new(self.low, self.size.map(|size| size / 2), self.grain * 2);
         for index in 0..half.cells.len() {
             let corner = half.place(index).map(|at| at * 2);
@@ -156,7 +175,7 @@ impl Voxels {
                 part.map_or(OPEN, |part| self.cells[part])
             });
             let count = |cell: u16| parts.iter().filter(|other| **other == cell).count();
-            if parts.len() - count(OPEN) < LEAST {
+            if parts.len() - count(OPEN) < least {
                 continue;
             }
             let shown = parts.into_iter().filter(|cell| *cell < FILLED);
@@ -219,6 +238,26 @@ impl Voxels {
         }
         bricks
     }
+}
+
+pub(crate) fn whole(registry: &BlockRegistry, state: BlockState) -> bool {
+    let flags = registry.flags(state);
+    let name = registry.name_of(state).path();
+    let panel = ["_pane", "_door", "iron_bars"];
+    flags.is_full_collision()
+        || flags.is_sturdy_up()
+        || flags.is_sturdy_down()
+        || panel.iter().any(|end| name.ends_with(end))
+}
+
+pub(crate) fn plants(found: &[([i32; 3], BlockState)], step: i32) -> Vec<Brick> {
+    let Some(mut voxels) = Voxels::holding(found) else {
+        return Vec::new();
+    };
+    while voxels.grain < step {
+        voxels = voxels.halved(2);
+    }
+    voxels.bricks()
 }
 
 fn hidden(id: &str) -> bool {
@@ -329,16 +368,10 @@ impl Java263Generator {
         let path = registry.block_of(registry.vanilla_default("dirt_path"));
         let mut known = HashMap::new();
         let mut whole = |state: BlockState| {
-            *known.entry(state).or_insert_with(|| {
-                let flags = registry.flags(state);
-                let name = registry.name_of(state).path();
-                let panel = ["_pane", "_door", "iron_bars"];
-                flags.is_full_collision()
-                    || flags.is_sturdy_up()
-                    || flags.is_sturdy_down()
-                    || panel.iter().any(|end| name.ends_with(end))
-            })
+            let known = known.entry(state);
+            *known.or_insert_with(|| whole(registry, state))
         };
+        let nether = self.dimension == Dimension::Nether;
         let mut found: Vec<([i32; 3], BlockState)> = Vec::new();
         let corner = chunk.map(|at| at * 16);
         for index in 0..size * size * 256 {
@@ -346,7 +379,7 @@ impl Java263Generator {
                 corner[0] + index % (size * 16),
                 corner[1] + index / (size * 16),
             ];
-            let ground = field.top(x, z);
+            let ground = field.top(x, z).filter(|_| !nether);
             let from = ground.map_or(self.min_y, |top| top - FOOTING);
             let start = found.len();
             for y in from..=growth.height(HeightmapKind::WorldSurface, x, z) {
@@ -364,25 +397,14 @@ impl Java263Generator {
                 found.truncate(start);
             }
         }
-        let heights = || found.iter().map(|([_, y, _], _)| *y);
-        let (Some(lowest), Some(highest)) = (heights().min(), heights().max()) else {
+        let Some(mut voxels) = Voxels::holding(&found) else {
             return Building::default();
         };
-        const GRAIN: i32 = 1 << (SCALES - 1);
-        let base = lowest.div_euclid(GRAIN) * GRAIN;
-        let tall = (highest - base) / GRAIN * GRAIN + GRAIN;
-        let low = [corner[0], base, corner[1]];
-        let mut voxels = Voxels::new(low, [size * 16, tall, size * 16], 1);
-        for (at, state) in found {
-            if let Some(index) = voxels.index(std::array::from_fn(|i| at[i] - low[i])) {
-                voxels.cells[index] = state.0;
-            }
-        }
         voxels.close();
         let mut scales = [const { Vec::new() }; SCALES];
         for bricks in &mut scales {
             *bricks = voxels.bricks();
-            voxels = voxels.halved();
+            voxels = voxels.halved(LEAST);
         }
         Building { scales }
     }
@@ -454,7 +476,7 @@ mod tests {
             let pole = voxels.index([7, y, 7]).unwrap();
             voxels.cells[pole] = WALL;
         }
-        let half = voxels.halved();
+        let half = voxels.halved(LEAST);
         assert_eq!((half.size, half.grain), ([4; 3], 2));
         let solid = |at: [i32; 3]| half.cells[half.index(at).unwrap()] != OPEN;
         assert!((0..4).all(|x| (0..3).all(|y| solid([x, y, 0]))));

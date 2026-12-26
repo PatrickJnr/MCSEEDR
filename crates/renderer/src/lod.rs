@@ -15,6 +15,7 @@ const RAVINE: f32 = 96.0;
 const SOIL: f32 = 4.0;
 const FULL_TREES: i32 = 4;
 const SEAM: f32 = 0.004;
+const LIT: i32 = 4;
 
 #[derive(Clone, Copy, PartialEq)]
 struct Look {
@@ -55,11 +56,18 @@ impl Look {
             light: [255, glow, kind | KIND_FAR, 0],
         }
     }
+
+    fn lit(mut self, lit: Option<f32>, y: f32) -> Self {
+        let level = lit.map_or(0.0, |lit| (lit - y).clamp(0.0, 15.0));
+        self.light[1] = self.light[1].max(whole_byte(level * 17.0));
+        self
+    }
 }
 
 type Flat = Option<(f32, Look)>;
 
 struct Solid {
+    lit: Option<f32>,
     block: VoxelBlock,
     core: u16,
     skin: f32,
@@ -68,8 +76,9 @@ struct Solid {
 }
 
 impl Solid {
-    fn new(layer: LodLayer, skin: f32) -> Self {
+    fn new(layer: LodLayer, skin: f32, lit: Option<f32>) -> Self {
         Self {
+            lit,
             block: layer.block,
             core: layer.core,
             skin,
@@ -86,11 +95,12 @@ impl Solid {
                     bottom: ground.bottom,
                     ..cover
                 };
-                [Some(Self::new(tree, cover.top - ground.top)), None]
+                let skin = cover.top - ground.top;
+                [Some(Self::new(tree, skin, column.lit)), None]
             }
             (ground, cover) => [
-                ground.map(|ground| Self::new(ground, SOIL)),
-                cover.map(|cover| Self::new(cover, 255.0)),
+                ground.map(|ground| Self::new(ground, SOIL, column.lit)),
+                cover.map(|cover| Self::new(cover, 255.0, column.lit)),
             ],
         }
     }
@@ -100,7 +110,9 @@ struct Wall {
     run: [i32; 4],
     end: i32,
     span: [f32; 2],
+    top: f32,
     exposed: u8,
+    lit: Option<f32>,
     look: Look,
 }
 
@@ -116,8 +128,14 @@ fn whole_byte(value: f32) -> u8 {
 }
 
 impl Shape {
-    fn push(&mut self, look: &Look, face: usize, low: [f32; 3], high: [f32; 3], shade: [u8; 2]) {
-        let [shade_y, shade_z] = shade;
+    fn push(
+        &mut self,
+        look: &Look,
+        face: usize,
+        [low, high]: [[f32; 3]; 2],
+        [shade, depth, lift]: [u8; 3],
+        lit: Option<f32>,
+    ) {
         let wall = face / 2 != UP / 2;
         let vertices = FACES[face].corners.map(|corner| BlockVertex {
             position: std::array::from_fn(|axis| {
@@ -131,11 +149,13 @@ impl Shape {
             color: look.color,
             shade: [
                 unit_byte(FACES[face].shade),
-                shade_y,
-                if wall && corner[1] > 0.5 { 0 } else { shade_z },
+                shade,
+                if wall && corner[1] > 0.5 { lift } else { depth },
                 look.emission,
             ],
-            light: look.light,
+            light: look
+                .lit(lit, if corner[1] > 0.5 { high[1] } else { low[1] })
+                .light,
         });
         self.quads.push((look.layer, self.cell, vertices));
     }
@@ -161,29 +181,32 @@ impl Shape {
             self.push(
                 &look,
                 face,
-                [low[0], y, low[1]],
-                [high[0], y, high[1]],
-                [255, depth],
+                [[low[0], y, low[1]], [high[0], y, high[1]]],
+                [255, depth, depth],
+                None,
             );
         }
     }
 
     fn wall(&mut self, solid: &Solid, part: i32, face: usize, [x, z]: [i32; 2], span: [f32; 3]) {
-        let [low, seen, high] = span;
-        if low >= high {
-            return;
-        }
+        let [low, seen, top] = span;
         let (line, start) = if face < UP { (x, z) } else { (z, x) };
         let mut look = Look::of(&solid.block, face);
         look.tiles[1] = solid.core;
         look.light[3] = whole_byte(solid.skin.clamp(1.0, 254.0));
-        self.walls.push(Wall {
-            run: [part, face as i32, line, start],
-            end: start + 1,
-            span: [low, high],
-            exposed: whole_byte((high - seen).max(1.0)),
-            look,
-        });
+        let bend = solid.lit.map_or(low, |lit| lit.min(top).max(low));
+        let parts = [(part, bend, top, None), (part + LIT, low, bend, solid.lit)];
+        for (part, low, high, lit) in parts.into_iter().filter(|part| part.1 < part.2) {
+            self.walls.push(Wall {
+                run: [part, face as i32, line, start],
+                end: start + 1,
+                span: [low, high],
+                top,
+                exposed: whole_byte((top - seen).max(1.0)),
+                lit,
+                look,
+            });
+        }
     }
 
     fn build_walls(&mut self) {
@@ -193,6 +216,8 @@ impl Shape {
             let joined = next.run[..3] == last.run[..3]
                 && next.run[3] == last.end
                 && next.span == last.span
+                && next.top == last.top
+                && next.lit == last.lit
                 && next.exposed == last.exposed
                 && next.look == last.look;
             if joined {
@@ -214,8 +239,9 @@ impl Shape {
             } else {
                 ([from, base, near], [to, high, far])
             };
-            let shade = [wall.exposed, whole_byte(high - low)];
-            self.push(&wall.look, face as usize, from, to, shade);
+            let [depth, lift] = [low, high].map(|y| whole_byte(wall.top - y));
+            let shade = [wall.exposed, depth, lift];
+            self.push(&wall.look, face as usize, [from, to], shade, wall.lit);
         }
         walls.clear();
         self.walls = walls;
@@ -226,12 +252,105 @@ impl Shape {
         for face in (0..FACES.len()).filter(|face| solid.faces >> face & 1 != 0) {
             let mut look = Look::of(&solid.block, face);
             let shade = if face / 2 == UP / 2 {
-                [255, 0]
+                [255, 0, 0]
             } else {
                 look.light[3] = 254;
-                [height; 2]
+                [height, height, 0]
             };
-            self.push(&look, face, solid.low, solid.high, shade);
+            self.push(&look, face, [solid.low, solid.high], shade, None);
+        }
+    }
+
+    fn sheet(&mut self, tile: &LodTile, sheet: usize, group: i32, split: bool) {
+        let (side, step) = (tile.cells as i32, tile.step);
+        let mut flats = [(); 4].map(|()| vec![None; tile.cells * tile.cells]);
+        for index in 0..side * side {
+            let column = tile.layer(sheet, index % side, index / side);
+            let [ground, cover] = Solid::pair(column, step);
+            let clear = |ground: &&Solid| {
+                let water = column.water;
+                water.is_none_or(|water| water.top - ground.top < CLEAR_WATER)
+            };
+            let look = |solid: &Solid, face: usize, y: f32| {
+                (y, Look::of(&solid.block, face).lit(solid.lit, y))
+            };
+            let flat = |solid: &Solid| look(solid, UP, solid.top);
+            let under = ground.as_ref().filter(|solid| solid.bottom.is_finite());
+            let found = [
+                ground.as_ref().filter(clear).map(flat),
+                column
+                    .water
+                    .map(|water| (water.top, Look::of(&water.block, UP))),
+                cover.as_ref().map(flat),
+                under.map(|solid| look(solid, DOWN, solid.bottom)),
+            ];
+            for (cells, flat) in flats.iter_mut().zip(found) {
+                cells[index as usize] = flat;
+            }
+        }
+        let across = side / group;
+        for cell in 0..across * across {
+            let [left, back] = [cell % across, cell / across].map(|at| at * group);
+            self.cell = cell;
+            for (face, cells) in [UP, UP, UP, DOWN].into_iter().zip(&flats) {
+                self.flats(face, side, [left, back, left + group, back + group], cells);
+            }
+            for index in 0..group * group {
+                let at = [left + index % group, back + index / group];
+                let [x, z] = at;
+                let [ground, cover] = Solid::pair(tile.layer(sheet, x, z), step);
+                let shown = [0, 3].map(|part: usize| flats[part][(z * side + x) as usize]);
+                let ground = ground.filter(|_| shown.iter().any(Option::is_some));
+                for (dx, dz, face) in SIDES {
+                    let (to_x, to_z) = (x + dx, z + dz);
+                    let within = |low: i32, span: i32| {
+                        (low..low + span).contains(&to_x) && (low..low + span).contains(&to_z)
+                    };
+                    let same_cell = (left..left + group).contains(&to_x)
+                        && (back..back + group).contains(&to_z);
+                    let rim = if within(0, side) {
+                        0.0
+                    } else {
+                        self.step * 2.0 + SOIL
+                    };
+                    let apron = if split && !same_cell {
+                        rim.max(RAVINE)
+                    } else {
+                        rim
+                    };
+                    let [next_ground, next_cover] =
+                        Solid::pair(tile.layer(sheet, to_x, to_z), step);
+                    let buried = |solid: &&Solid| {
+                        let mut next = (0..tile.sheets())
+                            .filter_map(|other| tile.layer(other, to_x, to_z).ground);
+                        next.any(|next| next.bottom <= solid.bottom && next.top >= solid.top)
+                    };
+                    let inner = same_cell && next_ground.is_none();
+                    if let Some(solid) = ground.as_ref().filter(|solid| !inner || !buried(solid)) {
+                        let (low, seen) = match &next_ground {
+                            Some(next) => (
+                                solid.bottom.max(next.top.min(solid.top) - apron),
+                                next.top.min(solid.top),
+                            ),
+                            None => (solid.bottom, solid.bottom),
+                        };
+                        self.wall(solid, 0, face, at, [low, seen, solid.top]);
+                        if let Some(next) = &next_ground {
+                            let high = (next.bottom + apron).min(low);
+                            self.wall(solid, 1, face, at, [solid.bottom, solid.bottom, high]);
+                        }
+                    }
+                    if let Some(cover) = &cover {
+                        let blocked = next_cover.filter(|next| next.bottom < cover.top);
+                        let floor = blocked.or(next_ground);
+                        let floor = floor.map_or(cover.bottom, |next| next.top.min(cover.top));
+                        let seen = floor.max(cover.bottom);
+                        let low = (floor - apron).max(cover.bottom);
+                        self.wall(cover, 2, face, at, [low, seen, cover.top]);
+                    }
+                }
+            }
+            self.build_walls();
         }
     }
 }
@@ -247,85 +366,10 @@ pub fn mesh_lod_tile(tile: &LodTile) -> PackedMesh {
         walls: Vec::new(),
         quads: Vec::with_capacity(tile.cells * tile.cells * 2),
     };
-    let mut flats = [(); 4].map(|()| vec![None; tile.cells * tile.cells]);
-    for index in 0..side * side {
-        let column = tile.column(index % side, index / side);
-        let [ground, cover] = Solid::pair(column, step);
-        let clear = |ground: &&Solid| {
-            let water = column.water;
-            water.is_none_or(|water| water.top - ground.top < CLEAR_WATER)
-        };
-        let flat = |solid: &Solid| (solid.top, Look::of(&solid.block, UP));
-        let under = ground.as_ref().filter(|solid| solid.bottom.is_finite());
-        let found = [
-            ground.as_ref().filter(clear).map(flat),
-            column
-                .water
-                .map(|water| (water.top, Look::of(&water.block, UP))),
-            cover.as_ref().map(flat),
-            under.map(|solid| (solid.bottom, Look::of(&solid.block, DOWN))),
-        ];
-        for (cells, flat) in flats.iter_mut().zip(found) {
-            cells[index as usize] = flat;
-        }
+    for sheet in 0..tile.sheets() {
+        shape.sheet(tile, sheet, group, split);
     }
     let across = side / group;
-    for cell in 0..across * across {
-        let [left, back] = [cell % across, cell / across].map(|at| at * group);
-        shape.cell = cell;
-        for (face, cells) in [UP, UP, UP, DOWN].into_iter().zip(&flats) {
-            shape.flats(face, side, [left, back, left + group, back + group], cells);
-        }
-        for index in 0..group * group {
-            let at = [left + index % group, back + index / group];
-            let [x, z] = at;
-            let [ground, cover] = Solid::pair(tile.column(x, z), step);
-            let shown = [0, 3].map(|part: usize| flats[part][(z * side + x) as usize]);
-            let ground = ground.filter(|_| shown.iter().any(Option::is_some));
-            for (dx, dz, face) in SIDES {
-                let (to_x, to_z) = (x + dx, z + dz);
-                let within = |low: i32, span: i32| {
-                    (low..low + span).contains(&to_x) && (low..low + span).contains(&to_z)
-                };
-                let same_cell =
-                    (left..left + group).contains(&to_x) && (back..back + group).contains(&to_z);
-                let rim = if within(0, side) {
-                    0.0
-                } else {
-                    shape.step * 2.0 + SOIL
-                };
-                let apron = if split && !same_cell {
-                    rim.max(RAVINE)
-                } else {
-                    rim
-                };
-                let [next_ground, next_cover] = Solid::pair(tile.column(to_x, to_z), step);
-                if let Some(solid) = &ground {
-                    let (low, seen) = match &next_ground {
-                        Some(next) => (
-                            solid.bottom.max(next.top.min(solid.top) - apron),
-                            next.top.min(solid.top),
-                        ),
-                        None => (solid.bottom, solid.bottom),
-                    };
-                    shape.wall(solid, 0, face, at, [low, seen, solid.top]);
-                    if let Some(next) = &next_ground {
-                        let high = (next.bottom + apron).min(low);
-                        shape.wall(solid, 1, face, at, [solid.bottom, solid.bottom, high]);
-                    }
-                }
-                if let Some(cover) = &cover {
-                    let blocked = next_cover.filter(|next| next.bottom < cover.top);
-                    let floor = blocked.or(next_ground);
-                    let floor = floor.map_or(cover.bottom, |next| next.top.min(cover.top));
-                    let seen = floor.max(cover.bottom);
-                    let low = (floor - apron).max(cover.bottom);
-                    shape.wall(cover, 2, face, at, [low, seen, cover.top]);
-                }
-            }
-        }
-        shape.build_walls();
-    }
     for solid in &tile.boxes {
         if split {
             let [x, z] = [solid.low[0], solid.low[2]].map(|at| at as i32 / CHUNK);
@@ -460,6 +504,56 @@ mod tests {
         assert_eq!(quads(&mesh), first + second);
         assert!((mesh.bounds_min[1] - 40.0).abs() < 1.0);
         assert_eq!(mesh.bounds_max[1], 60.0);
+    }
+
+    #[test]
+    fn caves_have_a_floor_ledges_and_solid_rock() {
+        let floor = |x: i32, _: i32| LodColumn {
+            ground: layer(
+                f32::NEG_INFINITY,
+                if x < 3 { 40.0 } else { 128.0 },
+                VoxelFluid::None,
+            ),
+            ..LodColumn::default()
+        };
+        let ledge = |x: i32, _: i32| LodColumn {
+            ground: layer(60.0, 70.0, VoxelFluid::None).filter(|_| x == 1 || x == 2),
+            ..LodColumn::default()
+        };
+        let mut cave = tile(4, 256, floor);
+        let (tops, cliff, rim) = (2, 1, 6);
+        assert_eq!(quads(&mesh_lod_tile(&cave)), tops + cliff + rim);
+        cave.columns.extend(tile(4, 256, ledge).columns);
+        assert_eq!(cave.sheets(), 2);
+        assert_eq!(cave.layer(1, 2, 0).ground, ledge(2, 0).ground);
+        let (faces, edge, rim_of_ledge) = (2, 1, 2);
+        let ledges = faces + edge + rim_of_ledge;
+        assert_eq!(quads(&mesh_lod_tile(&cave)), tops + cliff + rim + ledges);
+    }
+
+    #[test]
+    fn lava_lights_the_rock_beside_it() {
+        let shore = |x: i32, _: i32| LodColumn {
+            ground: layer(
+                f32::NEG_INFINITY,
+                if x < 2 { 34.0 } else { 60.0 },
+                VoxelFluid::None,
+            ),
+            lit: Some(46.0),
+            ..LodColumn::default()
+        };
+        let mesh = mesh_lod_tile(&tile(4, 1, shore));
+        let light = |y: f32| -> Vec<u8> {
+            let level = mesh.blocks.iter().filter(|corner| corner.position[1] == y);
+            let mut light: Vec<u8> = level.map(|corner| corner.light[1]).collect();
+            light.sort_unstable();
+            light.dedup();
+            light
+        };
+        assert_eq!(
+            [34.0, 46.0, 60.0].map(light),
+            [vec![12 * 17], vec![0], vec![0]]
+        );
     }
 
     #[test]

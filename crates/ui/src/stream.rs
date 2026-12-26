@@ -226,7 +226,11 @@ impl World {
             .generator()?
             .far_tile(x * size, z * size, FAR_CELLS as usize, 1 << level)
             .map_err(|err| format!("{err:#}"))?;
-        let tops = tile.tops().into_iter();
+        let tops = match self.spec.dimension {
+            Dimension::Nether => tile.floors(),
+            _ => tile.tops(),
+        };
+        let tops = tops.into_iter();
         let tops = tops
             .map(|top| top.map_or(i16::MIN, |(top, _)| top.ceil() as i16))
             .collect();

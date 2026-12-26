@@ -1,4 +1,5 @@
 use crate::Java263Generator;
+use crate::building::whole;
 use chunker_data::blocks::{BlockId, BlockRegistry, BlockState};
 use chunker_worldgen::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 use chunker_worldgen::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
@@ -6,6 +7,7 @@ use chunker_worldgen::feature::kinds::Feature;
 use chunker_worldgen::feature::{PlacedFeature, Region, decorate};
 use chunker_worldgen::structure::build::{PieceStates, decorate_step, writable_area};
 use chunker_worldgen::structure::cache::Reference;
+use mcseedr_core::Dimension;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -47,13 +49,58 @@ pub(crate) fn blend(crowns: &[Crown], columns: i32) -> Option<(BlockState, [f32;
     ))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Slab {
+    pub bottom: i32,
+    pub top: i32,
+    pub blocks: [BlockState; 3],
+}
+
+impl Slab {
+    pub fn at(&self, y: i32) -> Option<BlockState> {
+        let part = match y {
+            _ if y == self.top - 1 => 0,
+            _ if y == self.bottom => 2,
+            _ => 1,
+        };
+        (self.bottom..self.top)
+            .contains(&y)
+            .then_some(self.blocks[part])
+    }
+
+    pub fn without(&self, gone: impl Fn(i32) -> bool) -> Vec<Self> {
+        let part = |bottom: i32, top: i32| Self {
+            bottom,
+            top,
+            blocks: [
+                self.at(top - 1).unwrap_or_default(),
+                self.blocks[1],
+                self.at(bottom).unwrap_or_default(),
+            ],
+        };
+        let mut parts = Vec::new();
+        let mut end = None;
+        for y in (self.bottom..self.top).rev() {
+            match (gone(y), end) {
+                (false, None) => end = Some(y + 1),
+                (true, Some(top)) => {
+                    parts.push(part(y + 1, top));
+                    end = None;
+                }
+                _ => {}
+            }
+        }
+        parts.extend(end.map(|top| part(self.bottom, top)));
+        parts
+    }
+}
+
 pub(crate) struct Field {
     pub corner: [i32; 2],
     pub step: i32,
     pub side: i32,
     pub sea: i32,
-    pub ground: Vec<Option<[i32; 2]>>,
-    pub skin: Vec<[BlockState; 2]>,
+    pub slabs: Vec<Vec<Slab>>,
     pub biomes: Vec<BiomeId>,
 }
 
@@ -65,18 +112,12 @@ impl Field {
     }
 
     pub fn top(&self, x: i32, z: i32) -> Option<i32> {
-        self.ground[self.cell(x, z)].map(|[_, top]| top)
+        self.slabs[self.cell(x, z)].first().map(|slab| slab.top)
     }
 
     pub fn bare(&self, x: i32, y: i32, z: i32) -> Option<BlockState> {
-        let cell = self.cell(x, z);
-        let [_, top] = self.ground[cell]?;
-        let [skin, core] = self.skin[cell];
-        match top - y {
-            1 => Some(skin),
-            2.. => Some(core),
-            _ => None,
-        }
+        let slabs = &self.slabs[self.cell(x, z)];
+        slabs.iter().find_map(|slab| slab.at(y))
     }
 }
 
@@ -84,6 +125,7 @@ pub(crate) struct Growth {
     first: [i32; 2],
     side: i32,
     chunks: Vec<ProtoChunk>,
+    before: Vec<ProtoChunk>,
     built: HashSet<[i32; 2]>,
 }
 
@@ -115,13 +157,16 @@ fn stands_out(feature: &Feature) -> bool {
                 | Feature::BasaltColumns(_)
                 | Feature::BasaltPillar
                 | Feature::ChorusPlant
+                | Feature::Delta(_)
                 | Feature::EndIsland
                 | Feature::GlowstoneBlob
                 | Feature::HugeFungus(_)
                 | Feature::Iceberg(_)
+                | Feature::RandomNeighborSpread(_)
                 | Feature::SingleBlockPillar(_)
                 | Feature::Spike(_)
                 | Feature::SteppedColumnCluster(_)
+                | Feature::WeepingVines
         )
 }
 
@@ -193,6 +238,7 @@ impl Growth {
         registry: &BlockRegistry,
         [x, z, step]: [i32; 3],
         y: i32,
+        liquid: bool,
     ) -> Option<BlockState> {
         let mut counts: Vec<(BlockState, i32)> = Vec::new();
         for i in 0..step * step {
@@ -204,7 +250,37 @@ impl Growth {
         }
         let (state, _) = counts.into_iter().max_by_key(|(_, count)| *count)?;
         let flags = registry.flags(state);
-        (!flags.is_air() && !flags.has_fluid()).then_some(state)
+        (!flags.is_air() && (liquid || !flags.has_fluid())).then_some(state)
+    }
+
+    pub fn risen(
+        &self,
+        registry: &BlockRegistry,
+        origin: [i32; 2],
+        span: i32,
+    ) -> Vec<([i32; 3], BlockState)> {
+        let inside = |chunk: &ProtoChunk| {
+            let corner = [chunk.x * 16, chunk.z * 16];
+            (0..2).all(|i| (origin[i] - 15..origin[i] + span).contains(&corner[i]))
+        };
+        let pairs = self.before.iter().zip(&self.chunks);
+        let mut found = Vec::new();
+        for (old, new) in pairs.filter(|(_, new)| inside(new)) {
+            let layers = new.sections.iter().enumerate();
+            let layers = layers.filter(|(_, section)| !section.has_only_air());
+            let levels = layers.flat_map(|(layer, _)| (0..16).map(move |y| layer as i32 * 16 + y));
+            for (y, i) in levels.flat_map(|y| (0..256).map(move |i| (new.min_y + y, i))) {
+                let [x, z] = [new.x * 16 + i % 16, new.z * 16 + i / 16];
+                let [was, state] = [old, new].map(|chunk| chunk.get_block(x, y, z));
+                if state != was {
+                    let gone = registry.flags(was);
+                    if (gone.is_air() || gone.has_fluid()) && whole(registry, state) {
+                        found.push(([x, y, z], state));
+                    }
+                }
+            }
+        }
+        found
     }
 
     pub fn trunks(
@@ -304,16 +380,23 @@ impl Java263Generator {
             biomes: layer.collect::<Vec<_>>().repeat(layers as usize),
         });
         let fluid = self.generator.settings.default_fluid;
+        let nether = self.dimension == Dimension::Nether;
+        let deep = if nether { self.height } else { SHELL };
         for (x, z) in (0..256).map(|i| (cx * 16 + i % 16, cz * 16 + i / 16)) {
-            let cell = field.cell(x, z);
-            let Some([bottom, top]) = field.ground[cell] else {
+            let slabs = &field.slabs[field.cell(x, z)];
+            let Some(top) = slabs.first().map(|slab| slab.top) else {
                 continue;
             };
-            let [skin, core] = field.skin[cell];
-            for y in bottom.max(top - SHELL)..top - 1 {
-                chunk.set_block_raw(x, y, z, core);
+            if nether {
+                for y in self.min_y..field.sea {
+                    chunk.set_block_raw(x, y, z, fluid);
+                }
             }
-            chunk.set_block_raw(x, top - 1, z, skin);
+            for slab in slabs {
+                for y in slab.bottom.max(slab.top - deep)..slab.top {
+                    chunk.set_block_raw(x, y, z, slab.at(y).unwrap_or_default());
+                }
+            }
             for y in (top..field.sea).filter(|y| *y < top + SHELL || *y >= field.sea - 2) {
                 chunk.set_block_raw(x, y, z, fluid);
             }
@@ -366,7 +449,11 @@ impl Java263Generator {
                 }
             }
         }
+        let mut before = Vec::new();
         if !features.is_empty() {
+            if self.dimension == Dimension::Nether {
+                before.clone_from(&chunks);
+            }
             self.each_region(&mut chunks, [cx, cz, size, 1], |region| {
                 decorate(
                     region,
@@ -379,7 +466,29 @@ impl Java263Generator {
             first,
             side,
             chunks,
+            before,
             built,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn caves_cut_a_slab_into_parts() {
+        let [skin, core, under] = [1, 2, 3].map(BlockState);
+        let slab = |bottom, top, blocks| Slab {
+            bottom,
+            top,
+            blocks,
+        };
+        let whole = slab(10, 30, [skin, core, under]);
+        assert_eq!(whole.without(|_| false), [whole]);
+        assert!(whole.without(|_| true).is_empty());
+        let parts = whole.without(|y| (15..20).contains(&y) || y == 29);
+        let upper = slab(20, 29, [core; 3]);
+        assert_eq!(parts, [upper, slab(10, 15, [core, core, under])]);
     }
 }
