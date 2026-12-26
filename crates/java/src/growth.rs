@@ -1,5 +1,5 @@
 use crate::Java263Generator;
-use chunker_data::blocks::{BlockRegistry, BlockState};
+use chunker_data::blocks::{BlockId, BlockRegistry, BlockState};
 use chunker_worldgen::biome::{BiomeId, BiomeResolver, ChunkBiomes};
 use chunker_worldgen::chunk::{ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::feature::kinds::Feature;
@@ -10,12 +10,29 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 const SHELL: i32 = 6;
+const CORE: [f32; 2] = [0.25, 0.75];
+const BUD: [f32; 2] = [0.0625, 0.9375];
+pub(crate) const ALL_FACES: u8 = 0b11_1111;
+const LIMBS: [(&str, [[f32; 2]; 2], u8); 4] = [
+    ("east", [[0.75, 1.0], CORE], 0b11_1100),
+    ("west", [[0.0, 0.25], CORE], 0b11_1100),
+    ("south", [CORE, [0.75, 1.0]], 0b00_1111),
+    ("north", [CORE, [0.0, 0.25]], 0b00_1111),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Crown {
     pub block: BlockState,
     pub bottom: i32,
     pub top: i32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Stalk {
+    pub block: BlockState,
+    pub low: [f32; 3],
+    pub high: [f32; 3],
+    pub faces: u8,
 }
 
 pub(crate) fn blend(crowns: &[Crown], columns: i32) -> Option<(BlockState, [f32; 2])> {
@@ -99,7 +116,6 @@ fn stands_out(feature: &Feature) -> bool {
                 | Feature::BasaltPillar
                 | Feature::ChorusPlant
                 | Feature::EndIsland
-                | Feature::EndSpike(_)
                 | Feature::GlowstoneBlob
                 | Feature::HugeFungus(_)
                 | Feature::Iceberg(_)
@@ -217,18 +233,59 @@ impl Growth {
         }
         trunks
     }
+
+    pub fn stalks(
+        &mut self,
+        registry: &BlockRegistry,
+        [plant, flower]: [BlockId; 2],
+        [x, z]: [i32; 2],
+        floor: i32,
+    ) -> [Vec<Stalk>; 2] {
+        let (mut stems, mut limbs) = (Vec::<Stalk>::new(), Vec::new());
+        for y in floor..=self.height(HeightmapKind::WorldSurface, x, z) {
+            let block = self.block(x, y, z);
+            let kind = registry.block_of(block);
+            let part = |[x, z]: [[f32; 2]; 2], rise: [f32; 2], faces| Stalk {
+                block,
+                low: [x[0], y as f32 + rise[0], z[0]],
+                high: [x[1], y as f32 + rise[1], z[1]],
+                faces,
+            };
+            if kind == flower {
+                limbs.push(part([BUD; 2], BUD, ALL_FACES));
+            }
+            if kind != plant {
+                continue;
+            }
+            let joins = |side: &str| registry.get_property(block, side) == Some("true");
+            let rise = [
+                if joins("down") { 0.0 } else { CORE[0] },
+                if joins("up") { 1.0 } else { CORE[1] },
+            ];
+            let stem = part([CORE; 2], rise, ALL_FACES);
+            match stems.last_mut() {
+                Some(below) if below.high[1] == stem.low[1] => below.high[1] = stem.high[1],
+                _ => stems.push(stem),
+            }
+            let joined = LIMBS.iter().filter(|(side, ..)| joins(side));
+            limbs.extend(joined.map(|(_, area, faces)| part(*area, CORE, *faces)));
+        }
+        [stems, limbs]
+    }
 }
 
 impl Java263Generator {
-    fn landmarks(&self) -> &HashSet<String> {
-        self.landmarks.get_or_init(|| {
-            let steps = self.features.features.steps.iter();
-            steps
-                .flat_map(|step| &step.features)
-                .filter(|placed| any_feature(placed, &stands_out))
-                .filter_map(|placed| placed.id.clone())
-                .collect()
-        })
+    pub(crate) fn named(&self, wanted: &impl Fn(&Feature) -> bool) -> HashSet<String> {
+        let steps = self.features.features.steps.iter();
+        steps
+            .flat_map(|step| &step.features)
+            .filter(|placed| any_feature(placed, wanted))
+            .filter_map(|placed| placed.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn landmarks(&self) -> &HashSet<String> {
+        self.landmarks.get_or_init(|| self.named(&stands_out))
     }
 
     fn bare_chunk(&self, field: &Field, [cx, cz]: [i32; 2]) -> ProtoChunk {
@@ -272,7 +329,7 @@ impl Java263Generator {
         [cx, cz]: [i32; 2],
         size: i32,
         sites: &[Reference],
-        plants: bool,
+        features: &HashSet<String>,
     ) -> Growth {
         let side = size + 4;
         let first = [cx - 2, cz - 2];
@@ -309,13 +366,12 @@ impl Java263Generator {
                 }
             }
         }
-        if plants {
-            let landmarks = self.landmarks();
+        if !features.is_empty() {
             self.each_region(&mut chunks, [cx, cz, size, 1], |region| {
                 decorate(
                     region,
                     |_, _, _, _| {},
-                    Some(&|name| landmarks.contains(name)),
+                    Some(&|name| features.contains(name)),
                 );
             });
         }

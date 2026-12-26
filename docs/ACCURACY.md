@@ -69,9 +69,10 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Far terrain**
 
-- Beyond the loaded chunks only the surface is shown: no caves, chorus plants, grass, flowers or mobs.
+- Beyond the loaded chunks only the surface is shown: no caves, grass, flowers or mobs.
 - For about 512 blocks the trees of the game grow with the seed of the world, but on ground that is not carved and only known every 1 to 4 blocks. In open country nearly all stand where the chunks have them, in dense forests about every second one. Farther away trees stand in the right density only.
 - Villages, temples, monuments, outposts and other buildings are drawn for about 2 km from their real pieces. They are plain blocks without furniture, get coarser with the distance, and sit on the approximate ground. Those below the ground are left out.
+- In the End the far ground is the real one for about 1 km, and chorus plants stand where the chunks have them. From 256 blocks on they are bare stems, from 512 blocks on they are left out.
 
 **Maps of other versions**
 

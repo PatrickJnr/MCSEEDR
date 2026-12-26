@@ -1,11 +1,13 @@
 use crate::Java263Generator;
+use crate::growth::{Field, Growth};
 use chunker_data::blocks::BlockState;
 use chunker_worldgen::chunk::HeightmapKind;
+use chunker_worldgen::feature::kinds::Feature;
 use chunker_worldgen::structure::cache::Reference;
 use chunker_worldgen::structure::geom::BoundingBox;
 use chunker_worldgen::structure::registry::StructureRegistry;
 use mcseedr_core::{LodBox, VoxelBlock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 const SIDES: [[i32; 3]; 6] = [
@@ -22,6 +24,7 @@ const SCALES: usize = 4;
 const FOOTING: i32 = 3;
 const LAND_STEP: i32 = 4;
 const MOST_BUILDINGS: usize = 1024;
+const PILLAR_CHUNKS: i32 = 3;
 const HIDDEN: [&str; 8] = [
     "ancient_city",
     "buried_treasure",
@@ -301,7 +304,27 @@ impl Java263Generator {
             LAND_STEP,
             &sites,
         );
-        let mut growth = self.grow(&field, chunk, size, &sites, false);
+        let growth = self.grow(&field, chunk, size, &sites, &HashSet::new());
+        self.scan(&field, growth, chunk, size)
+    }
+
+    pub(crate) fn pillars(&self) -> Arc<Building> {
+        let build = || {
+            let (chunk, size) = ([-PILLAR_CHUNKS; 2], 2 * PILLAR_CHUNKS);
+            let field = self.field(
+                chunk.map(|at| at * 16 - LAND_STEP),
+                size * 16 / LAND_STEP + 2,
+                LAND_STEP,
+                &[],
+            );
+            let spikes = self.named(&|feature| matches!(feature, Feature::EndSpike(_)));
+            let growth = self.grow(&field, chunk, size, &[], &spikes);
+            Arc::new(self.scan(&field, growth, chunk, size))
+        };
+        self.pillars.get_or_init(build).clone()
+    }
+
+    fn scan(&self, field: &Field, mut growth: Growth, chunk: [i32; 2], size: i32) -> Building {
         let registry = &self.data.registries.blocks;
         let path = registry.block_of(registry.vanilla_default("dirt_path"));
         let mut known = HashMap::new();

@@ -52,6 +52,16 @@ A stream can be longer than the ring of neighbours is wide. A tile therefore end
 | up to 2 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
 | up to 32 km | 32 to 1,024 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
 
+In the End, columns of up to 8 blocks use the grid of the game itself, so the far ground is the real one for about 1 km. The game's own features add the rest:
+
+| In the End | Shown up to |
+| --- | --- |
+| Whole chorus plants | 256 blocks |
+| Stems of chorus plants | 512 blocks |
+| Small islands | 1 km |
+| End cities and ships | 2 km |
+| Obsidian pillars of the main island | 4 km |
+
 `building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. The map uses the same tiles.
 
 **Old Java versions and Bedrock** have no generator here. For them the Cubiomes library supplies biomes, structure positions and slime chunks.

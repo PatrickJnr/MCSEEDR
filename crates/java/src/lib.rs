@@ -1296,6 +1296,7 @@ impl Java263Data {
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
             landmarks: OnceLock::new(),
             buildings: Default::default(),
+            pillars: OnceLock::new(),
             surface,
             estimate,
         })
@@ -1915,6 +1916,7 @@ pub struct Java263Generator {
     canopies: Vec<OnceLock<Option<far::Canopy>>>,
     landmarks: OnceLock<HashSet<String>>,
     buildings: building::Buildings,
+    pillars: OnceLock<Arc<building::Building>>,
     surface: SamplerRef,
     estimate: SamplerRef,
 }

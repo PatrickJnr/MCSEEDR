@@ -1,5 +1,5 @@
 use crate::building::Brick;
-use crate::growth::{Crown, Field, any_feature, blend, grows_trees, sites_near};
+use crate::growth::{ALL_FACES, Crown, Field, any_feature, blend, grows_trees, sites_near};
 use crate::{BiomeEntry, BlockEntry, Java263Generator, describe_block};
 use anyhow::{Result, bail};
 use chunker_data::blocks::BlockState;
@@ -13,19 +13,20 @@ use chunker_worldgen::feature::{PlacedFeature, decorate};
 use chunker_worldgen::structure::cache::{Reference, beardifier};
 use chunker_worldgen::terrain::beardifier::Beardifier;
 use chunker_worldgen::terrain::material::SurfaceQuery;
-use mcseedr_core::{Dimension, LodColumn, LodLayer, LodTile, VoxelBlock};
+use mcseedr_core::{Dimension, LodBox, LodColumn, LodLayer, LodTile, VoxelBlock};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const LEVEL: i32 = 8;
 const CANOPY_CHUNKS: i32 = 4;
 const CANOPY_SIDE: i32 = CANOPY_CHUNKS * 16;
 const CANOPY_GROUND: i32 = 100;
 const CORE_DEPTH: i32 = 7;
 const TOP: usize = 2;
 const GROWN_SPAN: i32 = 160;
+const ISLE_SPAN: i32 = 256;
 const TRUNK_STEP: i32 = 2;
-const ALL_FACES: u8 = 0b11_1111;
+const STALK_STEP: i32 = 4;
+const PILLAR_RING: i32 = 48;
 const BUILT_SPAN: i32 = 512;
 const CROWN_REACH: i32 = 6;
 const CHUNK: i32 = 16;
@@ -79,6 +80,7 @@ struct Lattice<'a> {
     edge: [i32; 2],
     size: [i32; 2],
     spacing: i32,
+    rise: i32,
     min_y: i32,
     levels: usize,
     values: Vec<f32>,
@@ -96,13 +98,13 @@ impl Lattice<'_> {
             min_y,
             z,
             spacing,
-            LEVEL,
+            self.rise,
             spacing,
         )
     }
 
     fn fill(&mut self, ctx: &mut SamplerContext, first: usize, levels: usize) {
-        let volume = self.volume(self.min_y + first as i32 * LEVEL, levels);
+        let volume = self.volume(self.min_y + first as i32 * self.rise, levels);
         let mut values = vec![0.0f32; volume.size()];
         self.density.sample_volume(ctx, &mut values, &volume);
         let columns = self.values.chunks_exact_mut(self.levels);
@@ -118,7 +120,7 @@ impl Lattice<'_> {
             *slot = self.density.sample_value(
                 ctx,
                 self.edge[0] + x * self.spacing,
-                self.min_y + level as i32 * LEVEL,
+                self.min_y + level as i32 * self.rise,
                 self.edge[1] + z * self.spacing,
             );
         }
@@ -260,6 +262,7 @@ impl Java263Generator {
         let floating = self.dimension == Dimension::End;
         let cell = if floating { 8 } else { 4 };
         let spacing = step.max(cell);
+        let rise = if floating && spacing == cell { 4 } else { 8 };
         let edge = min.map(|min| min.div_euclid(cell) * cell);
         let offset = [min[0] - edge[0], min[1] - edge[1]];
         let size = offset.map(|offset| (offset + (side - 1) * step + spacing - 1) / spacing + 1);
@@ -268,8 +271,9 @@ impl Java263Generator {
             edge,
             size,
             spacing,
+            rise,
             min_y,
-            levels: (height / LEVEL + 1) as usize,
+            levels: (height / rise + 1) as usize,
             values: Vec::new(),
         };
         let highest = lattice.levels - 1;
@@ -283,11 +287,11 @@ impl Java263Generator {
             let volume = lattice.volume(0, 1);
             self.estimate.sample_volume(ctx, &mut estimate, &volume);
             for (start, estimate) in start.iter_mut().zip(estimate) {
-                let level = (estimate as i32 - min_y).div_euclid(LEVEL);
+                let level = (estimate as i32 - min_y).div_euclid(rise);
                 *start = level.clamp(0, highest as i32) as usize;
             }
             let sea_level = self.generator.settings.sea_level;
-            lattice.fill(ctx, ((sea_level - min_y) / LEVEL) as usize, 1);
+            lattice.fill(ctx, ((sea_level - min_y) / rise) as usize, 1);
         }
         let mut ground = Vec::with_capacity((side * side) as usize);
         for index in 0..side * side {
@@ -311,10 +315,10 @@ impl Java263Generator {
                 used.map(|(column, part)| part * lattice.value(ctx, *column, level))
                     .sum()
             };
-            let mut at = |level: usize| raw(level) + lift(min_y + level as i32 * LEVEL);
+            let mut at = |level: usize| raw(level) + lift(min_y + level as i32 * rise);
             let mut level = start[column];
             if let Some(reach) = beard.and_then(|beard| beard.affected) {
-                let top = (reach.max_y - min_y).div_euclid(LEVEL) + 1;
+                let top = (reach.max_y - min_y).div_euclid(rise) + 1;
                 level = level.max(top.clamp(0, highest as i32) as usize);
             }
             while level < highest && at(level) > 0.0 {
@@ -330,15 +334,15 @@ impl Java263Generator {
             let gap = (0..level).rev().find(|below| floating && at(*below) <= 0.0);
             let mut crossing = |below: usize| {
                 let (low, high) = (raw(below), raw(below + 1));
-                let base = min_y + below as i32 * LEVEL;
+                let base = min_y + below as i32 * rise;
                 if beard.is_none() {
-                    return base + (low / (low - high) * LEVEL as f32).ceil() as i32;
+                    return base + (low / (low - high) * rise as f32).ceil() as i32;
                 }
-                let solid = |rise: &i32| {
-                    let part = *rise as f32 / LEVEL as f32;
-                    low + (high - low) * part + lift(base + rise) > 0.0
+                let solid = |up: &i32| {
+                    let part = *up as f32 / rise as f32;
+                    low + (high - low) * part + lift(base + up) > 0.0
                 };
-                base + (0..LEVEL).rev().find(solid).map_or(0, |rise| rise + 1)
+                base + (0..rise).rev().find(solid).map_or(0, |up| up + 1)
             };
             let top = if level < highest {
                 crossing(level)
@@ -446,7 +450,8 @@ impl Java263Generator {
             bail!("far tile is outside the supported range");
         }
         let span = cells as i32 * step;
-        let grown = span <= GROWN_SPAN;
+        let end = self.dimension == Dimension::End;
+        let grown = span <= if end { ISLE_SPAN } else { GROWN_SPAN };
         let rim = if grown { CROWN_REACH / step + 1 } else { 1 };
         let side = cells as i32 + 2 * rim;
         let origin = [origin_x as i32, origin_z as i32];
@@ -466,8 +471,9 @@ impl Java263Generator {
             let first = origin.map(|edge| edge >> 4);
             let last = origin.map(|edge| (edge + span - 1) >> 4);
             let size = (last[0] - first[0]).max(last[1] - first[1]) + 1;
-            self.grow(&field, first, size, &sites, true)
+            self.grow(&field, first, size, &sites, self.landmarks())
         });
+        let chorus = [self.features.b.chorus_plant, self.features.b.chorus_flower];
         let stem = self.features.b.mushroom_stem;
         let wood = |state: BlockState| {
             self.features.t.logs.contains(state) || registry.block_of(state) == stem
@@ -490,15 +496,50 @@ impl Java263Generator {
             let biome_id = field.biomes[index];
             biomes.push(biome_id.0);
             let mut column = LodColumn::default();
-            let Some([bottom, top]) = field.ground[index] else {
-                columns.push(column);
-                continue;
-            };
             let biome = entries
                 .entry(biome_id)
                 .or_insert_with(|| self.biome_entry(biome_id));
             let [cell_x, cell_z] = [corner[0] + gx * step, corner[1] + gz * step];
             let [x, z] = [cell_x, cell_z].map(|edge| i64::from(edge + middle(step)));
+            let inside = [gx, gz].iter().all(|at| (rim..side - rim).contains(at));
+            let spots = (0..step * step).map(|i| [cell_x + i % step, cell_z + i / step]);
+            if let Some(growth) = growth
+                .as_mut()
+                .filter(|_| end && inside && step <= STALK_STEP)
+            {
+                let floor = field.ground[index].map_or(self.min_y, |[_, top]| top);
+                for spot in spots.clone() {
+                    let [stems, limbs] = growth.stalks(registry, chorus, spot, floor);
+                    let limbs = limbs.into_iter().filter(|_| step <= TRUNK_STEP);
+                    for stalk in stems.into_iter().chain(limbs) {
+                        let [x, z] = [spot[0] - origin[0], spot[1] - origin[1]];
+                        let at = |[u, y, v]: [f32; 3]| [x as f32 + u, y, z as f32 + v];
+                        let block = blocks.get(stalk.block);
+                        boxes.push(LodBox {
+                            block: block.in_biome(biome, spot[0].into(), spot[1].into()),
+                            low: at(stalk.low),
+                            high: at(stalk.high),
+                            faces: stalk.faces,
+                        });
+                    }
+                }
+            }
+            let Some([bottom, top]) = field.ground[index] else {
+                let isle = growth.as_mut().and_then(|growth| {
+                    growth.over(registry, &wood, [cell_x, cell_z, step], self.min_y)
+                });
+                column.ground = isle.map(|(state, [bottom, top])| {
+                    let block = blocks.get(state);
+                    LodLayer {
+                        block: block.in_biome(biome, x, z),
+                        core: block.face_tiles[0],
+                        bottom,
+                        top,
+                    }
+                });
+                columns.push(column);
+                continue;
+            };
             let climate = self.data.biomes.data(biome_id);
             let cold = |y: i32| climate.cold_enough_to_snow(x as i32, y, z as i32, sea);
             let [skin, core] = field.skin[index];
@@ -509,7 +550,7 @@ impl Java263Generator {
             let mut surface = LodLayer {
                 block: blocks.get(state).in_biome(biome, x, z),
                 core: blocks.get(core).face_tiles[0],
-                bottom: if self.dimension == Dimension::End {
+                bottom: if end {
                     bottom as f32
                 } else {
                     f32::NEG_INFINITY
@@ -556,15 +597,11 @@ impl Java263Generator {
                 });
             }
             columns.push(column);
-            let inside = |at: i32| (rim..side - rim).contains(&at);
-            let Some(growth) = growth
-                .as_mut()
-                .filter(|_| step <= TRUNK_STEP && inside(gx) && inside(gz))
-            else {
+            let Some(growth) = growth.as_mut().filter(|_| step <= TRUNK_STEP && inside) else {
                 continue;
             };
             let roof = crown.map_or(i32::MAX, |(_, [low, _])| low as i32);
-            for (x, z) in (0..step * step).map(|i| (cell_x + i % step, cell_z + i / step)) {
+            for [x, z] in spots {
                 for trunk in growth.trunks(&wood, [x, z], top + depth..roof) {
                     let brick = Brick {
                         block: trunk.block,
@@ -579,16 +616,21 @@ impl Java263Generator {
             }
         }
         let grain = if grown { CHUNK } else { span };
-        let end = origin.map(|edge| edge + span);
-        for site in &sites {
-            for brick in self.building(site).bricks(step) {
+        let far = origin.map(|edge| edge + span);
+        let mut buildings: Vec<_> = sites.iter().map(|site| self.building(site)).collect();
+        let central = |edge: &i32| (-PILLAR_RING - span..PILLAR_RING).contains(edge);
+        if end && origin.iter().all(central) {
+            buildings.push(self.pillars());
+        }
+        for building in buildings {
+            for brick in building.bricks(step) {
                 let [x0, z0] = [0, 1].map(|i| brick.low[2 * i].max(origin[i]) - origin[i]);
-                let [x1, z1] = [0, 1].map(|i| brick.high[2 * i].min(end[i]) - origin[i]);
+                let [x1, z1] = [0, 1].map(|i| brick.high[2 * i].min(far[i]) - origin[i]);
                 let parts = |low: i32, high: i32| low / grain..(high + grain - 1) / grain;
                 let parts = parts(z0, z1).flat_map(|z| parts(x0, x1).map(move |x| [x, z]));
                 for part in parts {
                     let [x, z] = [0, 1].map(|i| origin[i] + part[i] * grain);
-                    let [x_end, z_end] = [(x + grain).min(end[0]), (z + grain).min(end[1])];
+                    let [x_end, z_end] = [(x + grain).min(far[0]), (z + grain).min(far[1])];
                     let Some(brick) = brick.cut([x, z, x_end, z_end]) else {
                         continue;
                     };
@@ -769,6 +811,58 @@ mod tests {
             roofs > 200 && same * 10 > roofs * 8,
             "{same} of {roofs} roofs"
         );
+    }
+
+    #[test]
+    fn far_end_is_the_same_as_the_chunks_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.exists() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::End).unwrap();
+        let known = &generator.features.b;
+        let chorus = [known.chorus_plant, known.chorus_flower];
+        let compare = |cx: i32, cz: i32, span: i32| {
+            let corner = [cx, cz].map(|at| i64::from(at) * 16);
+            let tile = generator.far_tile(corner[0], corner[1], span as usize * 16, 1);
+            let mut chunks = generator.decorated_area(cx, cz, span);
+            let mut tops = Vec::new();
+            let mut plants = HashSet::new();
+            for (x, z) in (0..span * span * 256).map(|i| (i % (span * 16), i / (span * 16))) {
+                let chunk = &mut chunks[((z / 16 + 2) * (span + 4) + x / 16 + 2) as usize];
+                let [u, v] = [chunk.x * 16 + x % 16, chunk.z * 16 + z % 16];
+                let top = chunk.height_at(HeightmapKind::WorldSurface, u, v);
+                for y in 0..=top {
+                    let block = data.registries.blocks.block_of(chunk.get_block(u, y, v));
+                    if chorus.contains(&block) {
+                        plants.insert([x, y, z]);
+                    }
+                }
+                tops.push((top >= 0).then_some(top as f32 + 1.0));
+            }
+            (tile.unwrap(), tops, plants)
+        };
+        let (tile, _, plants) = compare(64, -34, 4);
+        let mut far = HashSet::new();
+        for part in &tile.boxes {
+            let [wide, _, deep] = std::array::from_fn(|axis| part.high[axis] - part.low[axis]);
+            if [wide, deep] == [0.5; 2] || [wide, deep] == [0.875; 2] {
+                let [x, low, z] = part.low.map(|at| at.floor() as i32);
+                far.extend((low..part.high[1].ceil() as i32).map(|y| [x, y, z]));
+            }
+        }
+        assert!(plants.len() > 500, "{}", plants.len());
+        assert_eq!(far, plants);
+        let (tile, tops, _) = compare(-3, -3, 6);
+        let high = tile.tops().into_iter().map(|top| top.map(|(top, _)| top));
+        let same = high.zip(&tops).filter(|(far, near)| far == *near).count();
+        let pillars = tops.iter().flatten().filter(|top| **top > 75.0).count();
+        assert!(pillars > 200, "{pillars}");
+        assert!(same * 100 > tops.len() * 99, "{same} of {}", tops.len());
     }
 
     #[test]
