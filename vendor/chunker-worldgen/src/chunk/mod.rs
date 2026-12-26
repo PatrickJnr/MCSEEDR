@@ -223,7 +223,7 @@ pub struct BlockEnv {
     pub blocks: Arc<BlockRegistry>,
     /// `#minecraft:blocks_motion_in_heightmap`.
     pub motion_blocking: StateSet,
-    /// `#minecraft:blocks_motion_in_heightmap_no_leaves`.
+    /// `#minecraft:blocks_motion_in_heightmap_no_leaves` and all fluids.
     pub motion_blocking_no_leaves: StateSet,
 }
 

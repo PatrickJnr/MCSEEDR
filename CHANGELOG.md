@@ -13,6 +13,8 @@
 - The Nether and End of Java 1.18.2 have the right terrain and biomes.
 - Water and lava flow from springs, aquifers and cliffs.
 - Mobs that belong to structures, spawners, chests with loot, signs and banners.
+- The animals that the game adds to new chunks, from sheep to striders with their riders: the same kinds in the same places, with the young, colours and gear of each version.
+- Sheep, cats and other animals of villages in Java 1.18.2 to 1.21.1 have different colours, not all the same.
 - The landscape of the seed continues for up to 32 km, with real terrain and trees.
 - Chunks are cached on disk, up to 2 GB.
 

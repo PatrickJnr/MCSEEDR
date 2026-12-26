@@ -65,7 +65,7 @@ def libraries_for(version, folder):
     return parts or unpack_libraries(official_bundle(version, folder), folder)
 
 
-def write_tables(version, out, java):
+def write_tables(version, out, java, part):
     names = user_dir() / "mappings" / version / "client-mappings.txt"
     with tempfile.TemporaryDirectory(prefix="mcseedr-tables-") as scratch:
         folder = Path(scratch)
@@ -74,9 +74,8 @@ def write_tables(version, out, java):
         source = ROOT / "tools" / "tables" / "BlockTables.java"
         compiler = str(Path(java).with_name("javac")) if Path(java).parent != Path(".") else "javac"
         subprocess.run([compiler, "-nowarn", "-d", scratch, str(source)], check=True)
-        command = [java, "-cp", path, "tables.BlockTables", str(out)]
-        if not version.startswith("26."):
-            command.append(str(names))
+        clear = "-" if version.startswith("26.") else str(names)
+        command = [java, "-cp", path, "tables.BlockTables", str(out), clear, part]
         done = subprocess.run(command, cwd=scratch, capture_output=True, text=True)
         if done.returncode or "done" not in done.stdout:
             print(done.stdout, done.stderr, file=sys.stderr)
@@ -89,10 +88,11 @@ def main():
     parser.add_argument("--java", default="java", help="java of a JDK, 25 or newer")
     parser.add_argument("--out", type=Path, help="write below this folder and leave the repository alone")
     options = parser.parse_args()
-    versions = options.versions or sorted((path.name for path in DATA.iterdir() if path.name not in UPSTREAM), key=number)
+    versions = options.versions or sorted((path.name for path in DATA.iterdir()), key=number)
     for version in versions:
         folder = (options.out or DATA) / version
-        write_tables(version, folder.resolve(), shutil.which(options.java) or options.java)
+        part = "spawns" if version in UPSTREAM else "all"
+        write_tables(version, folder.resolve(), shutil.which(options.java) or options.java, part)
         print(f"{version}: {folder}")
 
 

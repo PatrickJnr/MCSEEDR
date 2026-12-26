@@ -1,20 +1,22 @@
-//! `Mob.finalizeSpawn` for the mobs structures place (`EntitySpawnReason.STRUCTURE`) and the jockeys
-//! they bring along. Entities are NBT compounds, changed the way the vanilla setters change the
-//! saved data; the server fills in every default when it loads the chunk.
+//! `Mob.finalizeSpawn` for the mobs structures place (`EntitySpawnReason.STRUCTURE`), the animals of
+//! new chunks (`animals`) and the jockeys they bring along. Entities are NBT compounds, changed the
+//! way the vanilla setters change the saved data, with the keys of the latest version; the server
+//! fills in every default when it loads the chunk.
 //!
 //! `finalizeSpawn` draws from the region random (`level.getRandom()`), so the calls have to happen in
 //! vanilla's order for everything that uses that random later in the chunk. A few values come from
 //! the entity's own random instead (`Zombie.handleAttributes`): vanilla seeds that one from the clock,
 //! so here it is seeded from the entity position.
 
+mod animals;
 mod enchant;
 mod variant;
 
 use std::sync::Arc;
 
 use anyhow::Result;
-use chunker_data::Identifier;
 use chunker_data::entities::EntityTables;
+use chunker_data::{Identifier, McVersion};
 use chunker_nbt::{Compound, List, Tag};
 use serde_json::Value;
 
@@ -26,6 +28,7 @@ use crate::random::{AnyRandom, LegacyRandom, RandomSource};
 use crate::registry::WorldgenRegistries;
 use crate::structure::geom::BlockPos;
 
+pub use animals::spawn_original_mobs;
 pub use variant::SpawnContext;
 
 /// `Difficulty`.
@@ -215,13 +218,22 @@ pub struct MobData {
     chicken: variant::Variants,
     cat: variant::Variants,
     zombie_nautilus: variant::Variants,
+    wolf: variant::Variants,
+    frog: variant::Variants,
     cow_sound: variant::RandomRegistry,
     pig_sound: variant::RandomRegistry,
     chicken_sound: variant::RandomRegistry,
     cat_sound: variant::RandomRegistry,
+    wolf_sound: variant::RandomRegistry,
     warm_farm_animals: BiomeSet,
     cold_farm_animals: BiomeSet,
     more_frequent_drowned: BiomeSet,
+    warm_frogs: BiomeSet,
+    cold_frogs: BiomeSet,
+    snow_foxes: BiomeSet,
+    white_rabbits: BiomeSet,
+    gold_rabbits: BiomeSet,
+    animals: animals::Animals,
 }
 
 impl MobData {
@@ -233,6 +245,20 @@ impl MobData {
     pub fn load(reg: &WorldgenRegistries, biomes: &BiomeRegistry) -> Result<Self> {
         let parser = Parser::new(reg, biomes);
         let tag = |t: &str| parser.biome_set(&Value::String(format!("#minecraft:{t}")));
+        // Before the biome tags, a property of the biome decided.
+        let those_with = |key: &str, value: &str| {
+            let ids = (0..biomes.len()).map(|i| BiomeId(i as u16));
+            let ids = ids.filter(|&id| biomes.data(id).json[key] == value);
+            parser.biome_set(&ids.map(|id| Value::from(biomes.name(id).as_str())).collect())
+        };
+        let version = reg.version();
+        let snowy = |t: &str| {
+            if version >= McVersion::V1_19_4 {
+                tag(t)
+            } else {
+                those_with("precipitation", "snow")
+            }
+        };
         Ok(Self {
             tables: EntityTables::for_version(reg.blocks.version),
             enchantments: enchant::Enchantments::load(reg)?,
@@ -241,24 +267,51 @@ impl MobData {
             chicken: variant::Variants::load(reg, biomes, "chicken_variant")?,
             cat: variant::Variants::load(reg, biomes, "cat_variant")?,
             zombie_nautilus: variant::Variants::load(reg, biomes, "zombie_nautilus_variant")?,
+            wolf: variant::Variants::load(reg, biomes, "wolf_variant")?,
+            frog: variant::Variants::load(reg, biomes, "frog_variant")?,
             cow_sound: variant::RandomRegistry::load(reg, "cow_sound_variant"),
             pig_sound: variant::RandomRegistry::load(reg, "pig_sound_variant"),
             chicken_sound: variant::RandomRegistry::load(reg, "chicken_sound_variant"),
             cat_sound: variant::RandomRegistry::load(reg, "cat_sound_variant"),
+            wolf_sound: variant::RandomRegistry::load(reg, "wolf_sound_variant"),
             warm_farm_animals: tag("spawns_warm_variant_farm_animals")?,
             cold_farm_animals: tag("spawns_cold_variant_farm_animals")?,
             more_frequent_drowned: tag("more_frequent_drowned_spawns")?,
+            warm_frogs: tag("spawns_warm_variant_frogs")?,
+            cold_frogs: tag("spawns_cold_variant_frogs")?,
+            snow_foxes: snowy("spawns_snow_foxes")?,
+            white_rabbits: snowy("spawns_white_rabbits")?,
+            gold_rabbits: if version >= McVersion::V1_19_4 {
+                tag("spawns_gold_rabbits")?
+            } else if version >= McVersion::V1_19 {
+                tag("only_allows_snow_and_gold_rabbits")?
+            } else {
+                those_with("category", "desert")?
+            },
+            animals: animals::Animals::load(reg, biomes)?,
         })
     }
 }
 
-/// `EntitySpawnReason`, as far as structures use it.
+/// `EntitySpawnReason`, as far as world generation uses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpawnReason {
     Structure,
+    ChunkGeneration,
     Jockey,
 }
 
+/// `SpawnGroupData` of a pack of animals.
+#[derive(Default)]
+pub struct Group {
+    size: i32,
+    /// What the whole pack shares: the colour of horses and llamas, the kind of rabbits, wolves and
+    /// foxes.
+    look: Option<Tag>,
+}
+
+/// `AgeableMobGroupData.DEFAULT_BABY_SPAWN_CHANCE`.
+const BABIES: f32 = 0.05;
 const RANDOM_SPAWN_BONUS: &str = "minecraft:random_spawn_bonus";
 const FOLLOW_RANGE: &str = "minecraft:follow_range";
 
@@ -506,6 +559,7 @@ struct Spawn<'r, 'a> {
     data: &'r MobData,
     difficulty: DifficultyInstance,
     reason: SpawnReason,
+    group: Group,
     /// The jockey vehicle created during this call (`level.addFreshEntity` inside `finalizeSpawn`).
     vehicle: Option<Compound>,
 }
@@ -522,13 +576,18 @@ fn entity_pos(tag: &Compound) -> (f64, f64, f64) {
 
 /// `finalizeSpawn` for `tag` (`reason` is `STRUCTURE`), then `addFreshEntityWithPassengers`.
 pub fn spawn_mob(region: &mut Region, tag: Compound) {
-    let finalized = finalize_spawn(region, tag, SpawnReason::Structure);
-    let (x, _, z) = entity_pos(&finalized);
-    region.add_entity(math::floor(x), math::floor(z), finalized);
+    let finalized = finalize_spawn(region, tag, SpawnReason::Structure, &mut Group::default());
+    add_with_passengers(region, finalized);
+}
+
+/// `addFreshEntityWithPassengers`.
+fn add_with_passengers(region: &mut Region, tag: Compound) {
+    let (x, _, z) = entity_pos(&tag);
+    region.add_entity(math::floor(x), math::floor(z), tag);
 }
 
 /// Runs `finalizeSpawn` and returns the entity to add: the mob, or the vehicle it rides.
-pub fn finalize_spawn(region: &mut Region, tag: Compound, reason: SpawnReason) -> Compound {
+fn finalize_spawn(region: &mut Region, tag: Compound, reason: SpawnReason, group: &mut Group) -> Compound {
     let env = region.env;
     let data = env.mobs();
     let mut mob = Mob::new(tag);
@@ -541,9 +600,11 @@ pub fn finalize_spawn(region: &mut Region, tag: Compound, reason: SpawnReason) -
         region,
         data,
         reason,
+        group: std::mem::take(group),
         vehicle: None,
     };
     spawn.finalize(&mut mob);
+    *group = spawn.group;
     match spawn.vehicle {
         Some(v) => v,
         None => mob.tag,
@@ -567,9 +628,9 @@ impl Spawn<'_, '_> {
             }
             "minecraft:zombie_villager" => {
                 self.villager_type(mob);
-                self.zombie(mob);
+                self.zombie(mob, None);
             }
-            "minecraft:zombie" | "minecraft:husk" => self.zombie(mob),
+            "minecraft:zombie" | "minecraft:husk" => self.zombie(mob, None),
             "minecraft:drowned" => self.drowned(mob),
             "minecraft:piglin" => self.piglin(mob),
             "minecraft:piglin_brute" => {
@@ -590,31 +651,125 @@ impl Spawn<'_, '_> {
             "minecraft:cow" => self.farm_animal(mob, |d| (&d.cow, &d.cow_sound)),
             "minecraft:pig" => self.farm_animal(mob, |d| (&d.pig, &d.pig_sound)),
             "minecraft:chicken" => self.farm_animal(mob, |d| (&d.chicken, &d.chicken_sound)),
+            "minecraft:cat" if self.version() < McVersion::V1_21_5 => {
+                self.mob_base(mob);
+                self.old_cat(mob);
+            }
             "minecraft:cat" => {
                 self.mob_base(mob);
                 let data = self.data;
                 self.variant(mob, &data.cat);
-                if let Some(s) = data.cat_sound.pick(self.random()) {
-                    mob.set("sound_variant", s.as_str());
-                }
+                self.sound_variant(mob, &data.cat_sound);
             }
             "minecraft:sheep" => {
                 let biome = self.biome(mob.block_pos());
                 let color = self.sheep_color(biome);
                 mob.set("Color", color);
-                self.mob_base(mob);
+                self.ageable(mob, Some(BABIES));
             }
             "minecraft:horse" => {
-                let variant = self.random().next_int_bounded(7);
+                let variant = self.shared_number(|random| random.next_int_bounded(7));
                 let markings = self.random().next_int_bounded(5);
                 mob.set("Variant", variant & 0xFF | markings << 8 & 0xFF00);
                 self.horse_attributes(mob);
-                self.mob_base(mob);
+                self.ageable(mob, Some(BABIES));
+            }
+            "minecraft:donkey" => {
+                self.horse_health(mob);
+                self.ageable(mob, Some(0.2));
+            }
+            "minecraft:llama" => {
+                let strongest = if self.random().next_float() < 0.04 { 5 } else { 3 };
+                let strength = 1 + self.random().next_int_bounded(strongest);
+                mob.set("Strength", strength);
+                let variant = self.shared_number(|random| random.next_int_bounded(4));
+                mob.set("Variant", variant);
+                self.horse_health(mob);
+                self.ageable(mob, Some(BABIES));
             }
             "minecraft:camel" => {
                 mob.set("LastPoseTick", 0i64.max(self.region.env.spawn.game_time - 52 - 1));
-                self.mob_base(mob);
+                self.ageable(mob, Some(0.2));
             }
+            "minecraft:wolf" => self.wolf(mob),
+            "minecraft:fox" => self.fox(mob),
+            "minecraft:rabbit" => {
+                let biome = self.biome(mob.block_pos());
+                let roll = self.random().next_int_bounded(100);
+                let own = if self.data.white_rabbits.contains(biome) {
+                    if roll < 80 { 1 } else { 3 }
+                } else if self.data.gold_rabbits.contains(biome) {
+                    4
+                } else if roll < 50 {
+                    0
+                } else if roll < 90 {
+                    5
+                } else {
+                    2
+                };
+                let kind = self.shared_number(|_| own);
+                mob.set("RabbitType", kind);
+                self.ageable(mob, Some(1.0));
+            }
+            "minecraft:goat" => {
+                // `GoatAi.TIME_BETWEEN_LONG_JUMPS` and `TIME_BETWEEN_RAMS`.
+                let jump = self.random().next_int_between_inclusive(600, 1200);
+                mob.set_memory("minecraft:long_jump_cooldown_ticks", jump, None);
+                let ram = self.random().next_int_between_inclusive(600, 6000);
+                mob.set_memory("minecraft:ram_cooldown_ticks", ram, None);
+                let screams = self.random().next_double() < 0.02;
+                mob.set("IsScreamingGoat", screams);
+                if self.version() >= McVersion::V1_19 && self.random().next_float() < 0.1 {
+                    let left = self.random().next_bool();
+                    mob.set(if left { "HasLeftHorn" } else { "HasRightHorn" }, false);
+                }
+                self.ageable(mob, Some(BABIES));
+            }
+            "minecraft:panda" => {
+                for key in ["MainGene", "HiddenGene"] {
+                    let gene = match self.random().next_int_bounded(16) {
+                        0 => "lazy",
+                        1 => "worried",
+                        2 => "playful",
+                        4 => "aggressive",
+                        3 | 5..=8 => "weak",
+                        9 | 10 => "brown",
+                        _ => "normal",
+                    };
+                    mob.set(key, gene);
+                }
+                self.ageable(mob, Some(0.2));
+            }
+            "minecraft:parrot" => {
+                let variant = self.random().next_int_bounded(5);
+                mob.set("Variant", variant);
+                self.ageable(mob, None);
+            }
+            "minecraft:frog" => {
+                let data = self.data;
+                if self.version() >= McVersion::V1_21_5 {
+                    self.variant(mob, &data.frog);
+                } else {
+                    let biome = self.biome(mob.block_pos());
+                    let variant = if data.cold_frogs.contains(biome) {
+                        "minecraft:cold"
+                    } else if data.warm_frogs.contains(biome) {
+                        "minecraft:warm"
+                    } else {
+                        "minecraft:temperate"
+                    };
+                    mob.set("variant", variant);
+                }
+                // `FrogAi.TIME_BETWEEN_LONG_JUMPS`.
+                let jump = self.random().next_int_between_inclusive(100, 140);
+                mob.set_memory("minecraft:long_jump_cooldown_ticks", jump, None);
+                self.ageable(mob, Some(BABIES));
+            }
+            "minecraft:polar_bear" => self.ageable(mob, Some(1.0)),
+            "minecraft:mooshroom" | "minecraft:armadillo" | "minecraft:turtle" => {
+                self.ageable(mob, Some(BABIES))
+            }
+            "minecraft:strider" => self.strider(mob),
             "minecraft:zombie_nautilus" => {
                 let data = self.data;
                 self.variant(mob, &data.zombie_nautilus);
@@ -656,9 +811,123 @@ impl Spawn<'_, '_> {
         mob.set("LeftHanded", left);
     }
 
-    /// `VillagerDataHolder.finalizeVillagerType`.
+    /// `AgeableMob.finalizeSpawn`: a roll for a baby, for everyone but the first of a pack. `babies` is
+    /// `getBabySpawnChance`, `None` for packs that do not roll.
+    fn ageable(&mut self, mob: &mut Mob, babies: Option<f32>) {
+        if let Some(chance) = babies
+            && self.group.size > 0
+            && self.random().next_float() <= chance
+        {
+            mob.set_age(-24000);
+        }
+        self.group.size += 1;
+        self.mob_base(mob);
+    }
+
+    fn version(&self) -> McVersion {
+        self.region.env.version
+    }
+
+    /// The number a pack shares, rolled for its first member.
+    fn shared_number(&mut self, roll: impl FnOnce(&mut AnyRandom) -> i32) -> i32 {
+        if let Some(Tag::Int(v)) = self.group.look {
+            return v;
+        }
+        let number = roll(self.random());
+        self.group.look = Some(Tag::Int(number));
+        number
+    }
+
+    /// `Wolf.finalizeSpawn`: until 1.20.4 an animal like any other, then a pack of one variant.
+    fn wolf(&mut self, mob: &mut Mob) {
+        if self.version() < McVersion::V1_20_6 {
+            return self.ageable(mob, Some(BABIES));
+        }
+        let data = self.data;
+        match self.group.look.clone() {
+            Some(look) => mob.set("variant", look),
+            None => {
+                self.variant(mob, &data.wolf);
+                self.group.look = mob.tag.get("variant").cloned();
+            }
+        }
+        self.sound_variant(mob, &data.wolf_sound);
+        self.ageable(mob, None);
+    }
+
+    /// `Fox.finalizeSpawn`: from the third on, the foxes of a pack are babies.
+    fn fox(&mut self, mob: &mut Mob) {
+        let biome = self.biome(mob.block_pos());
+        let snow = self.data.snow_foxes.contains(biome);
+        let own = || Tag::from(if snow { "snow" } else { "red" });
+        let kind = self.group.look.get_or_insert_with(own).clone();
+        mob.set("Type", kind);
+        if self.group.size >= 2 {
+            mob.set_age(-24000);
+        }
+        if self.random().next_float() < 0.2 {
+            let roll = self.random().next_float();
+            let id = if roll < 0.05 {
+                "minecraft:emerald"
+            } else if roll < 0.2 {
+                "minecraft:egg"
+            } else if roll < 0.4 {
+                if self.random().next_bool() {
+                    "minecraft:rabbit_foot"
+                } else {
+                    "minecraft:rabbit_hide"
+                }
+            } else if roll < 0.6 {
+                "minecraft:wheat"
+            } else if roll < 0.8 {
+                "minecraft:leather"
+            } else {
+                "minecraft:feather"
+            };
+            mob.set_slot("mainhand", item(id));
+        }
+        self.ageable(mob, None);
+    }
+
+    /// `Strider.finalizeSpawn`: a zombified piglin on top, or a young strider, or nobody. The pack
+    /// starts anew with every strider, so there is never a roll for a baby.
+    fn strider(&mut self, mob: &mut Mob) {
+        let mut rider = None;
+        if !mob.is_baby() {
+            if self.random().next_int_bounded(30) == 0 {
+                let baby = self.random().next_float() < 0.05;
+                let mut piglin = beside("minecraft:zombified_piglin", mob);
+                self.zombie(&mut piglin, Some(baby));
+                piglin.set_slot("mainhand", item("minecraft:warped_fungus_on_a_stick"));
+                mob.set_slot("saddle", item("minecraft:saddle"));
+                rider = Some(piglin);
+            } else if self.random().next_int_bounded(10) == 0 {
+                let mut young = beside("minecraft:strider", mob);
+                young.set_age(-24000);
+                self.group = Group::default();
+                self.finalize(&mut young);
+                rider = Some(young);
+            }
+        }
+        if let Some(rider) = rider {
+            let mut passengers = List::new();
+            passengers.push(rider.tag);
+            mob.set("Passengers", passengers);
+        }
+        self.group = Group::default();
+        self.ageable(mob, None);
+    }
+
+    /// `VillagerDataHolder.finalizeVillagerType`. Until 1.21.11 villagers keep the type of their
+    /// template, in 1.21.9 and 1.21.10 also the zombies among them.
     fn villager_type(&mut self, mob: &mut Mob) {
-        if mob.flag("VillagerDataFinalized") {
+        let version = self.version();
+        let keeps = if mob.is("minecraft:villager") {
+            version < McVersion::V26_1
+        } else {
+            version == McVersion::V1_21_9 || version == McVersion::V1_21_10
+        };
+        if keeps || mob.flag("VillagerDataFinalized") {
             return;
         }
         let biome = self.biome(mob.block_pos());
@@ -669,7 +938,7 @@ impl Spawn<'_, '_> {
         mob.set("VillagerDataFinalized", true);
     }
 
-    /// `Cow`/`Pig`/`Chicken.finalizeSpawn`: variant, sound variant, then the `Mob` part.
+    /// `Cow`/`Pig`/`Chicken.finalizeSpawn`: variant, sound variant, then the common part.
     fn farm_animal(
         &mut self,
         mob: &mut Mob,
@@ -678,35 +947,78 @@ impl Spawn<'_, '_> {
         let data = self.data;
         let (variants, sounds) = registries(data);
         self.variant(mob, variants);
-        if let Some(s) = sounds.pick(self.random()) {
+        self.sound_variant(mob, sounds);
+        self.ageable(mob, Some(BABIES));
+    }
+
+    /// Runs `pick` with the random that chooses variants: the region's, before 1.21.6 the entity's own.
+    fn choose<T>(&mut self, mob: &Mob, pick: impl FnOnce(&mut Self, &mut dyn RandomSource) -> T) -> T {
+        if self.version() < McVersion::V1_21_6 {
+            let mut own = entity_random(self.region.env.seed, mob.block_pos());
+            return pick(self, &mut own);
+        }
+        let mut random = self.region.random.clone();
+        let picked = pick(self, &mut random);
+        self.region.random = random;
+        picked
+    }
+
+    fn sound_variant(&mut self, mob: &mut Mob, sounds: &variant::RandomRegistry) {
+        if let Some(s) = self.choose(mob, |_, random| sounds.pick(random)) {
             mob.set("sound_variant", s.as_str());
         }
-        self.mob_base(mob);
     }
 
     /// `VariantUtils.selectVariantToSpawn(SpawnContext.create(level, blockPosition()), ...)`.
     fn variant(&mut self, mob: &mut Mob, variants: &variant::Variants) {
         let pos = mob.block_pos();
-        let biome = self.biome(pos);
-        let pieces = &self.region.structure_pieces;
-        let has_piece = |p: BlockPos, ids: &[Identifier]| {
-            pieces
-                .iter()
-                .any(|(id, boxes)| ids.contains(id) && boxes.iter().any(|b| b.is_inside(p.x, p.y, p.z)))
-        };
-        let ctx = variant::SpawnContext {
-            pos,
-            biome,
-            has_structure_piece: &has_piece,
-            moon_brightness: 1.0,
-        };
-        let random = &mut self.region.random;
-        if let Some(v) = variants.pick(&ctx, random) {
+        let picked = self.choose(mob, |spawn, random| {
+            let pieces = &spawn.region.structure_pieces;
+            let has_piece = |p: BlockPos, ids: &[Identifier]| {
+                pieces.iter().any(|(id, boxes)| {
+                    ids.contains(id) && boxes.iter().any(|b| b.is_inside(p.x, p.y, p.z))
+                })
+            };
+            let ctx = variant::SpawnContext {
+                pos,
+                biome: spawn.biome(pos),
+                has_structure_piece: &has_piece,
+                moon_brightness: 1.0,
+            };
+            variants.pick(&ctx, random)
+        });
+        if let Some(v) = picked {
             mob.set("variant", v.as_str());
         }
     }
 
-    /// `SheepColorSpawnRules.getSheepColor`, as a `DyeColor` id.
+    /// `Cat.finalizeSpawn` before 1.21.5: any cat, as the moon is full on the first day, but the black
+    /// one in a swamp hut (`#minecraft:cats_spawn_as_black`).
+    fn old_cat(&mut self, mob: &mut Mob) {
+        // `#minecraft:full_moon_spawns`, in 1.18.2 the order of the cat types.
+        const CATS: [&str; 11] = [
+            "minecraft:tabby",
+            "minecraft:black",
+            "minecraft:red",
+            "minecraft:siamese",
+            "minecraft:british_shorthair",
+            "minecraft:calico",
+            "minecraft:persian",
+            "minecraft:ragdoll",
+            "minecraft:white",
+            "minecraft:jellie",
+            "minecraft:all_black",
+        ];
+        let roll = self.random().next_int_bounded(CATS.len() as i32) as usize;
+        let p = mob.block_pos();
+        let in_hut = self.region.structure_pieces.iter().any(|(id, boxes)| {
+            id.path() == "swamp_hut" && boxes.iter().any(|b| b.is_inside(p.x, p.y, p.z))
+        });
+        mob.set("variant", CATS[if in_hut { 10 } else { roll }]);
+    }
+
+    /// `SheepColorSpawnRules.getSheepColor`, before 1.21.5 `Sheep.getRandomSheepColor`, as a `DyeColor`
+    /// id.
     fn sheep_color(&mut self, biome: BiomeId) -> i8 {
         const WHITE: i8 = 0;
         const PINK: i8 = 6;
@@ -730,24 +1042,32 @@ impl Spawn<'_, '_> {
             }
         }
         // `commonColors(default)`: the default 499 times in 500, pink otherwise.
-        if self.random().next_int_bounded(500) < 499 {
-            common
-        } else {
+        let pink = if self.version() < McVersion::V1_21_5 { 0 } else { 499 };
+        if self.random().next_int_bounded(500) == pink {
             PINK
+        } else {
+            common
         }
     }
 
     /// `Horse.randomizeAttributes` (`AbstractHorse.generate*`).
     fn horse_attributes(&mut self, mob: &mut Mob) {
+        self.horse_health(mob);
         let tables = self.data.tables.clone();
         let r = self.random();
-        let health = 15.0f32 + r.next_int_bounded(8) as f32 + r.next_int_bounded(9) as f32;
         let speed =
             (0.45f32 as f64 + r.next_double() * 0.3 + r.next_double() * 0.3 + r.next_double() * 0.3) * 0.25;
         let jump = 0.4f32 as f64 + r.next_double() * 0.2 + r.next_double() * 0.2 + r.next_double() * 0.2;
-        mob.set_base(&tables, "minecraft:max_health", health as f64);
         mob.set_base(&tables, "minecraft:movement_speed", speed);
         mob.set_base(&tables, "minecraft:jump_strength", jump);
+    }
+
+    /// `AbstractChestedHorse.randomizeAttributes` (`AbstractHorse.generateMaxHealth`).
+    fn horse_health(&mut self, mob: &mut Mob) {
+        let r = self.random();
+        let health = 15.0f32 + r.next_int_bounded(8) as f32 + r.next_int_bounded(9) as f32;
+        let tables = self.data.tables.clone();
+        mob.set_base(&tables, "minecraft:max_health", health as f64);
     }
 
     /// `Piglin.finalizeSpawn` with `STRUCTURE` (no baby or weapon roll).
@@ -771,26 +1091,38 @@ impl Spawn<'_, '_> {
         self.mob_base(mob);
     }
 
-    /// `Zombie.finalizeSpawn` (with `populateDefaultEquipmentSlots` of the zombie type).
-    fn zombie(&mut self, mob: &mut Mob) {
+    /// `Zombie.finalizeSpawn` (with `populateDefaultEquipmentSlots` of the zombie type). `group` is the
+    /// `isBaby` of a `ZombieGroupData` that allows no jockey; without one, the zombie rolls for both.
+    fn zombie(&mut self, mob: &mut Mob, group: Option<bool>) {
         self.mob_base(mob);
         let m = self.difficulty.special_multiplier();
         let loot = self.random().next_float() < 0.55 * m;
         mob.set("CanPickUpLoot", loot);
         // `ZombieGroupData(getSpawnAsBabyOdds(random), true)`.
-        let baby = self.random().next_float() < 0.05;
+        let baby = match group {
+            Some(baby) => baby,
+            None => self.random().next_float() < 0.05,
+        };
         if baby {
             mob.set("IsBaby", true);
-            if (self.random().next_float() as f64) < 0.05 {
+            if group.is_some() {
+                // `canSpawnJockey` is false.
+            } else if (self.random().next_float() as f64) < 0.05 {
                 // `level.getEntitiesOfClass(Chicken, ...)`: a WorldGenRegion has no entities to find.
             } else if (self.random().next_float() as f64) < 0.05 {
                 self.chicken_jockey(mob);
             }
         }
-        let doors = self.random().next_float() < m * 0.1;
+        // `supportsBreakDoorGoal` until 1.21.1.
+        let no_doors = self.version() < McVersion::V1_21_3 && mob.is("minecraft:drowned");
+        let doors = !no_doors && self.random().next_float() < m * 0.1;
         mob.set("CanBreakDoors", doors);
         if mob.is("minecraft:drowned") {
             self.drowned_equipment(mob);
+        } else if mob.is("minecraft:zombified_piglin") {
+            let spear = self.version() >= McVersion::V1_21_11 && self.random().next_int_bounded(20) == 0;
+            let id = if spear { "minecraft:golden_spear" } else { "minecraft:golden_sword" };
+            mob.set_slot("mainhand", item(id));
         } else {
             self.armor(mob);
             let chance = if self.region.env.spawn.difficulty == Difficulty::Hard {
@@ -799,9 +1131,10 @@ impl Spawn<'_, '_> {
                 0.01
             };
             if self.random().next_float() < chance {
-                let id = match self.random().next_int_bounded(6) {
+                let spears = self.version() >= McVersion::V1_21_11;
+                let id = match self.random().next_int_bounded(if spears { 6 } else { 3 }) {
                     0 => "minecraft:iron_sword",
-                    1 => "minecraft:iron_spear",
+                    1 if spears => "minecraft:iron_spear",
                     _ => "minecraft:iron_shovel",
                 };
                 mob.set_slot("mainhand", item(id));
@@ -826,11 +1159,12 @@ impl Spawn<'_, '_> {
         let tables = self.data.tables.clone();
         let mut r = entity_random(self.region.env.seed, mob.block_pos());
         // `randomizeReinforcementsChance` (drowned keep the zombie version).
-        mob.set_base(
-            &tables,
-            "minecraft:spawn_reinforcements",
-            r.next_double() * 0.1f32 as f64,
-        );
+        let reinforcements = if mob.is("minecraft:zombified_piglin") {
+            0.0
+        } else {
+            r.next_double() * 0.1f32 as f64
+        };
+        mob.set_base(&tables, "minecraft:spawn_reinforcements", reinforcements);
         mob.put_modifier(
             &tables,
             "minecraft:knockback_resistance",
@@ -869,18 +1203,22 @@ impl Spawn<'_, '_> {
         }
     }
 
-    /// `Drowned.finalizeSpawn`: the zombie part, a nautilus shell, and a zombie nautilus to ride.
+    /// `Drowned.finalizeSpawn`: the zombie part, a nautilus shell, and from 1.21.11 a zombie nautilus to
+    /// ride.
     fn drowned(&mut self, mob: &mut Mob) {
-        self.zombie(mob);
+        self.zombie(mob, None);
         if mob.slot("offhand").is_none() && self.random().next_float() < 0.03 {
             mob.set_slot("offhand", item("minecraft:nautilus_shell"));
             mob.set_drop_chance("offhand", 2.0);
         }
-        if mob.slot_is("mainhand", "minecraft:trident") && self.random().next_float() < 0.5 && !mob.is_baby()
+        if self.version() >= McVersion::V1_21_11
+            && mob.slot_is("mainhand", "minecraft:trident")
+            && self.random().next_float() < 0.5
+            && !mob.is_baby()
         {
             let biome = self.biome(mob.block_pos());
             if !self.data.more_frequent_drowned.contains(biome) {
-                let mut nautilus = vehicle("minecraft:zombie_nautilus", mob);
+                let mut nautilus = beside("minecraft:zombie_nautilus", mob);
                 if self.reason == SpawnReason::Structure {
                     nautilus.set("PersistenceRequired", true);
                 }
@@ -904,7 +1242,7 @@ impl Spawn<'_, '_> {
 
     /// The chicken of a baby zombie (`EntitySpawnReason.JOCKEY`).
     fn chicken_jockey(&mut self, mob: &mut Mob) {
-        let mut chicken = vehicle("minecraft:chicken", mob);
+        let mut chicken = beside("minecraft:chicken", mob);
         let reason = std::mem::replace(&mut self.reason, SpawnReason::Jockey);
         self.finalize(&mut chicken);
         self.reason = reason;
@@ -1013,9 +1351,13 @@ fn entity_random(seed: i64, p: BlockPos) -> LegacyRandom {
     LegacyRandom::new(hash ^ seed)
 }
 
-/// A fresh entity at the rider's position (`snapTo(x, y, z, yRot, 0)`).
-fn vehicle(id: &str, rider: &Mob) -> Mob {
-    let (x, y, z) = rider.pos();
+/// A new entity where another one is, to ride it or to be ridden.
+fn beside(id: &str, other: &Mob) -> Mob {
+    Mob::new(new_entity(id, other.pos(), other.y_rot()))
+}
+
+/// A new entity after `snapTo(x, y, z, yaw, 0)`.
+fn new_entity(id: &str, (x, y, z): (f64, f64, f64), yaw: f32) -> Compound {
     let mut tag = Compound::new();
     tag.insert("id", id);
     let mut pos = List::new();
@@ -1024,10 +1366,10 @@ fn vehicle(id: &str, rider: &Mob) -> Mob {
     pos.push(z);
     tag.insert("Pos", pos);
     let mut rotation = List::new();
-    rotation.push(rider.y_rot());
+    rotation.push(yaw);
     rotation.push(0.0f32);
     tag.insert("Rotation", rotation);
-    Mob::new(tag)
+    tag
 }
 
 /// `Mob.getEquipmentForSlot` (armor of material `armor_type`, 0 leather .. 5 diamond).

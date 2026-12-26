@@ -108,7 +108,7 @@ The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is
 | `tools/test-update.ps1` | Updates a test copy from a server on the same computer, with `-Broken` from a damaged package |
 | `tools/tour.py` | Starts the app, visits a list of views, saves a picture and the timings of each |
 | `tools/names.py`, `tools/fetch_mappings.py` | Rebuild the name table for obfuscated versions |
-| `tools/block_tables.py` | Asks the block classes of a version for their facts and writes the tables in `vendor/chunker-data`, needs a JDK |
+| `tools/block_tables.py` | Asks the classes of a version about its blocks and animals and writes the tables in `vendor/chunker-data`, needs a JDK |
 | `tools/check-docs.py` | Checks links, pictures and the version table of the documentation |
 | `tools/compare_official_chunks.py` | Compares generated chunks with region files of an official server |
 | `tools/make_branding.py` | Draws every logo, icon and banner in `assets/branding`, `--check` compares them with the drawings |

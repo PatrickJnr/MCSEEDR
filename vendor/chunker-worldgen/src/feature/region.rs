@@ -217,6 +217,12 @@ impl<'a> Region<'a> {
         }
     }
 
+    /// `BiomeManager.getNoiseBiomeAtPosition` within the 3x3 chunks: the biome before the zoom.
+    pub fn noise_biome(&self, p: BlockPos) -> BiomeId {
+        let i = self.slot(p.x, p.z).expect("a position in the region");
+        self.chunks[i].noise_biome(p.x >> 2, p.y >> 2, p.z >> 2)
+    }
+
     /// `getBiome(pos)`: the block's own one (26.4) or through the region's `BiomeManager`.
     pub fn biome(&self, p: BlockPos) -> BiomeId {
         if let Some(i) = self.slot(p.x, p.z)

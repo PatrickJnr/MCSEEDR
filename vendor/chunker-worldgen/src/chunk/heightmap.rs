@@ -122,9 +122,7 @@ pub fn is_opaque_in(env: &super::BlockEnv, kind: HeightmapKind, state: BlockStat
         HeightmapKind::WorldSurfaceWg | HeightmapKind::WorldSurface => !f.is_air(),
         HeightmapKind::OceanFloorWg | HeightmapKind::OceanFloor => env.motion_blocking.contains(state),
         HeightmapKind::MotionBlocking => env.motion_blocking.contains(state) || f.has_fluid(),
-        HeightmapKind::MotionBlockingNoLeaves => {
-            env.motion_blocking_no_leaves.contains(state) || f.has_fluid()
-        }
+        HeightmapKind::MotionBlockingNoLeaves => env.motion_blocking_no_leaves.contains(state),
     }
 }
 

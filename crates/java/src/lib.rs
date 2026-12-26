@@ -32,6 +32,7 @@ use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
 use chunker_worldgen::chunk::{BlockEnv, ChunkStatus, HeightmapKind, ProtoChunk};
 use chunker_worldgen::density::sampler::SamplerRef;
 use chunker_worldgen::density::{Df, SamplerContext};
+use chunker_worldgen::entity::spawn_original_mobs;
 use chunker_worldgen::feature::{FeatureEnv, FeatureRegistry, Region as FeatureRegion, decorate};
 use chunker_worldgen::random_state::RandomState;
 use chunker_worldgen::registry::WorldgenRegistries;
@@ -2125,7 +2126,9 @@ impl Java263Generator {
         for oz in 0..t {
             for ox in 0..t {
                 let chunk = &chunks[((oz + 2) * terrain_side + (ox + 2)) as usize];
-                mobs.extend(chunk.entities.iter().flat_map(|tag| mobs_of(tag, corner)));
+                let version = self.data.version;
+                let found = chunk.entities.iter();
+                mobs.extend(found.flat_map(|tag| mobs_of(version, tag, corner)));
                 for z in 0..16 {
                     for x in 0..16 {
                         let world_x = (cx0 + ox) * 16 + x;
@@ -2267,27 +2270,27 @@ impl Java263Generator {
         deciding
     }
 
-    fn decorate_chunks(
+    fn each_region(
         &self,
         chunks: &mut [ProtoChunk],
-        cx0: i32,
-        cz0: i32,
-        size: i32,
-        pieces: &PieceStates,
+        [cx0, cz0, size, margin]: [i32; 4],
         work: impl Fn(&mut FeatureRegion),
     ) {
         let side = (size + 4) as usize;
-        for dz in 0..size + 2 {
-            for dx in 0..size + 2 {
-                let first = dz as usize * side + dx as usize;
+        for cz in cz0 - margin..cz0 + size + margin {
+            for cx in cx0 - margin..cx0 + size + margin {
+                let first = (cz - cz0 + 1) as usize * side + (cx - cx0 + 1) as usize;
                 let around = std::array::from_fn::<usize, 9, _>(|i| first + i / 3 * side + i % 3);
                 let refs = chunks
                     .get_disjoint_mut(around)
                     .expect("a chunk and its neighbors are distinct");
-                let (cx, cz) = (cx0 + dx - 1, cz0 + dz - 1);
-                let mut region = FeatureRegion::new(&self.features, cx, cz, refs.into(), [true; 9]);
-                region.piece_states = pieces.clone();
-                work(&mut region);
+                work(&mut FeatureRegion::new(
+                    &self.features,
+                    cx,
+                    cz,
+                    refs.into(),
+                    [true; 9],
+                ));
             }
         }
     }
@@ -2295,13 +2298,17 @@ impl Java263Generator {
     fn decorated_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
         const ONLY_MARGIN: i32 = -1;
         let pieces = PieceStates::default();
-        let work = |region: &mut FeatureRegion| self.decorate_region(region);
+        let work = |region: &mut FeatureRegion| {
+            region.piece_states = pieces.clone();
+            self.decorate_region(region);
+        };
         for (cz, cx) in self.deciding_chunks(cx0, cz0, size) {
             let mut around = self.terrain_area(cx + 1, cz + 1, ONLY_MARGIN);
-            self.decorate_chunks(&mut around, cx + 1, cz + 1, ONLY_MARGIN, &pieces, work);
+            self.each_region(&mut around, [cx + 1, cz + 1, ONLY_MARGIN, 1], work);
         }
         let mut chunks = self.terrain_area(cx0, cz0, size);
-        self.decorate_chunks(&mut chunks, cx0, cz0, size, &pieces, work);
+        self.each_region(&mut chunks, [cx0, cz0, size, 1], work);
+        self.each_region(&mut chunks, [cx0, cz0, size, 0], spawn_original_mobs);
         let blocks = &self.data.registries.blocks;
         self.fluids
             .settle(blocks, &mut chunks, [cx0 - 2, cz0 - 2], size + 4);
@@ -2596,7 +2603,8 @@ impl Java263Generator {
                     .iter()
                     .all(|axis| (0.0..16.0).contains(&mob.at[*axis]))
             };
-            mobs.extend(mobs_of(tag, corner).into_iter().filter(inside));
+            let found = mobs_of(self.data.version, tag, corner);
+            mobs.extend(found.into_iter().filter(inside));
         }
         Ok(ChunkData {
             position: ChunkPos::new(chunk_x, chunk_z),
@@ -4561,86 +4569,94 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn dump_for_oracle() {
-        use std::io::Write;
-        let var = |name: &str| std::env::var(name).unwrap();
-        let version = McVersion::parse(&var("ORA_VERSION")).unwrap();
-        let dimension = match var("ORA_DIM").as_str() {
-            "overworld" => Dimension::Overworld,
-            "the_nether" => Dimension::Nether,
-            _ => Dimension::End,
-        };
-        let jar = std::path::PathBuf::from(var("ORA_JAR"));
-        let cache = std::path::PathBuf::from(var("ORA_CACHE"));
-        let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
-        let seed = Seed::from_signed(var("ORA_SEED").parse().unwrap());
-        let generator = data.generator(seed, dimension).unwrap();
-        let mut file = std::io::BufWriter::new(std::fs::File::create(var("ORA_OUT")).unwrap());
-        for tile in std::fs::read_to_string(var("ORA_TILES")).unwrap().lines() {
-            let at: Vec<i32> = tile
-                .split_whitespace()
-                .map(|v| v.parse().unwrap())
-                .collect();
-            let (x, z) = (at[0] * 2, at[1] * 2);
-            let mut chunks = generator.terrain_area(x, z, 2);
-            let pieces = PieceStates::default();
-            for phase in 0..9 {
-                for dz in 0..4 {
-                    for dx in 0..4 {
-                        let (cx, cz) = (x + dx - 1, z + dz - 1);
-                        if cx.rem_euclid(3) + 3 * cz.rem_euclid(3) != phase {
-                            continue;
-                        }
-                        let first = dz as usize * 6 + dx as usize;
-                        let around =
-                            std::array::from_fn::<usize, 9, _>(|i| first + i / 3 * 6 + i % 3);
-                        let refs = chunks.get_disjoint_mut(around).unwrap();
-                        let mut region =
-                            FeatureRegion::new(&generator.features, cx, cz, refs.into(), [true; 9]);
-                        region.piece_states = pieces.clone();
-                        generator.decorate_region(&mut region);
-                    }
-                }
-            }
-            for chunk in chunks
-                .iter()
-                .filter(|c| (x..x + 2).contains(&c.x) && (z..z + 2).contains(&c.z))
-            {
-                let mut names: Vec<String> = Vec::new();
-                let mut known: std::collections::HashMap<u32, u16> =
-                    std::collections::HashMap::new();
-                let mut cells: Vec<u8> = Vec::new();
-                let (low, high) = (chunk.min_y, chunk.min_y + chunk.height);
-                for y in low..high {
-                    for z in 0..16 {
-                        for x in 0..16 {
-                            let state = chunk.get_block(chunk.x * 16 + x, y, chunk.z * 16 + z);
-                            let next = names.len() as u16;
-                            let id = *known.entry(u32::from(state.0)).or_insert_with(|| {
-                                names.push(chunk.blocks.describe(state).to_string());
-                                next
-                            });
-                            cells.extend(id.to_le_bytes());
-                        }
-                    }
-                }
-                writeln!(
-                    file,
-                    "CHUNK {} {} {} {} {}",
-                    chunk.x,
-                    chunk.z,
-                    low,
-                    high - low,
-                    names.len()
-                )
-                .unwrap();
-                for name in &names {
-                    writeln!(file, "{name}").unwrap();
-                }
-                file.write_all(&cells).unwrap();
-                writeln!(file).unwrap();
+    fn new_chunks_have_the_animals_of_the_game_when_data_is_present() {
+        let herds = [
+            (
+                "1.18",
+                Dimension::Overworld,
+                [37017, 3700],
+                "goat 13 151 15, goat 14 151 11, goat 13 151 10, goat 7 150 5, goat 9 151 7",
+            ),
+            (
+                "1.20.1",
+                Dimension::Overworld,
+                [-34941, 9041],
+                "sheep[color=light_gray] 4 77 8, sheep[color=white] 5 77 11, pig 9 79 12, \
+                 pig 10 79 10, pig[baby=true] 9 79 12, pig 8 79 13",
+            ),
+            (
+                "1.21.1",
+                Dimension::Overworld,
+                [-1008, 32936],
+                "fox[variant=snow] 6 99 1, fox[variant=snow] 6 99 0, \
+                 fox[variant=snow,baby=true] 8 99 0, fox[variant=snow,baby=true] 8 99 1",
+            ),
+            (
+                "1.21.11",
+                Dimension::Overworld,
+                [-30739, -16935],
+                "wolf[variant=rusty] 9 104 10, wolf[variant=rusty] 7 100 9",
+            ),
+            (
+                "26.1",
+                Dimension::Overworld,
+                [-3818, -30003],
+                "llama 3 91 2, llama 7 91 0, llama 7 91 0, llama 3 91 2, \
+                 llama[baby=true] 1 91 3",
+            ),
+            (
+                "26.3",
+                Dimension::Overworld,
+                [15196, -28990],
+                "pig[variant=temperate] 15 64 14, pig[variant=temperate] 14 64 13, \
+                 pig[variant=temperate] 15 64 14, pig[variant=temperate,baby=true] 15 64 14, \
+                 chicken[variant=temperate] 6 64 12, chicken[variant=temperate] 5 64 11, \
+                 chicken[variant=temperate] 7 64 11, chicken[variant=temperate] 6 64 11",
+            ),
+            (
+                "26.4",
+                Dimension::Overworld,
+                [31238, 28986],
+                "mooshroom 8 78 5, mooshroom 6 78 5, mooshroom 6 77 3, mooshroom 3 77 4, \
+                 mooshroom 4 77 5, mooshroom[baby=true] 5 77 4",
+            ),
+            (
+                "1.19.3",
+                Dimension::Nether,
+                [-14668, 21515],
+                "strider 8 31 9, strider[saddle=saddle] 10 31 0, \
+                 zombified_piglin[mainhand=warped_fungus_on_a_stick] 10 32 0, \
+                 strider 6 31 1",
+            ),
+            (
+                "26.3",
+                Dimension::Nether,
+                [-14668, 21515],
+                "strider 8 31 9, strider[saddle=saddle] 10 31 0, \
+                 zombified_piglin[mainhand=warped_fungus_on_a_stick] 10 32 0, \
+                 strider 6 31 1",
+            ),
+        ];
+        let cache = default_cache_dir();
+        let jars = mcseedr_core::cache::default_jars_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let mut wrong = String::new();
+        for (id, dimension, [cx, cz], expected) in herds {
+            let Some((jar, version)) = cached_server_jar(&cache, &jars, id) else {
+                continue;
+            };
+            let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+            let generator = data.generator(seed, dimension).unwrap();
+            let chunk = generator.generate(cx, cz).unwrap();
+            let show = |mob: &Mob| {
+                let [x, y, z] = mob.at.map(|part| part.floor());
+                format!("{} {x} {y} {z}", mob.look)
+            };
+            let found = chunk.mobs.iter().map(show).collect::<Vec<_>>().join(", ");
+            if found != expected {
+                wrong += &format!("\n{id} {cx} {cz}: {found}");
             }
         }
+        assert!(wrong.is_empty(), "{wrong}");
     }
 }

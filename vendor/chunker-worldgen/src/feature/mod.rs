@@ -56,6 +56,9 @@ pub struct FeatureEnv {
     /// `randomState.getOrCreateRandomFactory("worldgen_region_random")`.
     pub region_random: PositionalRandomFactory,
     pub has_skylight: bool,
+    pub has_ceiling: bool,
+    /// `disable_mob_generation` of the noise settings.
+    pub no_animals: bool,
     pub features: Arc<FeatureRegistry>,
     /// Possible biomes of the biome source (`biomeSource.possibleBiomes()`).
     pub possible_biomes: Vec<BiomeId>,
@@ -124,6 +127,8 @@ impl FeatureEnv {
             biome_manager: terrain.biome_manager,
             region_random: terrain.state.random_factory("minecraft:worldgen_region_random"),
             has_skylight,
+            has_ceiling: dimension_type["has_ceiling"] == true,
+            no_animals: terrain.settings.disable_mob_generation,
             features,
             possible_set: possible_biomes.iter().copied().collect(),
             possible_biomes,

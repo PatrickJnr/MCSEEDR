@@ -10,6 +10,7 @@ pub mod blocks;
 pub mod entities;
 mod identifier;
 mod packs;
+pub mod spawns;
 pub mod vanilla;
 mod version;
 

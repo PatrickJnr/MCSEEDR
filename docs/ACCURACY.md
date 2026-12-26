@@ -22,6 +22,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 | 240 random chunks per dimension against chunker 0.3.3, the Overworld in 26.3 and 26.4 | Identical, apart from the two points below |
 | Code of terrain features and trees, compared method by method across the jars of all 21 versions | The differences that change the world are built in |
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
+| Animals of 4,097 new Overworld chunks and 2,469 Nether chunks in the 21 versions. The spawn, light and set-up code of each official server ran on chunks made by MCSEEDR | Same kinds, numbers, places, turns and light. Same looks and gear, apart from the point about looks below |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
 
 The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker gives a chunk full light while it is filled. Official chunks show that it is dark then, so MCSEEDR keeps it dark. This decides where mushrooms and crops can stand.
@@ -32,7 +33,9 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 - The game fills neighbouring chunks in no fixed order. Where two of them touch, single ores or plants depend on that order and can differ, also between two runs of the game. The first chunk also places the spawner of a spider corridor that runs through several, and from 26.1 on it decides how deep a beached ship lies. MCSEEDR always starts in the north-west.
 - Up to 1.21.1 the game shuffles the sides of a tree for a bee nest with a random generator of its own, which does not know the seed. Two runs of the game give two results, so there is nothing to reproduce. The nest is on the right tree but maybe on another side.
-- Animals that the game adds to new chunks are not shown yet. Villagers, golems, cats, shulkers and other mobs that belong to a structure are.
+- Animals need light. The game may add those of a chunk before the light of the next chunk has arrived, so one that stands near the edge can be missing there. MCSEEDR always waits for all light.
+- In 1.18.2 the game picks colours, markings, young and riders without the seed, for new animals and for mobs in structures. In 1.21.5 this is still so for the coats of cats. Kinds, numbers and places are right, the looks are one of the possible results.
+- Animals stand where they appear, sometimes two in one spot. In a world that has been played they have walked on, bred or died, and monsters have joined them.
 
 **Water and lava**
 

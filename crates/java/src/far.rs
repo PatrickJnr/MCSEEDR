@@ -8,7 +8,6 @@ use chunker_worldgen::density::{DensityVolume, SamplerContext};
 use chunker_worldgen::feature::kinds::Feature;
 use chunker_worldgen::feature::placement::Placement;
 use chunker_worldgen::feature::{PlacedFeature, decorate};
-use chunker_worldgen::structure::build::PieceStates;
 use chunker_worldgen::terrain::material::SurfaceQuery;
 use mcseedr_core::{Dimension, LodColumn, LodLayer, LodTile, VoxelBlock};
 use std::collections::{HashMap, HashSet};
@@ -228,8 +227,7 @@ impl Java263Generator {
                 ..meadow.clone()
             })
             .collect();
-        let pieces = PieceStates::default();
-        self.decorate_chunks(&mut chunks, 0, 0, CANOPY_CHUNKS, &pieces, |region| {
+        self.each_region(&mut chunks, [0, 0, CANOPY_CHUNKS, 1], |region| {
             decorate(region, |_, _, _, _| {}, Some(&|name| names.contains(name)));
         });
         let leaves = &self.features.t.leaves;

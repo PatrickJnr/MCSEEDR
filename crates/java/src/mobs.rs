@@ -1,5 +1,6 @@
 use crate::textures::BlockTextures;
 use crate::zoo::{DYES, Motion, Zoo, banner};
+use chunker_data::McVersion;
 use chunker_nbt::{Compound, Tag};
 use mcseedr_core::{ActorClip, Mob};
 use rustc_hash::FxHashMap;
@@ -9,8 +10,6 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 pub type MobTraits = Vec<(&'static str, Vec<String>)>;
-
-const SADDLE_HEIGHT: f64 = 0.5;
 
 const PATTERN_CODES: [(&str, &str); 41] = [
     ("bl", "square_bottom_left"),
@@ -179,7 +178,9 @@ fn look_of(tag: &Compound) -> Option<String> {
     let off = |key: &str| tag.get_i32(key) == Some(0);
     for key in ["variant", "Variant", "Type", "MainGene", "type"] {
         if let Some(name) = tag.get_str(key) {
-            let name = plain(name).to_string();
+            let other = tag.get_str("HiddenGene");
+            let hidden = matches!(name, "weak" | "brown") && other.is_some_and(|gene| gene != name);
+            let name = if hidden { "normal" } else { plain(name) }.to_string();
             traits.push(match (kind, key) {
                 ("salmon", _) => ("size", name),
                 ("boat" | "chest_boat", _) => ("wood", name),
@@ -238,7 +239,8 @@ fn look_of(tag: &Compound) -> Option<String> {
     ] {
         traits.extend(value.map(|value| (name, plain(value).to_string())));
     }
-    let baby = on("IsBaby") || tag.get_i32("Age").is_some_and(|age| age < 0);
+    let young = tag.get_i32("Age").is_some_and(|age| age < 0) && kind != "frog";
+    let baby = on("IsBaby") || young;
     for (name, set) in [
         ("baby", baby),
         (
@@ -299,7 +301,23 @@ fn look_of(tag: &Compound) -> Option<String> {
     Some(format!("{kind}[{}]", traits.join(",")))
 }
 
-pub(crate) fn mobs_of(tag: &Compound, corner: [f64; 2]) -> Vec<Mob> {
+fn seat_height(version: McVersion, mount: &str, rider: &str) -> f64 {
+    let (rider, traits) = rider.split_once('[').unwrap_or((rider, ""));
+    let heights = match (mount, rider, traits.contains("baby=true")) {
+        ("strider", "strider", _) => [1.65, 1.7, 1.7],
+        ("strider", _, false) => [1.06, 1.0, 1.0],
+        ("strider", _, true) => [1.46, 1.35, 1.5125],
+        ("zombie_nautilus", _, false) => [0.4375; 3],
+        ("zombie_nautilus", _, true) => [0.7875, 0.7875, 0.95],
+        ("chicken", "zombie_villager", _) => [0.35, 0.35, 0.575],
+        ("chicken", ..) => [0.35, 0.35, 0.5125],
+        _ => [0.5; 3],
+    };
+    let changes = [McVersion::V1_20_4, McVersion::V26_1];
+    heights[changes.iter().filter(|change| version >= **change).count()]
+}
+
+pub(crate) fn mobs_of(version: McVersion, tag: &Compound, corner: [f64; 2]) -> Vec<Mob> {
     let mut mobs = Vec::new();
     let number = |list: &str, at: usize| tag.get_list(list)?.get(at).and_then(Tag::as_f64);
     let place = [0, 1, 2].map(|axis| number("Pos", axis).unwrap_or(f64::NAN));
@@ -319,10 +337,14 @@ pub(crate) fn mobs_of(tag: &Compound, corner: [f64; 2]) -> Vec<Mob> {
     });
     let riders = tag.get_list("Passengers").into_iter();
     for rider in riders.flat_map(|list| list.compounds()) {
-        for rider in mobs_of(rider, corner) {
+        for rider in mobs_of(version, rider, corner) {
+            let mount = mobs[0].look.split('[').next().unwrap_or_default();
+            let back = if mount == "chicken" { 0.1 } else { 0.0 };
+            let (sin, cos) = mobs[0].yaw.to_radians().sin_cos();
             let [x, _, z] = mobs[0].at;
+            let height = seat_height(version, mount, &rider.look);
             mobs.push(Mob {
-                at: [x, (y + SADDLE_HEIGHT) as f32, z],
+                at: [x + back * sin, (y + height) as f32, z - back * cos],
                 ..rider
             });
         }
@@ -435,7 +457,7 @@ mod tests {
             assert_eq!(look.as_deref(), Some("trial_spawner/slime[size=big]"));
             assert_eq!(trial_look("minecraft:spawner", &trial, read), None);
         }
-        let mobs = mobs_of(&cow, [32.0, 16.0]);
+        let mobs = mobs_of(McVersion::LATEST, &cow, [32.0, 16.0]);
         assert_eq!(mobs.len(), 1);
         assert_eq!(&*mobs[0].look, "cow[variant=cold]");
         assert_eq!(mobs[0].at, [1.5, 70.0, 2.25]);
@@ -521,6 +543,45 @@ mod tests {
                 tall[0] > 0.7 && tall[1] < 0.2 && tall[2] < 0.2,
                 "{version} {tall:?}"
             );
+        }
+    }
+
+    #[test]
+    fn riders_babies_and_genes_look_as_in_the_game() {
+        let born = |kind: &str, yaw: f32| {
+            let (mut mob, mut place, mut turn) = (Compound::new(), List::new(), List::new());
+            for part in [8.0f64, 64.0, 8.0] {
+                place.push(part);
+            }
+            turn.push(yaw);
+            mob.insert("id", format!("minecraft:{kind}"));
+            mob.insert("Pos", place);
+            mob.insert("Rotation", turn);
+            mob
+        };
+        let ridden = |mount: &str, rider: Compound| {
+            let (mut mount, mut riders) = (born(mount, 90.0), List::new());
+            riders.push(rider);
+            mount.insert("Passengers", riders);
+            mount
+        };
+        let rider = |version: McVersion, tag: &Compound| mobs_of(version, tag, [0.0; 2])[1].at;
+        let strider = ridden("strider", born("zombified_piglin", 0.0));
+        assert_eq!(rider(McVersion::V1_20_1, &strider), [8.0, 65.06, 8.0]);
+        assert_eq!(rider(McVersion::V1_20_4, &strider), [8.0, 65.0, 8.0]);
+        let mut zombie = born("zombie", 0.0);
+        zombie.insert("IsBaby", true);
+        let [x, y, z] = rider(McVersion::V26_3, &ridden("chicken", zombie));
+        assert!((x - 8.1).abs() < 1e-4 && y == 64.5125 && (z - 8.0).abs() < 1e-4);
+        let mut frog = born("frog", 0.0);
+        frog.insert("Age", -24000);
+        assert_eq!(look_of(&frog).as_deref(), Some("frog"));
+        for (hidden, shown) in [("lazy", "normal"), ("brown", "brown")] {
+            let mut panda = born("panda", 0.0);
+            panda.insert("MainGene", "brown");
+            panda.insert("HiddenGene", hidden);
+            let wanted = format!("panda[variant={shown}]");
+            assert_eq!(look_of(&panda), Some(wanted));
         }
     }
 

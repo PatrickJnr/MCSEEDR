@@ -567,8 +567,117 @@ public class BlockTables {
         }
     }
 
+    void bindBlockTags() throws Exception {
+        String owner = "net.minecraft.tags.BlockTags";
+        Class<?> kind = type("net.minecraft.tags.TagKey");
+        Map<String, List<Object>> wanted = new HashMap<>();
+        for (Field field : type(owner).getDeclaredFields()) {
+            if (field.getType() != kind) continue;
+            field.setAccessible(true);
+            Object tag = field.get(null);
+            String place = plain(call(tag, "net.minecraft.tags.TagKey", "location").toString());
+            for (String name : tagged(place)) wanted.computeIfAbsent(name, key -> new ArrayList<>()).add(tag);
+        }
+        Object registry = registry("BLOCK");
+        for (Object block : (Iterable<?>) registry) {
+            Object holder = call(block, BLOCK, "builtInRegistryHolder");
+            List<Object> tags = wanted.getOrDefault(plain(key(registry, block)), List.of());
+            call(holder, "net.minecraft.core.Holder$Reference", "bindTags", tags);
+        }
+    }
+
+    static String oneOf(Object value, String... places) throws Exception {
+        for (String name : List.of("ON_GROUND", "IN_WATER", "IN_LAVA", "NO_RESTRICTIONS")) {
+            for (String place : places) if (type(place) != null && constant(place, name) == value) return name;
+        }
+        throw new IllegalStateException("unknown placement " + value);
+    }
+
+    String boxes(Object shape, double[] shift) throws Exception {
+        List<String> parts = new ArrayList<>();
+        for (Object box : (List<?>) call(shape, SHAPE, "toAabbs")) {
+            StringBuilder part = new StringBuilder();
+            String[] edges = {"minX", "minY", "minZ", "maxX", "maxY", "maxZ"};
+            for (int edge = 0; edge < 6; edge++) {
+                double place = field("net.minecraft.world.phys.AABB", edges[edge]).getDouble(box) - shift[edge % 3];
+                part.append(edge == 0 ? "" : " ").append(Math.round(place * 1e6) / 1e6);
+            }
+            parts.add(part.toString());
+        }
+        return String.join(";", parts);
+    }
+
+    void spawns() throws Exception {
+        String kinds = "net.minecraft.world.entity.EntityType";
+        String placements = "net.minecraft.world.entity.SpawnPlacements";
+        String spawner = WORLD + "NaturalSpawner";
+        String point = "net.minecraft.world.phys.Vec3";
+        Object walking = constant(WORLD + "pathfinder.PathComputationType", "LAND");
+        Object creature = constant("net.minecraft.world.entity.MobCategory", "CREATURE");
+        Object aside = make("net.minecraft.core.BlockPos", 3, 0, 7);
+        Object types = registry("ENTITY_TYPE");
+        List<Object> animals = new ArrayList<>();
+        for (Object kind : (Iterable<?>) types) if (call(kind, kinds, "getCategory") == creature) animals.add(kind);
+        if (constant("net.minecraft.core.registries.BuiltInRegistries", "DATA_COMPONENT_INITIALIZERS") == null) bindBlockTags();
+        Map<String, Integer> shapes = new LinkedHashMap<>();
+        Map<String, Integer> kindsOfState = new LinkedHashMap<>();
+        Map<String, Integer> kindsOfBlock = new LinkedHashMap<>();
+        List<String> blocks = new ArrayList<>();
+        for (Object block : (Iterable<?>) registry("BLOCK")) {
+            List<Integer> states = new ArrayList<>();
+            for (Object state : (List<?>) call(call(block, BLOCK, "getStateDefinition"), WORLD + "block.state.StateDefinition", "getPossibleStates")) {
+                Object fluid = state(state, "getFluidState");
+                long ground = 0;
+                long space = 0;
+                for (int index = 0; index < animals.size(); index++) {
+                    Object animal = animals.get(index);
+                    if (is(state(state, "isValidSpawn", getter, origin, animal))) ground |= 1L << index;
+                    if (is(call(null, spawner, "isValidEmptySpawnBlock", getter, origin, state, fluid, animal))) space |= 1L << index;
+                }
+                boolean open = has(STATE, "isPathfindable", walking)
+                        ? is(state(state, "isPathfindable", walking))
+                        : is(state(state, "isPathfindable", getter, origin, walking));
+                Object shape = state(state, "getCollisionShape", getter, origin);
+                double[] still = new double[3];
+                String box = boxes(shape, still);
+                boolean moves = !box.equals(boxes(state(state, "getCollisionShape", getter, aside), still));
+                if (moves) {
+                    Object offset = has(STATE, "getOffset", origin) ? state(state, "getOffset", origin) : state(state, "getOffset", getter, origin);
+                    String[] axes = {"x", "y", "z"};
+                    for (int axis = 0; axis < 3; axis++) still[axis] = field(point, axes[axis]).getDouble(offset);
+                    box = boxes(shape, still);
+                }
+                float reach = 0;
+                if (moves) reach = (Float) call(block, "net.minecraft.world.level.block.state.BlockBehaviour", "getMaxHorizontalOffset");
+                int number = shapes.computeIfAbsent(box, key -> shapes.size());
+                String line = Long.toHexString(ground) + " " + Long.toHexString(space) + " " + (open ? 1 : 0) + " " + number + " " + reach;
+                states.add(kindsOfState.computeIfAbsent(line, key -> kindsOfState.size()));
+            }
+            StringBuilder runs = new StringBuilder();
+            for (int from = 0, to; from < states.size(); from = to) {
+                to = from + 1;
+                while (to < states.size() && states.get(to).equals(states.get(from))) to++;
+                runs.append(from == 0 ? "" : " ").append(states.get(from)).append(to == from + 1 ? "" : "*" + (to - from));
+            }
+            blocks.add(String.valueOf(kindsOfBlock.computeIfAbsent(runs.toString(), key -> kindsOfBlock.size())));
+        }
+        try (PrintStream list = table("spawns.txt", "Written by tools/block_tables.py from the official entity and block classes. Do not edit.")) {
+            for (Object animal : animals) {
+                Object place = call(null, placements, "getPlacementType", animal);
+                Object map = call(null, placements, "getHeightmapType", animal);
+                list.print(plain(key(types, animal)) + " " + call(animal, kinds, "getWidth") + " " + call(animal, kinds, "getHeight") + " "
+                        + oneOf(place, placements + "$Type", "net.minecraft.world.entity.SpawnPlacementTypes") + " "
+                        + call(map, WORLD + "levelgen.Heightmap$Types", "getSerializationKey") + "\n");
+            }
+            list.print("\n");
+            for (String shape : shapes.keySet()) list.print((shape.isEmpty() ? "-" : shape) + "\n");
+            for (Map<String, Integer> kind : List.of(kindsOfState, kindsOfBlock)) list.print("\n" + String.join("\n", kind.keySet()) + "\n");
+            list.print("\n" + String.join(" ", blocks) + "\n");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        if (args.length > 1) readNames(Path.of(args[1]));
+        if (!args[1].equals("-")) readNames(Path.of(args[1]));
         PrintStream console = System.out;
         call(null, "net.minecraft.SharedConstants", "tryDetectVersion");
         call(null, "net.minecraft.server.Bootstrap", "bootStrap");
@@ -576,9 +685,12 @@ public class BlockTables {
         Path out = Path.of(args[0]);
         Files.createDirectories(out);
         BlockTables tables = new BlockTables(out);
-        tables.blocks();
-        tables.entities();
-        tables.items();
+        if (args[2].equals("all")) {
+            tables.blocks();
+            tables.entities();
+            tables.items();
+        }
+        tables.spawns();
         console.println("done");
         console.flush();
         Runtime.getRuntime().halt(0);

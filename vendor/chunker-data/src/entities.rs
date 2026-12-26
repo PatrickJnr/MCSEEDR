@@ -73,7 +73,9 @@ impl EntityTables {
                     .split_once('=')
                     .with_context(|| format!("bad entry {entry}"))?;
                 let bits = u64::from_str_radix(bits, 16).with_context(|| format!("bad value {entry}"))?;
-                map.insert(attribute.to_owned(), f64::from_bits(bits));
+                // `minecraft:generic.follow_range` until 1.21.1.
+                let name = attribute.rsplit([':', '.']).next().unwrap_or(attribute);
+                map.insert(format!("minecraft:{name}"), f64::from_bits(bits));
             }
             attributes.insert(entity.to_owned(), map);
         }
@@ -101,5 +103,18 @@ impl EntityTables {
     /// The default `enchantable` component of an item, `None` for items that can't be enchanted.
     pub fn enchantable(&self, item: &str) -> Option<i32> {
         self.enchantable.get(item).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_version_knows_the_attributes_by_their_present_names() {
+        for &version in McVersion::ALL {
+            let tables = EntityTables::for_version(version);
+            assert_eq!(tables.attribute_base("minecraft:pig", "minecraft:follow_range"), Some(16.0), "{version:?}");
+        }
     }
 }

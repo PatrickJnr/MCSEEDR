@@ -245,9 +245,16 @@ impl BlockEnv {
         let motion_blocking = tag("blocks_motion_in_heightmap")
             .or_else(|| tag("motion_blocking"))
             .unwrap_or_else(|| synthetic(true));
-        let motion_blocking_no_leaves = tag("blocks_motion_in_heightmap_no_leaves")
-            .or_else(|| tag("motion_blocking_no_leaves"))
-            .unwrap_or_else(|| synthetic(false));
+        let tagged = tag("blocks_motion_in_heightmap_no_leaves").or_else(|| tag("motion_blocking_no_leaves"));
+        // Without the tag (before 26.3) `instanceof LeavesBlock` also excludes waterlogged leaves.
+        let dry = if tagged.is_none() { leaves.as_ref() } else { None };
+        let mut motion_blocking_no_leaves = tagged.unwrap_or_else(|| synthetic(false));
+        for i in 0..reg.blocks.state_count() {
+            let state = chunker_data::blocks::BlockState(i as u16);
+            if reg.blocks.flags(state).has_fluid() && !dry.is_some_and(|l| l.contains(state)) {
+                motion_blocking_no_leaves.insert_state(state);
+            }
+        }
         Ok(Arc::new(BlockEnv {
             blocks: reg.blocks.clone(),
             motion_blocking,

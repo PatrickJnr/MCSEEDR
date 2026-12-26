@@ -101,6 +101,12 @@ impl Variants {
                         .with_context(|| format!("{kind} {id}"))?;
                     selectors.push((condition, as_i32(&s["priority"])?));
                 }
+            } else if let Some(home) = json.get("biomes") {
+                // Wolves before 1.21.5: the variant at home in the biome, else pale.
+                selectors.push((Some(Condition::Biome(parser.biome_set(home)?)), 1));
+                if id == Identifier::vanilla("pale") {
+                    selectors.push((None, 0));
+                }
             }
             entries.push((id, selectors));
         }

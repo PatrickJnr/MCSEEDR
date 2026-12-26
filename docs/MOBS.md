@@ -24,7 +24,7 @@ A look is the entity name with choices in brackets, for example `cow[variant=col
 | Gear | `mainhand`, `head`, `chest`, `legs`, `feet`, `body`, `saddle`, `collar`, `carried` |
 | Contents | `item`, `block`, `text` for dropped items, frames, falling blocks and displays |
 
-Mobs in generated chunks get their look from the entity data that the terrain generator writes: villager type, cat and horse variants, item frame contents, saddles and passengers. Three more looks exist for blocks that show something from the entity renderers: `banner/...` for banners, `spawner/<mob>` and `trial_spawner/<mob>` for the small spinning mob inside a spawner.
+Mobs in generated chunks get their look from the entity data that the terrain generator writes: villager type, cat and horse variants, item frame contents, saddles and passengers. This covers the mobs of structures and the animals that the game adds to a new chunk. For those the generator follows the game's own steps: the list of the biome, the ground, the light and the room each kind needs, and then its young, colours and gear. Three more looks exist for blocks that show something from the entity renderers: `banner/...` for banners, `spawner/<mob>` and `trial_spawner/<mob>` for the small spinning mob inside a spawner.
 
 An aggressive mob with a bow, crossbow or trident uses it with the timing of the game: a bow is drawn for 20 ticks, a crossbow for 25, and the next shot follows after three seconds.
 
