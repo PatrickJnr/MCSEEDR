@@ -8,7 +8,7 @@
 //! the entity's own random instead (`Zombie.handleAttributes`): vanilla seeds that one from the clock,
 //! so here it is seeded from the entity position.
 
-mod animals;
+pub(crate) mod animals;
 mod enchant;
 mod variant;
 

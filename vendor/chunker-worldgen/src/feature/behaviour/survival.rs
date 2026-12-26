@@ -153,7 +153,7 @@ pub fn can_survive(region: &Region, state: BlockState, pos: BlockPos) -> bool {
         Kind::Vegetation | Kind::Seagrass | Kind::SeaPickle | Kind::AttachedStem => {
             may_place_on(region, block, pos.below())
         }
-        Kind::Crop => region.raw_brightness(pos, 0) >= 8 && may_place_on(region, block, pos.below()),
+        Kind::Crop => region.is_lit(pos, 8) && may_place_on(region, block, pos.below()),
         Kind::Propagule => {
             if is_true(blocks, state, "hanging") {
                 tags.hanging_propagule.contains(get(Direction::Up))
@@ -186,7 +186,7 @@ pub fn can_survive(region: &Region, state: BlockState, pos: BlockPos) -> bool {
             let here = region.flags(pos);
             may_place_on(region, block, pos.below())
                 && (kind != Kind::TallSeagrass || here.is_water_fluid() && here.fluid_amount() == 8)
-                && (kind != Kind::PitcherCrop || region.raw_brightness(pos, 0) >= 8)
+                && (kind != Kind::PitcherCrop || region.is_lit(pos, 8))
         }
         Kind::BigDripleaf => {
             let below = get(Direction::Down);
@@ -204,7 +204,7 @@ pub fn can_survive(region: &Region, state: BlockState, pos: BlockPos) -> bool {
                 Hold::Center.is_met(env, below, Direction::Down)
             } else {
                 env.t.overrides_mushroom_light_requirement.contains(below)
-                    || (region.raw_brightness(pos, 0) < 13 && may_place_on(region, block, pos.below()))
+                    || (!region.is_lit(pos, 13) && may_place_on(region, block, pos.below()))
             }
         }
         Kind::SugarCane => {

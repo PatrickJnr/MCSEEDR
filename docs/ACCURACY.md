@@ -12,6 +12,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 ## What is rebuilt
 
 - The world generator's code is written in Rust. It follows the code of each version, not just that of the newest one.
+- So is what the game does when a player comes near a new chunk: water and lava flow, loose sand and gravel fall, stalactites without a ceiling drop, fences, walls and panes join, bubble columns rise over magma, and plants that have lost their hold break. Before 26.4 mushrooms in daylight vanish too.
 - Light, water, shadows and everything else on the graphics card is our own renderer. With **Shader effects** switched off, the picture stays close to the plain game. With effects on, it adds shadows, reflections, glow and foam that the game does not have.
 
 ## How it is checked
@@ -23,6 +24,7 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Code of terrain features and trees, compared method by method across the jars of all 21 versions | The differences that change the world are built in |
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Animals of 4,097 new Overworld chunks and 2,469 Nether chunks in the 21 versions. The spawn, light and set-up code of each official server ran on chunks made by MCSEEDR | Same kinds, numbers, places, turns and light. Same looks and gear, apart from the point about looks below |
+| Loading of new chunks: 48 areas of 12 by 12 chunks, half in the Overworld and half in the Nether, made by MCSEEDR and then loaded by the official code of 26.4.1 | Identical in all 93,753 blocks that changed |
 | Layout of the Overworld's biomes, built by the official classes of 26.1 to 26.4.1 in MCSEEDR's Java interpreter, against the tables of chunker | Identical |
 | Every file of the official 26.4.1 server against 26.4 | Same generator classes and world data. Only the version number inside the templates differs, so the 21 versions above stand for 26.4.1 too |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
@@ -47,6 +49,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 **Water and lava**
 
 - Fluids run until they come to rest, but at most 15 blocks from where they start.
+- The game lets rising lava wait for a random time and loads chunks in no fixed order. Where water and lava race each other, the stone between them can differ, also between two runs of the game.
 - Foam at shores, spray at waterfalls and the tint of shallow water are additions of the effects.
 
 **Mobs and items**

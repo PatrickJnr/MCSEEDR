@@ -529,9 +529,11 @@ pub fn is_face_sturdy(env: &FeatureEnv, state: BlockState, d: Direction) -> bool
 pub fn post_process_pos(env: &FeatureEnv, state: BlockState, p: BlockPos) -> Option<BlockPos> {
     let b = &env.b;
     let block = env.blocks.block_of(state);
-    if block == b.brown_mushroom || block == b.red_mushroom {
+    // Up to 1.21.11 magma itself is looked at again, and soul sand is not.
+    let columns = env.version >= McVersion::V26_1;
+    if block == b.brown_mushroom || block == b.red_mushroom || block == b.magma_block && !columns {
         Some(p)
-    } else if block == b.soul_sand || block == b.magma_block {
+    } else if columns && (block == b.soul_sand || block == b.magma_block) {
         Some(p.above())
     } else {
         None

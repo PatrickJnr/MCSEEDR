@@ -4,6 +4,7 @@ mod environment;
 mod far;
 mod fluids;
 mod jvm;
+mod loading;
 mod mobs;
 mod snapshot;
 mod structures;
@@ -24,11 +25,12 @@ pub use textures::{
 pub use zoo::{Motion, read_look};
 
 use fluids::Fluids;
+use loading::{Area, habits, refresh_marked};
 use mobs::{banner_look, mobs_of, spawner_look, trial_look};
 use textures::is_invisible;
 
 use anyhow::{Context, Result, anyhow, bail};
-use chunker_data::blocks::{BlockRegistry, BlockState};
+use chunker_data::blocks::{BlockRegistry, BlockState, Fluid};
 use chunker_data::{DataPacks, Identifier, McVersion, vanilla};
 use chunker_worldgen::biome::climate::ParameterList;
 use chunker_worldgen::biome::{BiomeRegistry, BiomeResolver, BiomeSource};
@@ -197,6 +199,7 @@ pub struct ChunkData {
     pub models: Vec<Arc<BlockModel>>,
     pub block_entities: Vec<BlockEntityEntry>,
     pub mobs: Vec<Mob>,
+    pub streams: Vec<[i32; 3]>,
 }
 
 impl ChunkData {
@@ -1180,6 +1183,20 @@ impl Java263Data {
         let (registry, templates) = self.structure_data().map_err(anyhow::Error::msg)?;
         features.templates = templates.clone();
         let structures = Some(StructureGenerator::new(registry, templates, &generator));
+        let washed_away = Identifier::vanilla("washed_away_by_fluids");
+        let washed_away = self
+            .registries
+            .block_tag(&washed_away)
+            .ok()
+            .filter(|states| !states.is_empty());
+        let fluids = Fluids::new(
+            &self.registries.blocks,
+            washed_away.as_deref(),
+            habits(&self.registries.blocks, |block| {
+                features.behaviours.kind(block)
+            }),
+            dimension == Dimension::Nether,
+        );
         Ok(Java263Generator {
             data: self.clone(),
             seed,
@@ -1189,7 +1206,7 @@ impl Java263Data {
             generator,
             features,
             structures,
-            fluids: Fluids::new(&self.registries.blocks, dimension == Dimension::Nether),
+            fluids,
             starts: StartCache::new(spec.min_y, spec.height),
             terrain: TerrainCache::default(),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
@@ -2051,7 +2068,7 @@ impl Java263Generator {
         }
         let base_x = tile_x * 2;
         let base_z = tile_z * 2;
-        let mut chunks = self.decorated_area(base_x as i32, base_z as i32, 2);
+        let mut chunks = self.loaded_area(base_x as i32, base_z as i32, 2);
         (0..4)
             .map(|position| {
                 let (ox, oz) = (position % 2, position / 2);
@@ -2139,7 +2156,7 @@ impl Java263Generator {
         let cx0 = base_chunk_x as i32;
         let cz0 = base_chunk_z as i32;
         let terrain_side = t + 4;
-        let chunks = self.decorated_area(cx0, cz0, t);
+        let chunks = self.loaded_area(cx0, cz0, t);
         let registry = &self.data.registries.blocks;
         let textures = self.data.textures.as_deref();
         let mut cache: HashMap<u16, VoxelBlock> = HashMap::new();
@@ -2343,14 +2360,23 @@ impl Java263Generator {
         let mut chunks = self.terrain_area(cx0, cz0, size);
         self.each_region(&mut chunks, [cx0, cz0, size, 1], work);
         self.each_region(&mut chunks, [cx0, cz0, size, 0], spawn_original_mobs);
-        let blocks = &self.data.registries.blocks;
-        self.fluids
-            .settle(blocks, &mut chunks, [cx0 - 2, cz0 - 2], size + 4);
+        chunks
+    }
+
+    fn loaded_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+        let mut chunks = self.decorated_area(cx0, cz0, size);
+        self.each_region(&mut chunks, [cx0, cz0, size, 1], refresh_marked);
+        self.fluids.settle(Area {
+            env: &self.features,
+            chunks: &mut chunks,
+            corner: [cx0 - 2, cz0 - 2],
+            side: size + 4,
+        });
         chunks
     }
 
     fn generate_proto_full(&self, cx: i32, cz: i32) -> ProtoChunk {
-        self.decorated_area(cx, cz, 1).swap_remove(12)
+        self.loaded_area(cx, cz, 1).swap_remove(12)
     }
 
     fn spawn_density(&self, key: &str) -> Result<Df> {
@@ -2508,7 +2534,6 @@ impl Java263Generator {
         let cx = chunk_x as i32;
         let cz = chunk_z as i32;
         let registry = &self.data.registries.blocks;
-        place_bubble_columns(chunk, registry);
         let mut state_lookup: HashMap<u16, u16> = HashMap::new();
         let mut state_ids: Vec<u16> = Vec::new();
         let mut blocks = Vec::with_capacity((self.height as usize) * 256);
@@ -2653,48 +2678,14 @@ impl Java263Generator {
             models,
             block_entities,
             mobs,
+            streams: chunk
+                .fluid_ticks
+                .list
+                .iter()
+                .filter(|tick| matches!(tick.0, Fluid::FlowingWater | Fluid::FlowingLava))
+                .map(|tick| [tick.1, tick.2, tick.3])
+                .collect(),
         })
-    }
-}
-
-fn place_bubble_columns(chunk: &mut ProtoChunk, registry: &chunker_data::blocks::BlockRegistry) {
-    let Some(bubble) = registry.default_state(&Identifier::vanilla("bubble_column")) else {
-        return;
-    };
-    let Some(magma) = registry.block_by_name(&Identifier::vanilla("magma_block")) else {
-        return;
-    };
-    let soul = registry.block_by_name(&Identifier::vanilla("soul_sand"));
-    let drag_true = registry
-        .with_property(bubble, "drag", "true")
-        .unwrap_or(bubble);
-    let drag_false = registry
-        .with_property(bubble, "drag", "false")
-        .unwrap_or(bubble);
-    let top = chunk.min_y + chunk.height;
-    for z in 0..16 {
-        for x in 0..16 {
-            for y in chunk.min_y..top - 1 {
-                let base = chunk.get_block(x, y, z);
-                let id = registry.block_of(base);
-                let is_soul = soul == Some(id);
-                if id != magma && !is_soul {
-                    continue;
-                }
-                let above = chunk.get_block(x, y + 1, z);
-                if !registry.flags(above).is_water_fluid() {
-                    continue;
-                }
-                let column = if id == magma { drag_true } else { drag_false };
-                for yy in y + 1..top {
-                    let state = chunk.get_block(x, yy, z);
-                    if !registry.flags(state).is_water_fluid() {
-                        break;
-                    }
-                    chunk.set_block_raw(x, yy, z, column);
-                }
-            }
-        }
     }
 }
 
@@ -3149,6 +3140,7 @@ mod tests {
                 at: [1.0, 2.0, 3.0],
                 yaw: 90.0,
             }],
+            streams: vec![[51, -62, -57]],
         };
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
         let key = chunk_cache_key(
@@ -3689,7 +3681,7 @@ mod tests {
     }
 
     #[test]
-    fn chunks_are_dark_while_they_are_filled() {
+    fn chunks_are_dark_while_they_are_filled_and_lit_when_they_load() {
         let cache = default_cache_dir();
         let jar = cache.join("26.3").join("server-26.3.jar");
         if !jar.is_file() {
@@ -3699,7 +3691,7 @@ mod tests {
             Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
         let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
         let generator = data.generator(seed, Dimension::Overworld).unwrap();
-        let mut chunk = generator.generate_proto_full(127, -138);
+        let mut chunk = generator.decorated_area(127, -138, 1).swap_remove(12);
         let (x, z) = (2038, -2204);
         let y = chunk.height_at(HeightmapKind::WorldSurface, x, z) - 1;
         let blocks = &generator.data.registries.blocks;
@@ -3707,6 +3699,8 @@ mod tests {
             [y, y - 1].map(|y| blocks.describe(chunk.get_block(x, y, z)).to_string());
         assert_eq!(plant, "minecraft:brown_mushroom");
         assert!(ground.starts_with("minecraft:grass_block"), "{ground}");
+        let loaded = generator.generate_proto_full(127, -138);
+        assert!(blocks.flags(loaded.get_block(x, y, z)).is_air());
     }
 
     #[test]
@@ -4211,7 +4205,7 @@ mod tests {
                 Dimension::Overworld,
                 0,
                 0,
-                0x7f12c9ceffa540e7,
+                0x1fb1abf764d8af57,
             ),
             (
                 "26.3",

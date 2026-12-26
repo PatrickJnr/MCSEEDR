@@ -10,7 +10,7 @@ use chunker_nbt::Compound;
 
 use super::FeatureEnv;
 use crate::biome::{BiomeId, ChunkBiomes};
-use crate::chunk::{HeightmapKind, ProtoChunk};
+use crate::chunk::{HeightmapKind, ProtoChunk, Ticks};
 use crate::random::AnyRandom;
 use crate::structure::geom::{BlockPos, BoundingBox, Direction};
 
@@ -38,6 +38,8 @@ pub struct Region<'a> {
     pub structure_pieces: Vec<(chunker_data::Identifier, Vec<BoundingBox>)>,
     /// Structure pieces changed so far; regions of one job share a clone.
     pub piece_states: crate::structure::build::PieceStates,
+    /// True once the light of the chunks is there (after the `light` step). Features see darkness.
+    pub lit: bool,
 }
 
 impl<'a> Region<'a> {
@@ -61,6 +63,7 @@ impl<'a> Region<'a> {
             log: None,
             structure_pieces: Vec::new(),
             piece_states: Default::default(),
+            lit: false,
         }
     }
 
@@ -186,7 +189,8 @@ impl<'a> Region<'a> {
                 chunk.block_entities.remove(&(p.x, p.y, p.z));
             }
         }
-        if update_flags & flags::KNOWN_SHAPE == 0
+        // Up to 1.21.4 a known shape did not matter.
+        if (update_flags & flags::KNOWN_SHAPE == 0 || env.version < McVersion::V1_21_5)
             && let Some(pp) = super::behaviour::post_process_pos(env, state, p)
         {
             self.mark_post_processing(pp);
@@ -214,6 +218,19 @@ impl<'a> Region<'a> {
         match self.slot(x, z) {
             Some(i) => self.chunks[i].height_at(kind, x, z) + 1,
             None => self.env.min_y,
+        }
+    }
+
+    /// A y above every block of the column: the `WORLD_SURFACE` height if that heightmap is there.
+    pub fn free_above(&self, x: i32, z: i32) -> i32 {
+        let Some(i) = self.slot(x, z) else {
+            return self.env.min_y;
+        };
+        let (chunk, kind) = (&self.chunks[i], HeightmapKind::WorldSurface);
+        if chunk.heightmaps.is_primed(kind) {
+            chunk.heightmaps.first_available(kind, x & 15, z & 15)
+        } else {
+            chunk.highest_section_position() + 16
         }
     }
 
@@ -263,6 +280,13 @@ impl<'a> Region<'a> {
     pub fn has_block_tick(&self, p: BlockPos, block: BlockId) -> bool {
         self.slot(p.x, p.z)
             .is_some_and(|i| self.chunks[i].block_ticks.has(block, p.x, p.y, p.z))
+    }
+
+    /// Exchanges the scheduled block ticks of the nine chunks with `ticks`.
+    pub fn swap_block_ticks(&mut self, ticks: &mut [Ticks<BlockId>; 9]) {
+        for (chunk, ticks) in self.chunks.iter_mut().zip(ticks) {
+            std::mem::swap(&mut chunk.block_ticks, ticks);
+        }
     }
 
     /// The decorated chunk.
@@ -340,8 +364,9 @@ impl<'a> Region<'a> {
         }
     }
 
-    pub fn raw_brightness(&self, _p: BlockPos, _darkening: i32) -> i32 {
-        0
+    /// `getRawBrightness(pos, 0) >= least`.
+    pub fn is_lit(&self, p: BlockPos, least: i32) -> bool {
+        self.lit && crate::entity::animals::raw_brightness(self, p, least) >= least
     }
 
     /// `getBrightness(LightLayer.BLOCK, pos)`.

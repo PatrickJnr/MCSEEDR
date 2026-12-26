@@ -65,6 +65,7 @@ impl ChunkData {
             models,
             block_entities: Vec::new(),
             mobs: Vec::new(),
+            streams: Vec::new(),
         })
     }
 }

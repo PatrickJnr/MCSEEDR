@@ -11,10 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
-pub const CHUNK_CACHE_REVISION: u32 = 28;
+pub const CHUNK_CACHE_REVISION: u32 = 29;
 pub const DEFAULT_CHUNK_CACHE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAGIC: &[u8; 4] = b"MCS1";
-const FORMAT: u32 = 8;
+const FORMAT: u32 = 9;
 const MAX_PAYLOAD: u64 = 256 << 20;
 const HASH_START: u64 = 0xcbf29ce484222325;
 const OBSOLETE_FOLDERS: [&str; 3] = ["atlas-cache", "entity-captures", "mesh-cache"];
@@ -609,6 +609,10 @@ fn encode_chunk(chunk: &ChunkData) -> Vec<u8> {
             writer.f32(value);
         }
     }
+    writer.u32(chunk.streams.len() as u32);
+    for value in chunk.streams.iter().flatten() {
+        writer.i32(*value);
+    }
     writer.bytes
 }
 
@@ -792,6 +796,11 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
             yaw,
         });
     }
+    let streams_len = reader.len(MAX_ENTRIES)?;
+    let mut streams = Vec::with_capacity(streams_len.min(reader.remaining() / 12));
+    for _ in 0..streams_len {
+        streams.push([reader.i32()?, reader.i32()?, reader.i32()?]);
+    }
     if reader.offset != bytes.len() {
         return None;
     }
@@ -808,6 +817,7 @@ fn decode_chunk(bytes: &[u8]) -> Option<ChunkData> {
         models,
         block_entities,
         mobs,
+        streams,
     })
 }
 

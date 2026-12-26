@@ -392,7 +392,7 @@ fn follows_rule(region: &mut Region, rule: &Rule, pos: BlockPos) -> bool {
             return region.is_empty_block(above);
         }
     };
-    fits && raw_brightness(region, pos) > 8
+    fits && raw_brightness(region, pos, 0) > 8
 }
 
 /// `Mob.checkSpawnRules` (`getWalkTargetValue` is not negative) and `checkSpawnObstruction`.
@@ -406,7 +406,7 @@ fn may_stay(region: &mut Region, rule: &Rule, spot: &Spot) -> bool {
         Rule::On(_) | Rule::PolarBear { .. } => ground == region.env.b.grass_block,
     };
     // `getPathfindingCostFromLightLevels` without ambient light.
-    if !favoured && raw_brightness(region, pos) < 12 {
+    if !favoured && raw_brightness(region, pos, 0) < 12 {
         return false;
     }
     let cells = |i: usize| math::floor(spot.low[i])..math::ceil(spot.high[i]);
@@ -416,8 +416,9 @@ fn may_stay(region: &mut Region, rule: &Rule, spot: &Spot) -> bool {
 }
 
 /// `getRawBrightness(pos, 0)`: the brighter of sky and block light. Follows the ways light can take
-/// to `pos` backwards, shortest first, until no source further away could be brighter.
-fn raw_brightness(region: &mut Region, pos: BlockPos) -> i32 {
+/// to `pos` backwards, shortest first, until no source further away could be brighter. Results below
+/// `least` are only sure to be below it.
+pub(crate) fn raw_brightness(region: &Region, pos: BlockPos, least: i32) -> i32 {
     let env = region.env;
     let mut sky_bottoms = FxHashMap::default();
     let mut waiting: [Vec<BlockPos>; 15] = Default::default();
@@ -425,7 +426,7 @@ fn raw_brightness(region: &mut Region, pos: BlockPos) -> i32 {
     let mut best = 0;
     waiting[0].push(pos);
     for loss in 0..15 {
-        if 15 - loss as i32 <= best {
+        if 15 - (loss as i32) < least.max(best + 1) {
             break;
         }
         while let Some(p) = waiting[loss].pop() {
@@ -456,8 +457,8 @@ fn raw_brightness(region: &mut Region, pos: BlockPos) -> i32 {
 }
 
 /// `ChunkSkyLightSources.getLowestSourceY`: the lowest block of a column in full sky light.
-fn sky_bottom(region: &mut Region, x: i32, z: i32) -> i32 {
-    let mut pos = BlockPos::new(x, region.height(HeightmapKind::WorldSurface, x, z), z);
+fn sky_bottom(region: &Region, x: i32, z: i32) -> i32 {
+    let mut pos = BlockPos::new(x, region.free_above(x, z), z);
     let mut state = BlockState::AIR;
     while pos.y > region.min_y() {
         let below = region.get(pos.below());

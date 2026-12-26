@@ -8,6 +8,7 @@ use std::sync::Arc;
 use chunker_data::blocks::{BlockRegistry, BlockState};
 
 use crate::block_set::StateSet;
+use crate::structure::geom::BlockPos;
 
 pub use heightmap::{HeightmapKind, Heightmaps, is_opaque_in};
 
@@ -329,6 +330,20 @@ impl ProtoChunk {
         }
         let si = self.section_index(y);
         self.post_processing[si].push(((x & 15) | ((y & 15) << 4) | ((z & 15) << 8)) as i16);
+    }
+
+    /// World positions of `postProcessing`, in the order they were marked within each section.
+    pub fn marked(&self) -> Vec<BlockPos> {
+        let (west, north, floor) = (self.min_block_x(), self.min_block_z(), self.min_y);
+        let sections = self.post_processing.iter().enumerate();
+        sections
+            .flat_map(|(section, packed)| {
+                packed.iter().map(move |packed| {
+                    let [x, y, z] = [0, 4, 8].map(|shift| i32::from(*packed) >> shift & 15);
+                    BlockPos::new(west + x, floor + section as i32 * 16 + y, north + z)
+                })
+            })
+            .collect()
     }
 
     /// `getHeight(type, x, z)` = first available - 1.
