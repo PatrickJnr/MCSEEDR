@@ -320,6 +320,7 @@ fn terrain_without_data_does_not_download() {
     let output = Command::new(env!("CARGO_BIN_EXE_mcseedr"))
         .args(&command)
         .env("MCSEEDR_JARS_DIR", &dir)
+        .env("MCSEEDR_CACHE_DIR", &dir)
         .output()
         .unwrap();
     assert!(!output.status.success());
