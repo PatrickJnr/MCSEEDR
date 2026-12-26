@@ -106,6 +106,11 @@ pub trait Piece: Send + Sync + 'static {
     fn post_process_ported(&self) -> bool {
         false
     }
+    /// Whether the first decorated chunk decides something for the others, because vanilla changes
+    /// a field of the piece in `postProcess`.
+    fn first_chunk_decides(&self) -> bool {
+        false
+    }
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 

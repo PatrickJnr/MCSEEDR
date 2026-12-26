@@ -50,7 +50,7 @@ use mcseedr_core::{
     VoxelFluid, VoxelSource,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -2240,16 +2240,43 @@ impl Java263Generator {
         positions().map(|(x, z)| terrain(x, z).clone()).collect()
     }
 
+    fn deciding_chunks(&self, cx0: i32, cz0: i32, size: i32) -> BTreeSet<(i32, i32)> {
+        let mut deciding = BTreeSet::new();
+        let Some(structures) = &self.structures else {
+            return deciding;
+        };
+        let decorated = |x: i32, z: i32| {
+            (cx0 - 1..=cx0 + size).contains(&x) && (cz0 - 1..=cz0 + size).contains(&z)
+        };
+        for z in cz0 - 8..cz0 + size + 8 {
+            for x in cx0 - 8..cx0 + size + 8 {
+                let starts = self.starts.starts(structures, &self.generator, x, z);
+                let pieces = starts.iter().flat_map(|start| &start.pieces);
+                for piece in pieces.filter(|piece| piece.first_chunk_decides()) {
+                    let area = piece.bbox();
+                    let (x0, x1) = (area.min_x >> 4, area.max_x >> 4);
+                    let (z0, z1) = (area.min_z >> 4, area.max_z >> 4);
+                    if x1 < cx0 || x0 >= cx0 + size || z1 < cz0 || z0 >= cz0 + size {
+                        continue;
+                    }
+                    let order = (z0..=z1).flat_map(|z| (x0..=x1).map(move |x| (z, x)));
+                    deciding.extend(order.take_while(|&(z, x)| !decorated(x, z)));
+                }
+            }
+        }
+        deciding
+    }
+
     fn decorate_chunks(
         &self,
         chunks: &mut [ProtoChunk],
         cx0: i32,
         cz0: i32,
         size: i32,
+        pieces: &PieceStates,
         work: impl Fn(&mut FeatureRegion),
     ) {
         let side = (size + 4) as usize;
-        let pieces = PieceStates::default();
         for dz in 0..size + 2 {
             for dx in 0..size + 2 {
                 let first = dz as usize * side + dx as usize;
@@ -2266,10 +2293,15 @@ impl Java263Generator {
     }
 
     fn decorated_area(&self, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
+        const ONLY_MARGIN: i32 = -1;
+        let pieces = PieceStates::default();
+        let work = |region: &mut FeatureRegion| self.decorate_region(region);
+        for (cz, cx) in self.deciding_chunks(cx0, cz0, size) {
+            let mut around = self.terrain_area(cx + 1, cz + 1, ONLY_MARGIN);
+            self.decorate_chunks(&mut around, cx + 1, cz + 1, ONLY_MARGIN, &pieces, work);
+        }
         let mut chunks = self.terrain_area(cx0, cz0, size);
-        self.decorate_chunks(&mut chunks, cx0, cz0, size, |region| {
-            self.decorate_region(region)
-        });
+        self.decorate_chunks(&mut chunks, cx0, cz0, size, &pieces, work);
         let blocks = &self.data.registries.blocks;
         self.fluids
             .settle(blocks, &mut chunks, [cx0 - 2, cz0 - 2], size + 4);
@@ -3570,6 +3602,69 @@ mod tests {
             }
             assert!(used.iter().flat_map(|c| &c.mobs).any(|m| *m.look == *mob));
         }
+    }
+
+    #[test]
+    fn the_first_chunk_of_a_piece_decides_for_every_tile() {
+        let cache = default_cache_dir();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        for version in ["1.21.1", "26.3"] {
+            let jar = cache.join(version).join(format!("server-{version}.jar"));
+            if !jar.is_file() {
+                continue;
+            }
+            let game = McVersion::parse(version).unwrap();
+            let data = Java263Data::open_version(&cache, game, Some(&jar), false, None).unwrap();
+            let generator = data.generator(seed, Dimension::Overworld).unwrap();
+            let spawner = |x: i64| {
+                let chunk = generator.generate(x.div_euclid(16), -407).unwrap();
+                let at = [x.rem_euclid(16) as f32 + 0.5, 40.0, 12.5];
+                chunk.mobs.iter().any(|mob| mob.at == at)
+            };
+            assert_eq!([spawner(-1777), spawner(-1760)], [true, false], "{version}");
+
+            let ship = |chunks: &[ProtoChunk]| -> Vec<i32> {
+                let last = chunks.iter().find(|c| (c.x, c.z) == (366, -93)).unwrap();
+                let blocks = &generator.data.registries.blocks;
+                let mut found = Vec::new();
+                for y in 50..90 {
+                    for z in -1477..=-1469 {
+                        for x in 5856..=5859 {
+                            let state = last.get_block(x, y, z);
+                            if blocks.describe(state).to_string().contains("planks") {
+                                found.extend([x, y, z]);
+                            }
+                        }
+                    }
+                }
+                found
+            };
+            let alone = ship(&generator.decorated_area(366, -93, 1));
+            let together = ship(&generator.decorated_area(364, -93, 3));
+            assert!(!alone.is_empty() && !together.is_empty(), "{version}");
+            assert_eq!(alone, together, "{version}");
+        }
+    }
+
+    #[test]
+    fn chunks_are_dark_while_they_are_filled() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.is_file() {
+            return;
+        }
+        let data =
+            Java263Data::open_version(&cache, McVersion::V26_3, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(mcseedr_core::Edition::Java, "dasboot").unwrap();
+        let generator = data.generator(seed, Dimension::Overworld).unwrap();
+        let mut chunk = generator.generate_proto_full(127, -138);
+        let (x, z) = (2038, -2204);
+        let y = chunk.height_at(HeightmapKind::WorldSurface, x, z) - 1;
+        let blocks = &generator.data.registries.blocks;
+        let [plant, ground] =
+            [y, y - 1].map(|y| blocks.describe(chunk.get_block(x, y, z)).to_string());
+        assert_eq!(plant, "minecraft:brown_mushroom");
+        assert!(ground.starts_with("minecraft:grass_block"), "{ground}");
     }
 
     #[test]

@@ -24,15 +24,14 @@ The goal is a picture that matches the game. This page says what comes straight 
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Fingerprints of 25 chunks from several versions and all dimensions | Guard against accidental changes |
 
-The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker assumes full light while a chunk is filled, whereas official chunks show that it is usually dark, which matters for mushrooms and crops.
+The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR grows them. And chunker gives a chunk full light while it is filled. Official chunks show that it is dark then, so MCSEEDR keeps it dark. This decides where mushrooms and crops can stand.
 
 ## Known differences
 
 **World generation**
 
-- The game fills neighbouring chunks in no fixed order. Where two of them touch, single ores or plants depend on that order and can differ, also between two runs of the game.
-- Up to 1.21.1 the game picks the side of a tree for a bee nest at random. The nest is on the right tree but maybe on another side.
-- A spider corridor of a mineshaft that crosses three chunks can in rare cases have two spawners.
+- The game fills neighbouring chunks in no fixed order. Where two of them touch, single ores or plants depend on that order and can differ, also between two runs of the game. The first chunk also places the spawner of a spider corridor that runs through several, and from 26.1 on it decides how deep a beached ship lies. MCSEEDR always starts in the north-west.
+- Up to 1.21.1 the game shuffles the sides of a tree for a bee nest with a random generator of its own, which does not know the seed. Two runs of the game give two results, so there is nothing to reproduce. The nest is on the right tree but maybe on another side.
 - Animals that the game adds to new chunks are not shown yet. Villagers, golems, cats, shulkers and other mobs that belong to a structure are.
 
 **Water and lava**

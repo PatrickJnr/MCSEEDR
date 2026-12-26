@@ -93,6 +93,9 @@ impl super::start::Piece for TemplatedPiece {
             TemplatedKind::NetherFossil => "minecraft:nefos",
         }
     }
+    fn first_chunk_decides(&self) -> bool {
+        matches!(self.kind, TemplatedKind::Shipwreck { beached: true, .. })
+    }
     fn save_extra(&self, tag: &mut Compound) {
         let pos = self.template_pos;
         tag.insert("TPX", pos.x);
@@ -795,8 +798,10 @@ impl TemplatedPiece {
     fn post_process_impl(&self, ctx: &mut PieceCtx, random: &mut dyn RandomSource) {
         let template = ctx.structures.templates.get(&self.template);
         let mut settings = self.settings(ctx);
-        // Vanilla mutates the piece, so later chunks see the first chunk's adjustment.
-        let (mut pos, mut adjusted) = ctx.piece_state(|s| s.template).unwrap_or((
+        // Vanilla mutates the piece, so later chunks see the first chunk's adjustment. Before 26.1
+        // every chunk adjusts the height again.
+        let shared = ctx.region.env.version >= McVersion::V26_1;
+        let (mut pos, mut adjusted) = ctx.piece_state(|s| s.template).filter(|_| shared).unwrap_or((
             self.template_pos,
             matches!(
                 self.kind,

@@ -45,6 +45,9 @@ impl super::start::Piece for MsPiece {
             MsKind::Stairs => "minecraft:msstairs",
         }
     }
+    fn first_chunk_decides(&self) -> bool {
+        matches!(self.kind, MsKind::Corridor { spider_corridor: true, .. })
+    }
     fn save_extra(&self, tag: &mut Compound) {
         tag.insert("MST", self.mesa as i32);
         match &self.kind {

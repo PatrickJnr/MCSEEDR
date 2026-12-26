@@ -8,6 +8,7 @@
 - The generator follows the code of every version, for example the older rules for lakes, disks, corals, geodes, mushrooms and bee nests.
 - Facts about blocks, such as light, shape and what they can carry, come from the classes of each version. Before, 19 older versions shared those of 26.3.
 - Kelp, bamboo and other plants that thin out are counted with the precision of each version.
+- A spider corridor has one spawner, however many chunks it runs through. A beached ship lies at one height, except before 26.1, where the game itself cuts it at the borders of chunks.
 - Chests, piston heads and other turned blocks in structures of older versions face the right way.
 - The Nether and End of Java 1.18.2 have the right terrain and biomes.
 - Water and lava flow from springs, aquifers and cliffs.
