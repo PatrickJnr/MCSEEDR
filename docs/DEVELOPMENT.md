@@ -27,7 +27,7 @@ Use release builds, also for tests: the world generator is painfully slow withou
 build.bat
 ```
 
-It empties `target`, builds the app and the command line tool, and packs both into `dist\MCSEEDR-<version>-windows-x64.zip`. `/nopause` skips the final key press.
+It empties `target`, builds the app and the command line tool, and packs the setup, the portable zip and the update files into `dist\v<version>`. That needs the .NET SDK 8 or newer. `/nopause` skips the final key press, and `tools\package-windows.ps1 -SkipBuild` only packs. [RELEASING.md](RELEASING.md) has the steps from there to a published release.
 
 ## Tests and game files
 
@@ -72,6 +72,7 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 | `MCSEEDR_WINDOW_SIZE` | Window size at start, for example `1600x1000` |
 | `MCSEEDR_TELEMETRY_URL` | Server that gets the usage statistics, to test against a website on your own computer |
 | `MCSEEDR_TOUR` | Plan of a picture tour, set by `tools/tour.py` |
+| `MCSEEDR_TEST_FEED` | Read when the app is compiled, not when it runs: another place to look for updates, set by `tools/test-update.ps1` |
 
 ## Conventions
 

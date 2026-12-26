@@ -123,9 +123,9 @@ const COMMANDS: [(&str, &str, &str, &str, Command); 15] = [
     ),
     (
         icons::ARROW_CLOCKWISE,
-        "Look for updates",
+        "Check for updates",
         "",
-        "new version release",
+        "look new version release",
         |app, ctx| app.check_updates(false, ctx),
     ),
 ];

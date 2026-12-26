@@ -44,6 +44,10 @@ impl Default for Exports {
 }
 
 impl Exports {
+    pub(super) fn running(&self) -> bool {
+        self.job.busy() || self.batch.busy()
+    }
+
     pub(super) fn finish_picture(&mut self) {
         let slot = self.slot.lock();
         slot.unwrap_or_else(PoisonError::into_inner).take();

@@ -10,7 +10,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/java` | Reads the game jars, generates worlds, lets fluids flow, builds far terrain, runs the game's model code, keeps the chunk cache. |
 | `crates/cubiomes` | Safe wrapper around the C library in `native/cubiomes`: biome maps and structure positions for old Java and for Bedrock. |
 | `crates/renderer` | Meshes, GPU renderer, sky, water, shadows and a small software rasteriser for the command line. |
-| `crates/export` | Downloads from Mojang, PNG maps, structure lists, update check. |
+| `crates/export` | Downloads from Mojang, PNG maps, structure lists. |
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
 
@@ -73,7 +73,7 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 
 ## Connections
 
-MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for updates. Two more connections exist, both off by default:
+MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for updates (`updates.rs`, described in [UPDATES.md](UPDATES.md)). Two more connections exist, both off by default:
 
 **Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants at the top of the file. The privacy page of the website has the same ones, so change both or neither.
 
@@ -104,7 +104,8 @@ The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is
 
 | File | Use |
 | --- | --- |
-| `build.bat` | Fresh build and zip for Windows |
+| `build.bat` | Fresh build for Windows, packed by `tools/package-windows.ps1` as setup, portable zip and update files |
+| `tools/test-update.ps1` | Updates a test copy from a server on the same computer, with `-Broken` from a damaged package |
 | `tools/tour.py` | Starts the app, visits a list of views, saves a picture and the timings of each |
 | `tools/names.py`, `tools/fetch_mappings.py` | Rebuild the name table for obfuscated versions |
 | `tools/block_tables.py` | Asks the block classes of a version for their facts and writes the tables in `vendor/chunker-data`, needs a JDK |

@@ -506,6 +506,7 @@ impl McseedrApp {
                 self.minimap(ctx, window);
             }
         }
+        self.update_notice(ctx, window);
         self.keys_overlay(ctx);
     }
 
@@ -1222,7 +1223,7 @@ impl McseedrApp {
                                         }
                                     }
                                     Then::Link(link) => {
-                                        if btn("Open").small().clicked(ui) {
+                                        if btn("What is new").small().clicked(ui) {
                                             ui.ctx().open_url(egui::OpenUrl::new_tab(link));
                                             close = Some(index);
                                         }

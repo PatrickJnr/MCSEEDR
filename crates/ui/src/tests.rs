@@ -7,6 +7,8 @@ fn another_window_hands_over_its_privacy_choices_and_nothing_else() {
         telemetry: true,
         telemetry_seeds: true,
         install_id: "0123".to_string(),
+        update_on_launch: false,
+        skipped_update: "0.2.0".to_string(),
         fov: 91.0,
         ..UiSettings::default()
     };
@@ -259,6 +261,11 @@ fn ui_settings_round_trip_and_sanitize() {
         player_idle: false,
         player_username: "Tester".to_string(),
         player_skin_path: "C:/skin.png".to_string(),
+        update_on_launch: false,
+        skipped_update: "0.2.0".to_string(),
+        telemetry: true,
+        install_id: "0123".to_string(),
+        discord: PresenceMode::ShowSeed,
         ..UiSettings::default()
     };
     settings.save(&path).expect("save settings");
@@ -282,6 +289,16 @@ fn ui_settings_round_trip_and_sanitize() {
     let upgraded = UiSettings::load(&path);
     assert_eq!(upgraded.theme, Theme::Nether);
     assert_eq!(upgraded.lod_range, crate::stream::LOD_RANGE_DEFAULT);
+    let older = UiSettings {
+        revision: 1,
+        ..settings
+    };
+    older.save(&path).expect("save older settings");
+    let upgraded = UiSettings::load(&path);
+    assert_eq!(upgraded.view_distance, UiSettings::default().view_distance);
+    let mut same_choices = upgraded.clone();
+    same_choices.take_choices(&older);
+    assert_eq!(upgraded, same_choices);
     let _ = std::fs::remove_file(path);
 }
 

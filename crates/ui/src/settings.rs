@@ -113,7 +113,7 @@ impl Quality {
     }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(super) fn size_text(bytes: u64) -> String {
     let megabytes = bytes as f64 / 1_048_576.0;
     if megabytes >= 1000.0 {
         format!("{:.1} GB", megabytes / 1024.0)
@@ -614,8 +614,8 @@ impl McseedrApp {
         toggle(
             ui,
             &mut self.prefs.update_on_launch,
-            "Look for updates at the start",
-            "Asks GitHub for the newest release and sends no personal data.",
+            "Check for updates at the start",
+            "Asks GitHub for the newest version. Nothing is downloaded until you choose it.",
         );
         note(
             ui,
@@ -633,8 +633,12 @@ impl McseedrApp {
         );
         ui.label("Created by Patrick Jr.");
         ui.horizontal(|ui| {
-            let busy = self.update.busy();
-            let text = if busy { "Checking" } else { "Look for updates" };
+            let busy = self.updates.looking();
+            let text = if busy {
+                "Checking"
+            } else {
+                "Check for updates"
+            };
             if btn(text).small().enabled(!busy).clicked(ui) {
                 self.check_updates(false, ctx);
             }

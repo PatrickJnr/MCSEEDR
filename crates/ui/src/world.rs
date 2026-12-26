@@ -468,12 +468,6 @@ impl McseedrApp {
         });
     }
 
-    pub(super) fn check_updates(&mut self, quiet: bool, ctx: &egui::Context) {
-        self.update_quiet = quiet;
-        self.update
-            .run(ctx, |_| check_for_updates(env!("CARGO_PKG_VERSION")));
-    }
-
     pub(super) fn pick(&mut self, what: Picked, ctx: &egui::Context) {
         if self.picker.busy() {
             return;
@@ -559,15 +553,6 @@ impl McseedrApp {
             match result {
                 Ok(kinds) => self.kinds = kinds,
                 Err(error) => self.trouble.report(&error),
-            }
-        }
-        if let Some(result) = self.update.poll() {
-            let text = update_result_text(env!("CARGO_PKG_VERSION"), &result);
-            match result {
-                Ok(info) if info.newer => self.shell.say_link(text, info.url),
-                Ok(_) if !self.update_quiet => self.shell.say(text),
-                Err(_) if !self.update_quiet => self.shell.warn(text),
-                _ => {}
             }
         }
         if let Some(Ok((what, Some(path)))) = self.picker.poll() {

@@ -45,8 +45,8 @@ MCSEEDR shows what a Minecraft seed really looks like, without starting the game
 
 ## Get started
 
-1. Get the program. There is no public download yet, but [one command](#build-it-yourself) builds it.
-2. Start `mcseedr-ui.exe`, type a seed, choose a version and press **Load**.
+1. Get the setup or the portable zip from the [download page](https://mcseedr.grimtech.co.uk/download/). Until the first release is out, [build it yourself](#build-it-yourself).
+2. Start MCSEEDR, type a seed, choose a version and press **Load**.
 3. The first time you use a version, MCSEEDR downloads its official files from Mojang, about 100 MB. After that it works offline.
 
 These keys are worth knowing. **F1** lists all of them.
@@ -103,13 +103,15 @@ Install [Rust](https://rustup.rs) and, on Windows, the Visual Studio C++ build t
 cargo run --release -p mcseedr-ui
 ```
 
-`build.bat` makes a fresh build and packs it as a zip in `dist`. Linux builds from source but is tested less often, and macOS has not been tried.
+`build.bat` makes a fresh build and packs the setup, the portable zip and the update files in `dist`. That also needs the [.NET SDK](https://dotnet.microsoft.com/download). Linux builds from source but is tested less often, and macOS has not been tried.
 
 ## Your files and your privacy
 
-Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to check for updates. It sends nothing about you or your seeds unless you switch that on.
+Settings, saved seeds and downloaded game files are in `%LOCALAPPDATA%\MCSEEDR`, pictures and maps in `Pictures\MCSEEDR`. MCSEEDR talks to Mojang for game files and player skins and to GitHub to look for updates. It sends nothing about you or your seeds unless you switch that on.
 
 Settings has a page named Privacy with two switches of that kind, both off: usage statistics under a random ID, and a status on your Discord profile. It lists everything that would be sent, and so does the [privacy page](https://mcseedr.grimtech.co.uk/privacy/) of the website.
+
+When there is a new version, MCSEEDR says so and installs it after one click. It checks the download first, and your files stay where they are. [How updates work](docs/UPDATES.md) has the details. The check at the start can be switched off.
 
 ## More
 

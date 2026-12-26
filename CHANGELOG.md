@@ -36,6 +36,8 @@
 - New logo, icons and lettering. The icons up to 48 pixels are drawn for their size, and both programs carry them.
 - Every text colour of all four themes has a contrast of at least 4.5 to 1, and icons sit in the middle of their buttons.
 - Copying and links work, screen readers get names for all controls, more system fonts are supported.
+- A setup program for Windows that needs no administrator rights, and a portable zip.
+- MCSEEDR updates itself. A notice shows the new version, the size of the download and what is new. One button downloads it, checks it, installs it and starts MCSEEDR again. Nothing is downloaded before that, a version can be skipped, and the check at the start can be switched off.
 - Usage statistics under a random ID and a status on your Discord profile, both off until you switch them on. The new page Privacy in the settings lists everything that would be sent.
 - The Discord status says what you are doing, for how long this world has been open, and the dimension. The seed and the biome appear only if you choose to show the seed.
 - A stored game file that is damaged or belongs to another version is downloaded again.

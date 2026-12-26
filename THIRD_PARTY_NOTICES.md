@@ -642,6 +642,68 @@ exception to the GPL from your modified version.
                      END OF TERMS AND CONDITIONS
 ```
 
+## Velopack
+
+The Windows setup, the small starter `MCSEEDR.exe` and `Update.exe` come from [Velopack](https://github.com/velopack/velopack) 1.2.161 and are packed as its tool `vpk` provides them. The app also links the crate `velopack`. Licence:
+
+```text
+Copyright © 2021 Caelan Sayler
+Copyright © 2024 Velopack Ltd.
+
+Permission is hereby granted,  free of charge,  to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to  use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+`Update.exe` and the setup contain Zstandard. Licence:
+
+```text
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## Rust dependencies
 
 Crates used directly by the workspace:
@@ -664,12 +726,13 @@ Crates used directly by the workspace:
 | `png` | 0.18 | MIT OR Apache-2.0 |
 | `pollster` (tests only) | 1.0 | MIT OR Apache-2.0 |
 | `rustc-hash` | 2.1 | Apache-2.0 OR MIT |
-| `serde`, `serde_json` | 1.0 | MIT OR Apache-2.0 |
+| `semver`, `serde`, `serde_json` | 1.0 | MIT OR Apache-2.0 |
 | `sha1` | 0.11 | MIT OR Apache-2.0 |
 | `ureq` | 3.6 | MIT OR Apache-2.0 |
+| `velopack` | 1.2.161 | MIT |
 | `zip` | 9.10 | MIT |
 
-The Windows build links about 270 crates in total. Their licences are MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, BSD-3-Clause, BSL-1.0, 0BSD, Unlicense, CC0-1.0, Unicode-3.0 and CDLA-Permissive-2.0. Where a crate offers a choice, MCSEEDR uses the MIT or Apache-2.0 option. `cargo metadata --format-version 1` lists every crate with its exact version and licence.
+The Windows build links about 285 crates in total. Their licences are MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, BSD-3-Clause, BSL-1.0, 0BSD, Unlicense, CC0-1.0, Unicode-3.0 and CDLA-Permissive-2.0. Where a crate offers a choice, MCSEEDR uses the MIT or Apache-2.0 option. `cargo metadata --format-version 1` lists every crate with its exact version and licence.
 
 The fonts that come with egui are distributed under `(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0`.
 

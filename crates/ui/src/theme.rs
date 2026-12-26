@@ -308,6 +308,7 @@ pub struct UiSettings {
     pub show_fps: bool,
     pub show_player_marker: bool,
     pub update_on_launch: bool,
+    pub skipped_update: String,
     pub telemetry: bool,
     pub telemetry_seeds: bool,
     pub install_id: String,
@@ -367,6 +368,7 @@ impl Default for UiSettings {
             show_fps: false,
             show_player_marker: false,
             update_on_launch: true,
+            skipped_update: String::new(),
             telemetry: false,
             telemetry_seeds: false,
             install_id: String::new(),
@@ -416,12 +418,15 @@ impl UiSettings {
         self.telemetry = from.telemetry;
         self.telemetry_seeds = from.telemetry_seeds;
         self.install_id.clone_from(&from.install_id);
+        self.update_on_launch = from.update_on_launch;
+        self.skipped_update.clone_from(&from.skipped_update);
     }
 
     pub fn load(path: &Path) -> Self {
         let mut settings = Self::read(path).unwrap_or_default();
         if settings.revision < SETTINGS_REVISION {
-            let fresh = Self::default();
+            let mut fresh = Self::default();
+            fresh.take_choices(&settings);
             settings = Self {
                 theme: settings.theme,
                 time_of_day: settings.time_of_day,

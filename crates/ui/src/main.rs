@@ -24,6 +24,7 @@ mod telemetry;
 mod tests;
 mod theme;
 mod tour;
+mod updates;
 mod view;
 mod viewport;
 mod widgets;
@@ -38,10 +39,11 @@ use jobs::Job;
 use places::{Pin, Places};
 use presence::{NEVER_SHOWN, Presence, PresenceMode};
 use search::Search;
-use settings::{DataPage, QUALITIES, light_controls};
+use settings::{DataPage, QUALITIES, light_controls, size_text};
 use shell::*;
 use telemetry::Telemetry;
 use theme::*;
+use updates::Updates;
 use widgets::*;
 use world::*;
 
@@ -62,9 +64,9 @@ use mcseedr_cubiomes::{
 };
 use mcseedr_export::{
     ExportConfig, ExportProgress, ExportSummary, JarDownloadProgress, JarDownloadSummary,
-    UpdateInfo, check_for_updates, default_export_dir, default_jars_dir, download_all_java_jars,
-    download_version_jars, export, stored_jar_ready, structure_rows_for_saved_seed,
-    structure_rows_json as batch_structure_rows_json, update_result_text,
+    default_export_dir, default_jars_dir, download_all_java_jars, download_version_jars, export,
+    stored_jar_ready, structure_rows_for_saved_seed,
+    structure_rows_json as batch_structure_rows_json,
 };
 use mcseedr_java::{
     BlockTextures, CHUNK_CACHE_REVISION, ChunkDiskCache, DEFAULT_CHUNK_CACHE_BYTES,
@@ -140,8 +142,7 @@ struct McseedrApp {
     landing: Landing,
     assets: Job<(), VersionAssets>,
     download: Job<String, ()>,
-    update: Job<(), UpdateInfo>,
-    update_quiet: bool,
+    updates: Updates,
     picker: Job<(), (Picked, Option<PathBuf>)>,
     textures: Option<Arc<BlockTextures>>,
     textures_version: String,
@@ -218,8 +219,7 @@ impl McseedrApp {
             landing: Landing::Done,
             assets: Job::default(),
             download: Job::default(),
-            update: Job::default(),
-            update_quiet: true,
+            updates: Updates::default(),
             picker: Job::default(),
             textures: None,
             textures_version: String::new(),
@@ -256,9 +256,10 @@ impl eframe::App for McseedrApp {
         }
     }
 
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.heed_other_windows();
         self.show_presence();
+        self.poll_updates(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -309,6 +310,11 @@ fn window_size() -> Option<[f32; 2]> {
 }
 
 fn main() -> eframe::Result {
+    let mut updated = false;
+    velopack::VelopackApp::build()
+        .set_auto_apply_on_startup(false)
+        .on_restarted(|_| updated = true)
+        .run();
     watch_for_crashes();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MCSEEDR · World Explorer")
@@ -350,7 +356,11 @@ fn main() -> eframe::Result {
             if let Some(render_state) = &cc.wgpu_render_state {
                 viewport::install_renderer(render_state);
             }
-            Ok(Box::new(McseedrApp::new(&cc.egui_ctx, prefs)))
+            let mut app = McseedrApp::new(&cc.egui_ctx, prefs);
+            if updated {
+                app.welcome_new_version();
+            }
+            Ok(Box::new(app))
         }),
     );
     if let Err(error) = &ended {
