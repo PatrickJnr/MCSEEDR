@@ -4559,4 +4559,88 @@ mod tests {
         assert_eq!(kelp(McVersion::V26_2), 11);
         assert_eq!(kelp(McVersion::V26_3), 12);
     }
+
+    #[test]
+    #[ignore]
+    fn dump_for_oracle() {
+        use std::io::Write;
+        let var = |name: &str| std::env::var(name).unwrap();
+        let version = McVersion::parse(&var("ORA_VERSION")).unwrap();
+        let dimension = match var("ORA_DIM").as_str() {
+            "overworld" => Dimension::Overworld,
+            "the_nether" => Dimension::Nether,
+            _ => Dimension::End,
+        };
+        let jar = std::path::PathBuf::from(var("ORA_JAR"));
+        let cache = std::path::PathBuf::from(var("ORA_CACHE"));
+        let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+        let seed = Seed::from_signed(var("ORA_SEED").parse().unwrap());
+        let generator = data.generator(seed, dimension).unwrap();
+        let mut file = std::io::BufWriter::new(std::fs::File::create(var("ORA_OUT")).unwrap());
+        for tile in std::fs::read_to_string(var("ORA_TILES")).unwrap().lines() {
+            let at: Vec<i32> = tile
+                .split_whitespace()
+                .map(|v| v.parse().unwrap())
+                .collect();
+            let (x, z) = (at[0] * 2, at[1] * 2);
+            let mut chunks = generator.terrain_area(x, z, 2);
+            let pieces = PieceStates::default();
+            for phase in 0..9 {
+                for dz in 0..4 {
+                    for dx in 0..4 {
+                        let (cx, cz) = (x + dx - 1, z + dz - 1);
+                        if cx.rem_euclid(3) + 3 * cz.rem_euclid(3) != phase {
+                            continue;
+                        }
+                        let first = dz as usize * 6 + dx as usize;
+                        let around =
+                            std::array::from_fn::<usize, 9, _>(|i| first + i / 3 * 6 + i % 3);
+                        let refs = chunks.get_disjoint_mut(around).unwrap();
+                        let mut region =
+                            FeatureRegion::new(&generator.features, cx, cz, refs.into(), [true; 9]);
+                        region.piece_states = pieces.clone();
+                        generator.decorate_region(&mut region);
+                    }
+                }
+            }
+            for chunk in chunks
+                .iter()
+                .filter(|c| (x..x + 2).contains(&c.x) && (z..z + 2).contains(&c.z))
+            {
+                let mut names: Vec<String> = Vec::new();
+                let mut known: std::collections::HashMap<u32, u16> =
+                    std::collections::HashMap::new();
+                let mut cells: Vec<u8> = Vec::new();
+                let (low, high) = (chunk.min_y, chunk.min_y + chunk.height);
+                for y in low..high {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let state = chunk.get_block(chunk.x * 16 + x, y, chunk.z * 16 + z);
+                            let next = names.len() as u16;
+                            let id = *known.entry(u32::from(state.0)).or_insert_with(|| {
+                                names.push(chunk.blocks.describe(state).to_string());
+                                next
+                            });
+                            cells.extend(id.to_le_bytes());
+                        }
+                    }
+                }
+                writeln!(
+                    file,
+                    "CHUNK {} {} {} {} {}",
+                    chunk.x,
+                    chunk.z,
+                    low,
+                    high - low,
+                    names.len()
+                )
+                .unwrap();
+                for name in &names {
+                    writeln!(file, "{name}").unwrap();
+                }
+                file.write_all(&cells).unwrap();
+                writeln!(file).unwrap();
+            }
+        }
+    }
 }
