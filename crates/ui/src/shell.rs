@@ -605,6 +605,12 @@ impl McseedrApp {
                     if icon_btn(icons::STAR, tip).on(saved).clicked(ui) {
                         self.toggle_saved();
                     }
+                    if width >= 800.0 {
+                        let link = self.link_here();
+                        if link_btn(&link).clicked(ui) {
+                            self.copy_link(link, ctx);
+                        }
+                    }
                 });
             },
         );
@@ -629,8 +635,8 @@ impl McseedrApp {
 
     fn version_button(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, long: bool) {
         let label = match (long, self.edition) {
-            (true, edition) => format!("{} {}", edition_short(edition), self.version_key),
-            (false, _) => self.version_key.clone(),
+            (true, edition) => game_name(edition, &self.version_key),
+            (false, edition) => version_name(edition, &self.version_key),
         };
         let label = format!("{label}  {}", icons::CARET_DOWN);
         let button = btn(&label).tip("Game version").show(ui);
@@ -1207,14 +1213,18 @@ impl McseedrApp {
                                     FontId::proportional(13.0),
                                     c_text(),
                                 );
-                                if wide.size().x > most {
-                                    ui.scope(|ui| {
+                                let said = if wide.size().x > most {
+                                    let wrapped = ui.scope(|ui| {
                                         ui.set_max_width(most);
-                                        ui.add(text.wrap());
+                                        ui.add(text.wrap())
                                     });
+                                    wrapped.inner
                                 } else {
-                                    ui.add(text.extend());
-                                }
+                                    ui.add(text.extend())
+                                };
+                                ctx.accesskit_node_builder(said.id, |node| {
+                                    node.set_live(egui::accesskit::Live::Polite);
+                                });
                                 match &toast.then {
                                     Then::Nothing => {}
                                     Then::Folder(path) => {

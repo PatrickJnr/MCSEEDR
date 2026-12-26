@@ -158,6 +158,16 @@ pub(super) fn edition_short(edition: Edition) -> &'static str {
     }
 }
 
+pub(super) fn version_name(edition: Edition, id: &str) -> String {
+    let terrain = find(edition, id).is_some_and(is_terrain);
+    let official = terrain.then(|| manifest_id(id)).flatten();
+    official.unwrap_or_else(|| id.to_string())
+}
+
+pub(super) fn game_name(edition: Edition, id: &str) -> String {
+    format!("{} {}", edition_short(edition), version_name(edition, id))
+}
+
 pub(super) fn blend_slime_color(color: [u8; 3]) -> [u8; 3] {
     let overlay = [64u8, 230, 140];
     [

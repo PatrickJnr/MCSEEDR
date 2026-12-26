@@ -9,6 +9,7 @@ mod famous;
 mod gallery;
 mod helpers;
 mod jobs;
+mod links;
 mod map;
 mod places;
 mod player;
@@ -39,6 +40,7 @@ use commands::{Palette, full_screen};
 use export::Exports;
 use helpers::*;
 use jobs::Job;
+use links::{Links, link_btn, link_to};
 use places::{Pin, Places};
 use presence::{NEVER_SHOWN, Presence, PresenceMode};
 use saves::{SAVES_TAB, Saves, WORLDS_STAY};
@@ -60,7 +62,7 @@ use mcseedr_core::version::ALL_ASPECTS;
 use mcseedr_core::{
     Aspect, CANDIDATE, CANDIDATE_NOTE, CapabilityLevel, ChunkPos, Dimension, Edition,
     STRUCTURE_START, Seed, StructureKind, VersionEntry, default_cache_dir, default_version, find,
-    for_edition, jar_version_ids, snapshot_release,
+    for_edition, jar_version_ids, manifest_id, snapshot_release,
 };
 use mcseedr_cubiomes::{
     CubiomesGenerator, GenFlags, SeedSearchEvent, SeedSearchHandle, SeedSearchRequest,
@@ -106,6 +108,7 @@ enum Landing {
     Done,
     Surface,
     Here,
+    Spawn,
 }
 
 struct McseedrApp {
@@ -116,6 +119,7 @@ struct McseedrApp {
     kept_at: Instant,
     shell: Shell,
     palette: Palette,
+    links: Links,
     chart: Chart,
     search: Search,
     places: Places,
@@ -202,6 +206,7 @@ impl McseedrApp {
             kept_at: Instant::now(),
             shell: Shell::default(),
             palette: Palette::default(),
+            links: Links::default(),
             chart: Chart::new(ui_stream_threads(), wake(ctx)),
             search: Search::default(),
             places: Places::load(),
@@ -276,6 +281,7 @@ impl eframe::App for McseedrApp {
         self.heed_other_windows();
         self.show_presence();
         self.poll_updates(ctx);
+        self.poll_links(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -326,11 +332,27 @@ fn window_size() -> Option<[f32; 2]> {
 }
 
 fn main() -> eframe::Result {
+    let link = links::asked(std::env::args_os().skip(1));
     let mut updated = false;
-    velopack::VelopackApp::build()
-        .set_auto_apply_on_startup(false)
-        .on_restarted(|_| updated = true)
-        .run();
+    if std::env::args_os().all(|word| word.to_str().is_some()) {
+        let start = velopack::VelopackApp::build()
+            .set_auto_apply_on_startup(false)
+            .on_restarted(|_| updated = true);
+        #[cfg(windows)]
+        let start = start
+            .on_after_install_fast_callback(|_| links::on_install())
+            .on_before_uninstall_fast_callback(|_| links::on_uninstall());
+        let mut start = start;
+        start.run();
+    }
+    let touring = std::env::var_os("MCSEEDR_TOUR").is_some();
+    let door = match touring {
+        true => None,
+        false => match links::enter(&links::folder(), link.as_deref()) {
+            Some(door) => door,
+            None => return Ok(()),
+        },
+    };
     watch_for_crashes();
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("MCSEEDR · World Explorer")
@@ -341,7 +363,7 @@ fn main() -> eframe::Result {
     }
     let prefs = UiSettings::load(&default_ui_settings_path());
     let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
-    if std::env::var_os("MCSEEDR_TOUR").is_some() {
+    if touring {
         wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
     }
     if let egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
@@ -375,6 +397,9 @@ fn main() -> eframe::Result {
             let mut app = McseedrApp::new(&cc.egui_ctx, prefs);
             if updated {
                 app.welcome_new_version();
+            }
+            if !touring {
+                app.links = Links::listen(&cc.egui_ctx, links::folder(), link, door);
             }
             Ok(Box::new(app))
         }),

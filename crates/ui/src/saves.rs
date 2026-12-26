@@ -34,6 +34,22 @@ fn kept_path() -> PathBuf {
     saved_seeds::default_user_dir().join("worlds.json")
 }
 
+fn as_saved(world: &World) -> Option<SavedSeed> {
+    let seed = world.seed.as_ref().ok()?;
+    let (dimension, at) = match world.spawn {
+        Some((dimension, at)) => (dimension, Some(at.map(f64::from))),
+        None => (Dimension::Overworld, None),
+    };
+    Some(SavedSeed {
+        name: world.name.clone(),
+        seed: seed.to_string(),
+        edition: world.edition,
+        version: world.choice.id.clone(),
+        dimension,
+        position: at.map(|[x, y, z]| [x + 0.5, y, z + 0.5]),
+    })
+}
+
 impl Kept {
     fn read() -> Self {
         let text = std::fs::read_to_string(kept_path()).unwrap_or_default();
@@ -342,25 +358,10 @@ impl McseedrApp {
     }
 
     fn enter_save(&mut self, ctx: &egui::Context) {
-        let Some(Card { world, .. }) = &self.saves.card else {
-            return;
-        };
-        let Ok(seed) = world.seed else {
-            return;
-        };
-        let (dimension, at) = match world.spawn {
-            Some((dimension, at)) => (dimension, Some(at.map(f64::from))),
-            None => (Dimension::Overworld, None),
-        };
-        let world = SavedSeed {
-            name: world.name.clone(),
-            seed: seed.to_string(),
-            edition: world.edition,
-            version: world.choice.id.clone(),
-            dimension,
-            position: at.map(|[x, y, z]| [x + 0.5, y, z + 0.5]),
-        };
-        self.open_world(&world, ctx);
+        let card = self.saves.card.as_ref();
+        if let Some(world) = card.and_then(|card| as_saved(&card.world)) {
+            self.open_world(&world, ctx);
+        }
     }
 
     pub(super) fn recent_saves(&self) -> Vec<(String, String, PathBuf)> {
@@ -432,10 +433,16 @@ impl McseedrApp {
                     detail: "Seed",
                     on: false,
                 };
-                let (response, pressed) = line.show(ui, |ui| {
-                    icon_btn(icons::COPY, "Copy the seed").small().clicked(ui)
+                let link = as_saved(world).and_then(|world| link_to(&world));
+                let (response, (pressed, share)) = line.show(ui, |ui| {
+                    (
+                        icon_btn(icons::COPY, "Copy the seed").small().clicked(ui),
+                        link_btn(&link).small().clicked(ui),
+                    )
                 });
-                if pressed || response.on_hover_text("Copy the seed").clicked() {
+                if share {
+                    copy = link;
+                } else if pressed || response.on_hover_text("Copy the seed").clicked() {
                     copy = Some(seed);
                 }
             }
@@ -545,9 +552,13 @@ impl McseedrApp {
                 detail: &format!("{}\n{seed}\n{}", facts.join("  ·  "), found.source),
                 on: false,
             };
-            let (response, pressed) = line.show(ui, |ui| {
+            let link = as_saved(world).and_then(|world| link_to(&world));
+            let (response, (pressed, share)) = line.show(ui, |ui| {
                 let copy = icon_btn(icons::COPY, "Copy the seed").small();
-                copy.enabled(world.seed.is_ok()).clicked(ui)
+                (
+                    copy.enabled(world.seed.is_ok()).clicked(ui),
+                    link_btn(&link).small().clicked(ui),
+                )
             });
             let mut tip = world.path.display().to_string();
             if found.twin {
@@ -556,7 +567,9 @@ impl McseedrApp {
             if response.on_hover_text(tip).clicked() {
                 open = Some(world.path.clone());
             }
-            if pressed && let Ok(seed) = world.seed {
+            if share {
+                copy = link;
+            } else if pressed && let Ok(seed) = world.seed {
                 copy = Some(seed.to_string());
             }
         }

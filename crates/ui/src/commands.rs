@@ -23,7 +23,7 @@ pub(super) struct Palette {
     at: usize,
 }
 
-const COMMANDS: [(&str, &str, &str, &str, Command); 17] = [
+const COMMANDS: [(&str, &str, &str, &str, Command); 18] = [
     (
         icons::HOUSE,
         "Back to the start",
@@ -84,6 +84,16 @@ const COMMANDS: [(&str, &str, &str, &str, Command); 17] = [
             if let Some(seed) = app.seed() {
                 app.copy(ctx, seed.signed().to_string());
             }
+        },
+    ),
+    (
+        icons::LINK_SIMPLE,
+        "Copy a link to this world",
+        "",
+        "share url mcseedr clipboard",
+        |app, ctx| {
+            let link = app.link_here();
+            app.copy_link(link, ctx);
         },
     ),
     (
@@ -468,7 +478,7 @@ impl McseedrApp {
             if version.backend == "none" {
                 continue;
             }
-            let title = format!("{} {}", edition_short(version.edition), version.id);
+            let title = game_name(version.edition, version.id);
             let side = if is_terrain(version) {
                 "3D"
             } else {
@@ -521,7 +531,7 @@ impl McseedrApp {
         if Seed::parse(self.edition, typed).is_ok() && !typed.starts_with('/') {
             let seed = typed.to_string();
             let title = format!("Open the world \u{201c}{seed}\u{201d}");
-            let side = format!("{} {}", edition_short(self.edition), self.version_key);
+            let side = game_name(self.edition, &self.version_key);
             found.push(entry(
                 icons::GLOBE_HEMISPHERE_WEST,
                 title,

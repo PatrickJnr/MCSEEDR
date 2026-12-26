@@ -37,7 +37,7 @@ pub(super) struct Places {
     next: usize,
     target: [i64; 3],
     history: Vec<Visit>,
-    spawn: Job<(), Vec<StructureRow>>,
+    pub(super) spawn: Job<(), Vec<StructureRow>>,
 }
 
 fn places_path() -> PathBuf {
@@ -295,10 +295,19 @@ impl McseedrApp {
                     let [x, z] = [row.x, row.z].map(|value| value as f64 + 0.5);
                     self.go_to(row.dimension, x, y, z, ctx);
                 }
-                None => self.shell.warn("The world spawn was not found"),
+                None => self.spawn_missing("The world spawn was not found"),
             },
-            Some(Err(error)) => self.shell.warn(error),
+            Some(Err(error)) => self.spawn_missing(error),
+            None if self.landing != Landing::Spawn || self.places.spawn.busy() => {}
+            None if self.world_ready() => self.find_spawn(ctx),
             None => {}
+        }
+    }
+
+    fn spawn_missing(&mut self, reason: impl Into<String>) {
+        self.shell.warn(reason);
+        if self.landing == Landing::Spawn {
+            self.landing = Landing::Surface;
         }
     }
 

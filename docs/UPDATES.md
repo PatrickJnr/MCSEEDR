@@ -33,10 +33,11 @@ An installed copy and a portable copy never touch each other's folder. They shar
 | `packages` in the program folder | The last package | Replaced |
 | `%LOCALAPPDATA%\MCSEEDR` | Settings, saved seeds, places, game files, cache, crash log | Not touched |
 | `Pictures\MCSEEDR` | Pictures and maps | Not touched |
+| `HKEY_CURRENT_USER\Software\Classes\mcseedr` | Which copy opens [links to seeds](LINKS.md) | Not touched |
 
 MCSEEDR has never kept user data beside its programs, so nothing had to move. The package is called `GrimTech.MCSEEDR` because the installer owns the folder of that name and deletes it when MCSEEDR is uninstalled. With the name `MCSEEDR` that would be the folder with the settings. A test keeps the two names apart.
 
-Uninstalling removes the program folder and the shortcuts. `%LOCALAPPDATA%\MCSEEDR` stays until the user deletes it. The log of the installer and updater is `%LOCALAPPDATA%\velopack\velopack_GrimTech.MCSEEDR.log`.
+Uninstalling removes the program folder, the shortcuts and the entry for links. `%LOCALAPPDATA%\MCSEEDR` stays until the user deletes it. The log of the installer and updater is `%LOCALAPPDATA%\velopack\velopack_GrimTech.MCSEEDR.log`.
 
 ## How it works
 

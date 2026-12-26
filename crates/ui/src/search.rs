@@ -864,6 +864,7 @@ impl McseedrApp {
             note(ui, &self.search.seed_note);
         }
         let mut open = None;
+        let mut copy = None;
         ui.spacing_mut().item_spacing.y = 4.0;
         for found in &self.search.seeds {
             let title = found.seed.to_string();
@@ -880,23 +881,30 @@ impl McseedrApp {
                 detail: &detail,
                 on: false,
             };
-            let (response, copy) = line.show(ui, |ui| {
-                icon_btn(icons::COPY, "Copy the seed").small().clicked(ui)
+            let world = SavedSeed {
+                name: title.clone(),
+                seed: title.clone(),
+                edition: Edition::Java,
+                version: self.version_key.clone(),
+                dimension: found.dimension,
+                position: Some([found.x as f64, 80.0, found.z as f64]),
+            };
+            let link = link_to(&world);
+            let (response, (seed, share)) = line.show(ui, |ui| {
+                (
+                    icon_btn(icons::COPY, "Copy the seed").small().clicked(ui),
+                    link_btn(&link).small().clicked(ui),
+                )
             });
-            if copy {
-                ctx.copy_text(title);
+            if seed || share {
+                copy = if share { link } else { Some(title) };
             } else if response.on_hover_text("Open this world").clicked() {
-                open = Some(SavedSeed {
-                    name: found.seed.to_string(),
-                    seed: found.seed.to_string(),
-                    edition: Edition::Java,
-                    version: self.version_key.clone(),
-                    dimension: found.dimension,
-                    position: Some([found.x as f64, 80.0, found.z as f64]),
-                });
+                open = Some(world);
             }
         }
-        if let Some(world) = open {
+        if let Some(text) = copy {
+            self.copy(ctx, text);
+        } else if let Some(world) = open {
             self.open_world(&world, ctx);
         }
     }

@@ -731,6 +731,7 @@ Crates used directly by the workspace:
 | `sha1` | 0.11 | MIT OR Apache-2.0 |
 | `ureq` | 3.6 | MIT OR Apache-2.0 |
 | `velopack` | 1.2.161 | MIT |
+| `windows-registry` (Windows only) | 0.6 | MIT OR Apache-2.0 |
 | `zip` | 9.10 | MIT |
 
 The Windows build links about 285 crates in total. Their licences are MIT, Apache-2.0, Zlib, ISC, BSD-2-Clause, BSD-3-Clause, BSL-1.0, 0BSD, Unlicense, CC0-1.0, Unicode-3.0 and CDLA-Permissive-2.0. Where a crate offers a choice, MCSEEDR uses the MIT or Apache-2.0 option. `cargo metadata --format-version 1` lists every crate with its exact version and licence.

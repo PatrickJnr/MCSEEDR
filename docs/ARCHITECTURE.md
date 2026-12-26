@@ -109,6 +109,8 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 - GPU pipelines are compiled in the background while the first chunks load.
 - `telemetry.rs` and `presence.rs` talk to the website and to Discord, each on a thread that starts only if the user has switched it on.
 
+`links.rs` opens worlds from `mcseedr://` links, hands them to the window that is open and makes the registry entry. `crates/core/src/link.rs` checks them. [LINKS.md](LINKS.md) describes both.
+
 `shell.rs` holds the bars, tools and keys, `saves.rs` the page for Minecraft worlds, `commands.rs` the search field behind Ctrl+K, `studio.rs` and `gallery.rs` the mob and player views, `theme.rs` colours and spacing, `widgets.rs` the shared controls.
 
 ## Connections

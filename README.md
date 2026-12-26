@@ -45,6 +45,8 @@ MCSEEDR shows what a Minecraft seed really looks like, without starting the game
 
 **Keep.** Take pictures up to 8K, export maps and transparent player pictures as PNG, and save seeds and places.
 
+**Share.** The button with the chain copies a link to the world and the place you are looking at. Whoever has MCSEEDR opens it with one click. [docs/LINKS.md](docs/LINKS.md) describes the format.
+
 ## Get started
 
 1. Get the setup or the portable zip from the [download page](https://mcseedr.grimtech.co.uk/download/). Until the first release is out, [build it yourself](#build-it-yourself).

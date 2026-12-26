@@ -415,6 +415,8 @@ impl McseedrApp {
             "Draw all the time",
             "Keeps water and leaves moving. Turn this off to save power.",
         );
+        #[cfg(windows)]
+        self.link_setting(ui);
     }
 
     pub(super) fn poll_data(&mut self, ctx: &egui::Context) {

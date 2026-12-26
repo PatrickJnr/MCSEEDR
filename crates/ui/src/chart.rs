@@ -49,7 +49,7 @@ pub(super) struct Here {
 pub(super) struct Chart {
     pub(super) atlas: Atlas,
     pub(super) view: MapView,
-    goal: MapView,
+    pub(super) goal: MapView,
     hold: Option<([f64; 2], Pos2)>,
     pub(super) status: MapStatus,
     only: Option<String>,

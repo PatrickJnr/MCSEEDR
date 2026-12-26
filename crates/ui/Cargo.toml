@@ -37,6 +37,7 @@ velopack = { version = "=1.2.161", features = ["public-utils"] }
 winresource = "0.1"
 
 [target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
 wgpu = { version = "30.0", default-features = false, features = ["std", "wgsl", "dx12"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

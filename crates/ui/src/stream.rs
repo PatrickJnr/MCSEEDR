@@ -1,3 +1,4 @@
+use crate::map::VOID;
 use crate::pool::{Pool, Work};
 use chunker_data::McVersion;
 use mcseedr_core::{
@@ -232,7 +233,7 @@ impl World {
         };
         let tops = tops.into_iter();
         let tops = tops
-            .map(|top| top.map_or(i16::MIN, |(top, _)| top.ceil() as i16))
+            .map(|top| top.map_or(VOID, |(top, _)| top.ceil() as i16))
             .collect();
         Ok(Done::Far(mesh_lod_tile(&tile), tops))
     }
@@ -905,7 +906,10 @@ impl Streamer {
                 .surface_y(x, z)
                 .filter(|y| *y > chunk.min_y)
                 .map(|y| f64::from(y) + 1.0),
-            None => self.far_top(x, z).map(|(_, top)| top),
+            None => self
+                .far_top(x, z)
+                .map(|(_, top)| top)
+                .filter(|top| *top > f64::from(VOID)),
         }
     }
 
@@ -981,6 +985,22 @@ mod tests {
 
     fn area(tiles: &[Far]) -> f64 {
         tiles.iter().map(|tile| far_box(*tile).1.powi(2)).sum()
+    }
+
+    #[test]
+    fn the_void_of_a_far_tile_has_no_surface() {
+        let mut streamer = Streamer::new(1, || {});
+        let mut tops = vec![VOID; (FAR_CELLS * FAR_CELLS) as usize];
+        tops[1] = 70;
+        let entry = FarTile {
+            mesh: Arc::default(),
+            tops,
+            used: 0,
+        };
+        streamer.far.insert((0, 0, 0), entry);
+        streamer.far_drawn.insert((0, 0, 0));
+        assert_eq!(streamer.surface(0.5, 0.5), None);
+        assert_eq!(streamer.surface(1.5, 0.5), Some(70.0));
     }
 
     #[test]

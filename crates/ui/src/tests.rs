@@ -20,6 +20,17 @@ fn another_window_hands_over_its_privacy_choices_and_nothing_else() {
 }
 
 #[test]
+fn a_3d_version_is_shown_with_the_name_of_its_files() {
+    let name = |id| version_name(Edition::Java, id);
+    assert_eq!(name("1.18"), "1.18.2");
+    assert_eq!(name("1.20"), "1.20.6");
+    assert_eq!(name("1.20.4"), "1.20.4");
+    assert_eq!(name("1.16"), "1.16");
+    assert_eq!(name("26.5-snapshot-1"), "26.5-snapshot-1");
+    assert_eq!(game_name(Edition::Bedrock, "1.21"), "Bedrock 1.21");
+}
+
+#[test]
 fn jar_candidates_include_entry_and_manifest_ids() {
     let has = |paths: &[PathBuf], id: &str, prefix: &str| {
         paths.iter().any(|path| {

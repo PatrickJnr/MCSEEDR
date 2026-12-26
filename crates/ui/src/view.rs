@@ -176,16 +176,19 @@ impl McseedrApp {
     }
 
     fn land_here(&mut self) {
-        if self.landing == Landing::Done {
+        if matches!(self.landing, Landing::Done | Landing::Spawn) {
             return;
         }
         let nether = self.dimension == Dimension::Nether;
         let at = self.rig.goal().at;
         if self.landing == Landing::Surface && !nether {
-            if let Some(y) = self.streamer.surface(at[0], at[2]) {
-                self.rig.settle_height(y + 2.0);
-                self.landing = Landing::Done;
+            let [x, _, z] = blocks(at);
+            match self.streamer.surface(at[0], at[2]) {
+                Some(y) => self.rig.settle_height(y + 2.0),
+                None if self.streamer.inside(x, z).is_some() => {}
+                None => return,
             }
+            self.landing = Landing::Done;
             return;
         }
         let [x, _, z] = blocks(at);

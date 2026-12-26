@@ -73,9 +73,8 @@ fn same_world(a: &SavedSeed, b: &SavedSeed) -> bool {
 
 pub(super) fn describe(world: &SavedSeed) -> String {
     format!(
-        "{} {}  ·  {}",
-        edition_short(world.edition),
-        world.version,
+        "{}  ·  {}",
+        game_name(world.edition, &world.version),
         world.dimension.label()
     )
 }
@@ -195,7 +194,7 @@ impl McseedrApp {
         }
         self.settings_written = watch_settings(ctx.clone());
         self.saves.recall();
-        if self.prefs.update_on_launch {
+        if self.prefs.update_on_launch && self.links.first.is_none() {
             self.check_updates(true, ctx);
         }
         let session: Session = std::fs::read_to_string(session_path())
@@ -210,14 +209,16 @@ impl McseedrApp {
             self.seed_text = world.seed;
             self.dimension = world.dimension;
         }
-        self.go_home();
-        self.load(ctx, false);
-        if let Some((mode, pose)) = session.camera
-            && pose.at.iter().all(|value| value.is_finite())
-        {
-            self.rig.place(mode, pose);
-            self.landing = Landing::Done;
-            self.chart.center_on([pose.at[0], pose.at[2]]);
+        if !self.first_link(ctx) {
+            self.go_home();
+            self.load(ctx, false);
+            if let Some((mode, pose)) = session.camera
+                && pose.at.iter().all(|value| value.is_finite())
+            {
+                self.rig.place(mode, pose);
+                self.landing = Landing::Done;
+                self.chart.center_on([pose.at[0], pose.at[2]]);
+            }
         }
         self.shell.hint();
     }
@@ -369,6 +370,7 @@ impl McseedrApp {
         self.trouble = Trouble::default();
         self.pending_load = false;
         self.search.clear();
+        self.places.spawn.stop();
         self.hover = None;
         self.biomes.clear();
         self.stream_status = StreamStatus::default();
@@ -743,7 +745,8 @@ impl McseedrApp {
                     let on = self.edition == edition && self.version_key == entry.id;
                     let known = entry.backend != "none";
                     let tip = if known { entry.label } else { entry.notes };
-                    let chip = btn(entry.id).small().on(on).tip(tip).enabled(known);
+                    let name = version_name(edition, entry.id);
+                    let chip = btn(&name).small().on(on).tip(tip).enabled(known);
                     if chip.clicked(ui) {
                         picked = Some((edition, entry.id));
                     }
@@ -874,14 +877,21 @@ impl McseedrApp {
                 detail: &number,
                 on: true,
             };
-            let (response, copy) = here.show(ui, |ui| {
-                icon_btn(icons::COPY, "Copy the seed").small().clicked(ui)
+            let link = self.link_here();
+            let (response, (copy, share)) = here.show(ui, |ui| {
+                (
+                    icon_btn(icons::COPY, "Copy the seed").small().clicked(ui),
+                    link_btn(&link).small().clicked(ui),
+                )
             });
-            if copy || response.on_hover_text("Copy the seed").clicked() {
+            if share {
+                self.copy_link(link, ctx);
+            } else if copy || response.on_hover_text("Copy the seed").clicked() {
                 self.copy(ctx, number);
             }
         }
         let mut open: Option<SavedSeed> = None;
+        let mut share: Option<String> = None;
         section(ui, "Saved worlds");
         if self.saved_seeds.entries.is_empty() {
             note(ui, "Press the star in the top bar to keep a world here.");
@@ -914,12 +924,16 @@ impl McseedrApp {
                 on: false,
             };
             let mut rename = None;
+            let link = link_to(world);
             let (response, _) = line.show(ui, |ui| {
                 if icon_btn(icons::TRASH, "Remove").small().clicked(ui) {
                     remove = Some(index);
                 }
                 if icon_btn(icons::PENCIL_SIMPLE, "Rename").small().clicked(ui) {
                     rename = Some((index, world.name.clone()));
+                }
+                if link_btn(&link).small().clicked(ui) {
+                    share = link;
                 }
             });
             if response.clicked() {
@@ -955,14 +969,18 @@ impl McseedrApp {
         if others().next().is_some() {
             section(ui, "Recent");
             for world in others().take(6) {
-                if row(
-                    ui,
-                    icons::CLOCK_COUNTER_CLOCKWISE,
-                    &world.seed,
-                    &describe(world),
-                )
-                .clicked()
-                {
+                let detail = describe(world);
+                let line = Row {
+                    icon: icons::CLOCK_COUNTER_CLOCKWISE.into(),
+                    title: &world.seed,
+                    detail: &detail,
+                    on: false,
+                };
+                let link = link_to(world);
+                let (response, pressed) = line.show(ui, |ui| link_btn(&link).small().clicked(ui));
+                if pressed {
+                    share = link;
+                } else if response.clicked() {
                     open = Some(world.clone());
                 }
             }
@@ -973,7 +991,18 @@ impl McseedrApp {
                 "{}  ·  first seen in {}",
                 world.version_label, world.famous_version
             );
-            let line = row(ui, icons::STAR, world.name, &detail);
+            let line = Row {
+                icon: icons::STAR.into(),
+                title: world.name,
+                detail: &detail,
+                on: false,
+            };
+            let link = link_to(&world.open_at(&world.places[0]));
+            let (line, pressed) = line.show(ui, |ui| link_btn(&link).small().clicked(ui));
+            if pressed {
+                share = link;
+                continue;
+            }
             let line = line.on_hover_text(format!("{}\n\n{}", world.note, world.approximate));
             let mut place = line.clicked().then(|| &world.places[0]);
             if world.places.len() > 1 {
@@ -988,7 +1017,9 @@ impl McseedrApp {
             }
             open = place.map(|place| world.open_at(place)).or(open);
         }
-        if let Some(world) = open {
+        if share.is_some() {
+            self.copy_link(share, ctx);
+        } else if let Some(world) = open {
             self.open_world(&world, ctx);
         }
     }
@@ -1010,7 +1041,7 @@ impl McseedrApp {
 
     fn welcome_text(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.shell.mark(ui, 64.0);
-        let name = format!("{} {}", edition_short(self.edition), self.version_key);
+        let name = game_name(self.edition, &self.version_key);
         if self.download.busy() {
             ui.label(bold(format!("Getting {name}"), 16.0));
             let text = self.download.progress.clone();
