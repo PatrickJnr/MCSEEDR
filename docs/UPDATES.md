@@ -51,7 +51,7 @@ The framework is [Velopack](https://velopack.io). `crates/ui/src/updates.rs` dec
 4. The SHA-256 of the file has to match the list. If it does not, the file is deleted, the notice says so and the old version goes on running.
 5. MCSEEDR closes. `Update.exe` unpacks the package, moves `current` away, puts the new folder in its place and starts the new version.
 
-The setup has 47 MB, the portable zip and the full package 39 MB. A difference has 3 MB when hardly anything changed and had 7 MB after a day of work with a new library. Putting it together takes about 4 seconds, so it helps on slow connections more than on fast ones. The package that comes out has the published content but is compressed differently. The update after that therefore loads the full package once.
+The setup has 61 MB, the portable zip and the full package 41 MB. A difference has 3 MB when hardly anything changed and had 7 MB after a day of work with a new library. Putting it together takes about 4 seconds, so it helps on slow connections more than on fast ones. The package that comes out has the published content but is compressed differently. The update after that therefore loads the full package once.
 
 The update check is not telemetry. It works with the statistics switched off. The request carries the address of the file and the name MCSEEDR, but no version, no ID and nothing about the computer. As with every website, GitHub sees the IP address.
 
