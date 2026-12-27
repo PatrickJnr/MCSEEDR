@@ -392,6 +392,7 @@ fn main() -> eframe::Result {
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = previous(adapter);
             descriptor.required_features |= adapter.features() & mcseedr_renderer::GPU_FEATURES;
+            descriptor.memory_hints = wgpu::MemoryHints::MemoryUsage;
             let limits = adapter.limits();
             let wanted = &mut descriptor.required_limits;
             wanted.max_buffer_size = limits.max_buffer_size.min(1 << 30);
