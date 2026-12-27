@@ -196,7 +196,7 @@ pub(super) fn feel_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
     toggle(
         ui,
         &mut prefs.mouse_flip,
-        "Turn up and down around",
+        "Invert up and down",
         "Pushing the mouse forward looks down when you walk or fly",
     );
     toggle(

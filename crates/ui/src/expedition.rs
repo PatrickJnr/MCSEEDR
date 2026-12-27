@@ -877,9 +877,10 @@ impl McseedrApp {
             Phase::Idle => {}
             Phase::Seeking | Phase::Arriving => self.draw_opening(&painter, rect),
             Phase::Playing | Phase::Paused => {
-                self.draw_hud(&painter, rect);
                 if self.expedition.phase == Phase::Paused {
                     self.pause_menu(&painter, rect, ctx);
+                } else {
+                    self.draw_hud(&painter, rect);
                 }
             }
             Phase::Found(..) => self.draw_find(&painter, rect),
@@ -1047,6 +1048,12 @@ impl McseedrApp {
         painter.add(Shape::convex_polygon(mark, AMBER, Stroke::new(1.0, rim)));
         let text = clue(stop.kind, apart(here, stop.at), to);
         let at = band.center_bottom() + vec2(0.0, 16.0);
+        let wide = painter
+            .layout_no_wrap(text.clone(), bold_font(16.0), LIGHT)
+            .size()
+            .x;
+        let plate = Rect::from_min_size(at - vec2(wide * 0.5 + 16.0, 4.0), vec2(wide + 32.0, 48.0));
+        painter.rect_filled(plate, 14, Color32::from_black_alpha(105));
         words(
             painter,
             at,
@@ -1136,19 +1143,27 @@ impl McseedrApp {
     fn pause_menu(&mut self, painter: &Painter, rect: Rect, ctx: &egui::Context) {
         painter.rect_filled(rect, 0, Color32::from_black_alpha(150));
         let mut choice = None;
+        let wide = rect.width() > 760.0;
         egui::Area::new(egui::Id::unique("expedition-pause"))
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 float_frame(24).show(ui, |ui| {
-                    ui.set_width(320.0);
+                    ui.set_width(if wide { 660.0 } else { 320.0 });
                     ui.label(bold("Paused", 24.0));
                     ui.add_space(6.0);
                     egui::ScrollArea::vertical()
                         .max_height(rect.height() - 190.0)
                         .show(ui, |ui| {
-                            shell::key_rows(ui, &PLAY_KEYS);
-                            ui.add_space(8.0);
-                            settings::feel_controls(ui, &mut self.prefs);
+                            if wide {
+                                ui.columns(2, |sides| {
+                                    shell::key_rows(&mut sides[0], &PLAY_KEYS);
+                                    settings::feel_controls(&mut sides[1], &mut self.prefs);
+                                });
+                            } else {
+                                shell::key_rows(ui, &PLAY_KEYS);
+                                ui.add_space(8.0);
+                                settings::feel_controls(ui, &mut self.prefs);
+                            }
                         });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
