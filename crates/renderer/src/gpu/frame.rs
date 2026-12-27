@@ -442,7 +442,7 @@ fn daylight(view: &FrameGlobals, sun: [f32; 3], moon: [f32; 3]) -> Daylight {
         .unwrap_or([0.0, 1.0, 0.0])
         .map(|v| v as f32);
     let zenith = to_linear(view.sky_color);
-    let tone = mix([1.0; 3], scale(zenith, 1.0 / luma(zenith).max(1e-3)), 0.38);
+    let tone = mix([1.0; 3], scale(zenith, 1.0 / luma(zenith).max(1e-3)), 0.24);
     let bright = scale(mix(tone, [1.0; 3], rain), 0.47 * (1.0 - 0.35 * rain));
     let dark = scale(to_linear(view.light.color(1.0, 0.0)), 0.62);
     let dark = mix(dark, scale([0.62, 0.98, 1.75], luma(dark)), 0.6);

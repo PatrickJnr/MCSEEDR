@@ -110,8 +110,9 @@ fn shade_surface(m: Material, rel: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     let normal = normalize(mix(m.normal, vec3<f32>(0.0, 1.0, 0.0), m.foliage * 0.55));
     let facing = dot(normal, l);
     var visible = 0.0;
+    let clear = cloud_shadow(rel);
     if (m.sky > 0.01 && luma(globals.light_color.rgb) > 0.0) {
-        visible = direct_visibility(rel, m.normal, m.sky) * cloud_shadow(rel);
+        visible = direct_visibility(rel, m.normal, m.sky) * clear;
     }
     let wrap = clamp(mix(facing, facing * 0.62 + 0.38, m.foliage), 0.0, 1.0);
     let through = m.foliage * (clamp(-facing, 0.0, 1.0) * 0.35 + pow(clamp(dot(ray, l), 0.0, 1.0), 5.0) * 0.9);
@@ -120,7 +121,9 @@ fn shade_surface(m: Material, rel: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
     let filled = vec3<f32>(corner) / (1.0 - 0.85 * m.albedo * (1.0 - corner));
     var ambient = ambient_light(normal, m.sky) * filled * mix(m.face, 1.0, 0.25);
     let ground = globals.light_color.rgb * mix(vec3<f32>(0.2), m.albedo, 0.75) * (l.y * (0.5 - 0.5 * normal.y));
-    ambient = ambient + ground * mix(filled, vec3<f32>(1.0), 0.35) * (0.8 * light_level(m.sky) * cloud_shadow(rel));
+    ambient = ambient + ground * mix(filled, vec3<f32>(1.0), 0.35) * (0.8 * light_level(m.sky) * clear);
+    let veiled = globals.light_color.rgb * ((1.0 - clear) * 0.2 * (0.6 + 0.4 * normal.y) * light_level(m.sky));
+    ambient = mix(ambient, vec3<f32>(luma(ambient)), (1.0 - clear) * 0.65) + veiled * filled;
     if (globals.fog_color.w > 0.5) {
         let kept = exp(-water_absorption() * max(globals.anchor.w - rel.y, 0.0));
         beam = beam * kept * (0.55 + 2.4 * caustics(rel) * clamp(facing, 0.0, 1.0));
