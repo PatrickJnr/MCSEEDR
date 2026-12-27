@@ -172,6 +172,10 @@ impl McseedrApp {
                 thread::spawn(move || done(save(photo)));
             }),
         };
+        self.order_photo(order);
+    }
+
+    pub(super) fn order_photo(&self, order: PhotoOrder) {
         *self
             .exports
             .slot
@@ -179,8 +183,17 @@ impl McseedrApp {
             .unwrap_or_else(PoisonError::into_inner) = Some(order);
     }
 
+    pub(super) fn save_end_card(&mut self, ctx: &egui::Context) {
+        let folder = default_export_dir().join("screenshots");
+        let path = picture_path(&folder, "expedition", &self.version_key);
+        let done = self.exports.photo.callback(ctx);
+        ctx.request_screenshot(move |image| {
+            thread::spawn(move || done(write_color_image_png(&image, &path).map(|()| path)));
+        });
+    }
+
     pub(super) fn photo_slot(&self) -> Option<PhotoSlot> {
-        self.shell.exposed().then(|| self.exports.slot.clone())
+        (self.shell.exposed() || self.expedition.active()).then(|| self.exports.slot.clone())
     }
 
     fn start_map_export(&mut self, ctx: &egui::Context) {

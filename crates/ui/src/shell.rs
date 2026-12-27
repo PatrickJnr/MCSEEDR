@@ -594,6 +594,10 @@ impl McseedrApp {
                         self.go_home();
                         self.load(ctx, true);
                     }
+                    let game = icon_btn(icons::COMPASS, "Start an expedition: find five landmarks");
+                    if game.enabled(self.world_ready()).clicked(ui) {
+                        self.start_expedition(ctx);
+                    }
                     self.version_button(ui, ctx, width >= 900.0);
                     self.dimension_switch(ui, ctx, width >= 1150.0);
                     let saved = self.is_saved();

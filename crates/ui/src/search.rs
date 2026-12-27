@@ -100,7 +100,7 @@ fn blocks_text(blocks: f64) -> String {
     }
 }
 
-fn near_sites(
+pub(super) fn near_sites(
     world: &World,
     kind: Option<StructureKind>,
     center: [f64; 2],

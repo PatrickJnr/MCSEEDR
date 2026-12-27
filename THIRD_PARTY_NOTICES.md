@@ -726,6 +726,7 @@ Crates used directly by the workspace:
 | `lz4_flex` | 0.11 | MIT |
 | `png` | 0.18 | MIT OR Apache-2.0 |
 | `pollster` (tests only) | 1.0 | MIT OR Apache-2.0 |
+| `rodio` | 0.23 | MIT OR Apache-2.0 |
 | `rustc-hash` | 2.1 | Apache-2.0 OR MIT |
 | `semver`, `serde`, `serde_json` | 1.0 | MIT OR Apache-2.0 |
 | `sha1` | 0.11 | MIT OR Apache-2.0 |

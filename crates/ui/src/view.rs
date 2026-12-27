@@ -136,7 +136,13 @@ impl McseedrApp {
             return;
         }
         let streamer = &self.streamer;
-        self.rig.tick(keys, dt, &|x, y, z| streamer.cell(x, y, z));
+        let gliding = self.rig.gliding();
+        self.rig.tick(keys, dt, &|x, y, z| {
+            streamer.cell(x, y, z).or_else(|| {
+                let top = streamer.surface(f64::from(x), f64::from(z))?;
+                (gliding && f64::from(y) > top).then_some(Cell::AIR)
+            })
+        });
         if !keys.idle() {
             self.follow_ground();
         }
@@ -474,7 +480,13 @@ impl McseedrApp {
             end_flash,
             particles: self.shown_particles(),
             lines: match &self.hover {
-                Some(hit) if !hit.block.is_empty() && !self.shell.hidden() => block_outline(hit),
+                Some(hit)
+                    if !hit.block.is_empty()
+                        && !self.shell.hidden()
+                        && !self.expedition.active() =>
+                {
+                    block_outline(hit)
+                }
                 _ => Vec::new(),
             },
         }
@@ -713,7 +725,11 @@ impl McseedrApp {
     }
 
     pub(super) fn show_stage(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let dt = f64::from(ctx.input(|input| input.stable_dt)).clamp(0.0005, 0.1);
+        let dt = if self.tour.is_some() && self.expedition.active() {
+            1.0 / 60.0
+        } else {
+            f64::from(ctx.input(|input| input.stable_dt)).clamp(0.0005, 0.1)
+        };
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         let subject = self.in_studio();
@@ -736,7 +752,8 @@ impl McseedrApp {
             return;
         }
         self.view_height = rect.height() * ctx.pixels_per_point();
-        let marks = self.scene_marks();
+        let game = self.expedition.active();
+        let marks = if game { Vec::new() } else { self.scene_marks() };
         let aimed = response
             .hover_pos()
             .filter(|_| !self.mouse_look)
@@ -744,18 +761,25 @@ impl McseedrApp {
         let typing = ctx.egui_wants_keyboard_input();
         if let Some(mark) = aimed.filter(|_| response.clicked()) {
             self.visit(&marks[mark], self.dimension, ctx);
+        } else if game && !self.expedition_plays() {
+            self.hold_mouse(ctx, false);
         } else {
             self.handle_pointer(ui, rect, &response);
         }
-        if !typing {
+        if !typing && !game {
             self.handle_shortcuts(ctx);
         }
-        let keys = if typing {
+        let keys = if typing || game && !self.expedition_plays() {
             Keys::default()
         } else {
             Keys::read(ctx)
         };
+        self.rig.bobbing = self.prefs.bobbing;
         self.advance_world(&keys, dt);
+        if game {
+            self.advance_expedition(ctx, dt);
+        }
+        self.hear(dt);
         let lens = self.lens(rect);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             rect,
@@ -769,6 +793,10 @@ impl McseedrApp {
                 photo: self.photo_slot(),
             },
         ));
+        if self.expedition.active() {
+            self.draw_expedition(ui, rect, ctx);
+            return;
+        }
         if self.shell.hidden() {
             return;
         }

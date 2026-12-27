@@ -13,6 +13,10 @@ const BODY_HEIGHT: f64 = 1.8;
 const BODY_RADIUS: f64 = 0.3;
 const GRAVITY: f64 = 28.0;
 const JUMP: f64 = 8.6;
+const STRIDE: f64 = 0.6;
+const FLOAT: f64 = 1.3;
+const GROUND_GRIP: f64 = 12.1;
+const AIR_GRIP: f64 = 1.9;
 const LONGEST_FLIGHT: f64 = 14_000.0;
 const WORLD_FLOOR: f64 = -64.0;
 const WORLD_ROOF: f64 = 320.0;
@@ -185,6 +189,16 @@ impl Keys {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Feel {
+    Step,
+    Swim,
+    Splash(f64),
+    Land(f64),
+    Crash(f64),
+    Spread,
+}
+
 pub struct Rig {
     mode: CameraMode,
     now: Pose,
@@ -200,6 +214,18 @@ pub struct Rig {
     room: f64,
     widening: bool,
     indoors: bool,
+    pub feels: Vec<Feel>,
+    pub wings: bool,
+    pub bobbing: bool,
+    gliding: bool,
+    boost: f64,
+    airspeed: f64,
+    fallen: f64,
+    walked: f64,
+    sway: f64,
+    kick: f64,
+    wet: bool,
+    jump_held: bool,
 }
 
 pub type World<'a> = &'a dyn Fn(i32, i32, i32) -> Option<Cell>;
@@ -240,6 +266,15 @@ fn free_way(world: World, pose: &Pose) -> f64 {
     };
     let wall = steps.find(blocked);
     wall.map_or(pose.away, |wall| (wall - STEP).max(open))
+}
+
+pub fn clear_view(world: World, pose: &Pose) -> bool {
+    const SUBJECT: f64 = 16.0;
+    let steps = ((pose.away - SUBJECT) * 2.0).max(0.0) as u32;
+    let camera = pose.along(-pose.away);
+    let beside = [-1.5, 1.5].map(|side| [camera[0] + side, camera[1] - 1.5, camera[2] + side]);
+    !beside.into_iter().any(|at| rock(world, at))
+        && !(0..=steps).any(|step| rock(world, pose.along(f64::from(step) * 0.5 - pose.away)))
 }
 
 fn body_hits(world: World, eye: [f64; 3]) -> bool {
@@ -292,6 +327,18 @@ impl Rig {
             room: f64::INFINITY,
             widening: false,
             indoors: false,
+            feels: Vec::new(),
+            wings: false,
+            bobbing: true,
+            gliding: false,
+            boost: 0.0,
+            fallen: 0.0,
+            walked: 0.0,
+            sway: 0.0,
+            kick: 1.0,
+            airspeed: 0.0,
+            wet: false,
+            jump_held: false,
         }
     }
 
@@ -358,6 +405,12 @@ impl Rig {
         self.lag = [0.0; 3];
         self.fall = 0.0;
         self.grounded = false;
+        self.gliding = false;
+        self.boost = 0.0;
+        self.fallen = 0.0;
+        self.sway = 0.0;
+        self.kick = 1.0;
+        self.wet = false;
     }
 
     fn hold(&mut self) {
@@ -409,7 +462,7 @@ impl Rig {
         };
         let eye = pose.along(-back);
         let target = pose.along(if back == 0.0 { 1.0 } else { 0.0 });
-        Camera::look_at(eye, target, self.fov)
+        Camera::look_at(eye, target, (self.fov * self.kick).min(120.0))
     }
 
     pub fn camera(&self) -> Camera {
@@ -491,7 +544,7 @@ impl Rig {
             && !self.widening
             && self.now.near(&self.goal)
             && self.drift.iter().all(|value| value.abs() < 0.01)
-            && (self.mode != CameraMode::Walk || self.grounded)
+            && (self.mode != CameraMode::Walk || self.grounded && self.sway < 0.001)
     }
 
     pub fn tick(&mut self, keys: &Keys, dt: f64, world: World) {
@@ -595,37 +648,155 @@ impl Rig {
         self.now = self.goal;
     }
 
+    pub fn speed_now(&self) -> f64 {
+        let [x, _, z] = self.drift;
+        (x * x + z * z + self.fall * self.fall).sqrt()
+    }
+
+    pub fn gliding(&self) -> bool {
+        self.gliding
+    }
+
+    pub fn launch(&mut self, seconds: f64) {
+        self.boost = seconds;
+    }
+
     fn tick_walk(&mut self, keys: &Keys, dt: f64, world: World) {
         let inside = |drop: f64| {
             let [x, y, z] = self.goal.at;
             cell(world, [x, y - drop, z])
         };
-        let (Some(feet), chest) = (inside(EYE_HEIGHT - 0.1), inside(0.4)) else {
+        let (Some(feet), chest) = (inside(EYE_HEIGHT - 0.1), inside(0.6)) else {
             return;
         };
         let wet = |cell: Cell| cell.fluid != VoxelFluid::None;
         let swims = chest.is_some_and(wet);
+        let wading = wet(feet);
         if body_hits(world, self.goal.at) {
             self.goal.at[1] += 1.0;
             self.lag[1] -= 1.0;
         }
-        let speed = match (wet(feet), keys.fast) {
-            (true, _) => 2.6,
+        if wading && !self.wet {
+            self.feels.push(Feel::Splash(self.speed_now()));
+        }
+        self.wet = wading;
+        let jumps = keys.up > 0.0;
+        let pressed = jumps && !self.jump_held;
+        self.jump_held = jumps;
+        if self.gliding && (self.grounded || wading) {
+            self.gliding = false;
+        } else if pressed && self.wings && !self.grounded && !wading {
+            self.gliding = !self.gliding;
+            if self.gliding {
+                self.airspeed = self.speed_now().max(11.0);
+                self.feels.push(Feel::Spread);
+            }
+        }
+        let before = self.goal.at;
+        if self.gliding {
+            self.soar(dt, world);
+        } else {
+            self.stroll(keys, dt, [wading, swims], world);
+        }
+        self.boost = (self.boost - dt).max(0.0);
+        let dropped = before[1] - self.goal.at[1];
+        if wading || self.gliding && self.fall > -10.0 {
+            self.fallen = 0.0;
+        } else {
+            self.fallen = (self.fallen + dropped).max(0.0);
+        }
+        if self.grounded {
+            let fallen = std::mem::take(&mut self.fallen);
+            if fallen > 0.6 {
+                self.feels.push(Feel::Land(fallen));
+                self.lag[1] += (fallen * 0.04).min(0.35);
+            }
+        }
+        let moved = (self.goal.at[0] - before[0]).hypot(self.goal.at[2] - before[2]);
+        let paces = self.grounded || swims;
+        if paces {
+            let stage = self.walked.floor();
+            self.walked += moved * STRIDE;
+            if self.walked.floor() > stage {
+                self.feels
+                    .push(if wading { Feel::Swim } else { Feel::Step });
+            }
+        }
+        let pace = moved / dt.max(1e-6);
+        let sway = if self.bobbing && self.grounded && !wading {
+            (pace * 0.012).min(0.07)
+        } else {
+            0.0
+        };
+        self.sway += (sway - self.sway) * (1.0 - (-dt * 8.0).exp());
+        let kick = if self.gliding {
+            1.0 + (self.speed_now() / 300.0).min(0.16)
+        } else if keys.fast && pace > 4.4 {
+            1.1
+        } else {
+            1.0
+        };
+        self.kick += (kick - self.kick) * (1.0 - (-dt * 8.0).exp());
+        self.now = self.goal;
+        for (axis, lag) in self.lag.iter_mut().enumerate() {
+            *lag *= (-dt * 9.0).exp();
+            self.now.at[axis] += *lag;
+        }
+        let swing = self.walked * std::f64::consts::PI;
+        let yaw = self.goal.yaw.to_radians();
+        let side = swing.sin() * self.sway * 0.5;
+        self.now.at[0] -= yaw.cos() * side;
+        self.now.at[1] -= swing.cos().abs() * self.sway;
+        self.now.at[2] += yaw.sin() * side;
+    }
+
+    fn stroll(&mut self, keys: &Keys, dt: f64, [wading, swims]: [bool; 2], world: World) {
+        let speed = match (wading, keys.fast) {
+            (true, false) => 2.6,
+            (true, true) => 3.9,
             (false, true) => 5.6,
             (false, false) => 4.317,
         };
         let wish = self.wish(keys);
+        let grip = if self.grounded || wading {
+            GROUND_GRIP
+        } else {
+            AIR_GRIP
+        };
+        let share = 1.0 - (-dt * grip).exp();
         for axis in [0, 2] {
-            self.stride(axis, wish[axis] * speed * dt, world);
+            self.drift[axis] += (wish[axis] * speed - self.drift[axis]) * share;
+            if self.drift[axis].abs() < 0.003 {
+                self.drift[axis] = 0.0;
+            }
+            if self.stride(axis, self.drift[axis] * dt, world) {
+                self.drift[axis] = 0.0;
+            }
         }
         if swims {
-            let wanted = keys.up * 3.4 - 0.4;
+            let [x, y, z] = self.goal.at;
+            let deep =
+                cell(world, [x, y - 0.35, z]).is_some_and(|cell| cell.fluid != VoxelFluid::None);
+            let steep = self.goal.ahead()[1] * keys.ahead;
+            let wanted = if keys.up != 0.0 {
+                keys.up * 3.0
+            } else if steep < -0.35 || deep && steep > 0.35 {
+                steep * speed
+            } else if deep {
+                FLOAT
+            } else {
+                0.0
+            };
             self.fall += (wanted - self.fall) * (1.0 - (-dt * 6.0).exp());
         } else if keys.up > 0.0 && self.grounded {
             self.fall = JUMP;
         } else {
             self.fall = (self.fall - GRAVITY * dt).max(-70.0);
         }
+        self.drop(dt, world);
+    }
+
+    fn drop(&mut self, dt: f64, world: World) {
         let sinks = self.fall <= 0.0;
         let stopped = march(&mut self.goal.at, 1, self.fall * dt, 0.05, |at| {
             body_hits(world, at)
@@ -634,32 +805,61 @@ impl Rig {
         if stopped {
             self.fall = 0.0;
         }
-        self.now = self.goal;
-        for (axis, lag) in self.lag.iter_mut().enumerate() {
-            *lag *= (-dt * 9.0).exp();
-            self.now.at[axis] += *lag;
-        }
     }
 
-    fn stride(&mut self, axis: usize, delta: f64, world: World) {
+    fn soar(&mut self, dt: f64, world: World) {
+        let look = self.goal.ahead();
+        let push = if self.boost > 0.0 { 20.0 } else { 0.0 };
+        let drag = 0.35 + 0.0045 * self.airspeed * self.airspeed;
+        let gain = push - look[1] * 15.0 - drag;
+        self.airspeed = (self.airspeed + gain * dt).clamp(0.0, 55.0);
+        let sag = 0.7 + (10.0 - self.airspeed).max(0.0) * 0.9;
+        let share = 1.0 - (-dt * 3.5).exp();
+        let wanted = look.map(|part| part * self.airspeed);
+        self.drift[0] += (wanted[0] - self.drift[0]) * share;
+        self.drift[2] += (wanted[2] - self.drift[2]) * share;
+        self.fall += (wanted[1] - sag - self.fall) * share;
+        let fast = self.drift[0].hypot(self.drift[2]);
+        for axis in [0, 2] {
+            if march(&mut self.goal.at, axis, self.drift[axis] * dt, 0.1, |at| {
+                body_hits(world, at)
+            }) {
+                self.drift[axis] = 0.0;
+            }
+        }
+        let lost = fast - self.drift[0].hypot(self.drift[2]);
+        if lost > 0.0 {
+            self.airspeed = (self.airspeed - lost).max(0.0);
+        }
+        if lost > 4.0 {
+            self.feels.push(Feel::Crash(lost));
+        }
+        self.drop(dt, world);
+    }
+
+    fn stride(&mut self, axis: usize, delta: f64, world: World) -> bool {
         let start = self.goal.at;
         let blocked = |at| body_hits(world, at);
-        if !march(&mut self.goal.at, axis, delta, 0.1, blocked) || !self.grounded {
-            return;
+        if !march(&mut self.goal.at, axis, delta, 0.1, blocked) {
+            return false;
+        }
+        if !self.grounded {
+            return true;
         }
         let left = delta - (self.goal.at[axis] - start[axis]);
         for lift in [0.51, 1.01] {
             let mut raised = self.goal.at;
             raised[1] += lift;
             if blocked(raised) {
-                return;
+                return true;
             }
             if !march(&mut raised, axis, left, 0.1, blocked) {
                 self.goal.at = raised;
                 self.lag[1] -= lift;
-                return;
+                return false;
             }
         }
+        true
     }
 }
 
@@ -726,17 +926,82 @@ mod tests {
         assert!(at[2] < 10.0 && at[2] > 9.0, "{at:?}");
     }
 
+    fn sky(_: i32, y: i32, _: i32) -> Option<Cell> {
+        Some(if y < 0 { STONE } else { AIR })
+    }
+
+    fn glider(pitch: f64) -> Rig {
+        let mut rig = walker([0.5, 200.0, 0.5], 0.0);
+        rig.goal.pitch = pitch;
+        rig.wings = true;
+        run(&mut rig, Keys { up: 1.0, ..AHEAD }, 0.1, &sky);
+        assert!(rig.gliding());
+        rig
+    }
+
+    #[test]
+    fn a_long_drop_is_felt_once_with_its_height() {
+        let mut rig = walker([0.5, 74.0 + EYE_HEIGHT, 0.5], 0.0);
+        run(&mut rig, Keys::default(), 3.0, &floor);
+        let falls: Vec<f64> = rig
+            .feels
+            .iter()
+            .filter_map(|feel| match feel {
+                Feel::Land(blocks) => Some(*blocks),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(falls.len(), 1);
+        assert!((falls[0] - 10.0).abs() < 0.3, "{falls:?}");
+    }
+
+    #[test]
+    fn a_glide_trades_height_for_distance_and_never_climbs_for_free() {
+        let mut level = glider(-6.0);
+        let start = level.goal.at;
+        run(&mut level, Keys::default(), 8.0, &sky);
+        let flown = level.goal.at[2] - start[2];
+        let dropped = start[1] - level.goal.at[1];
+        assert!(flown / dropped > 3.0, "{flown} for {dropped}");
+        let mut waves = glider(-30.0);
+        let start = waves.goal.at[1];
+        for turn in 0..6 {
+            waves.goal.pitch = if turn % 2 == 0 { -30.0 } else { 30.0 };
+            run(&mut waves, Keys::default(), 2.0, &sky);
+        }
+        assert!(waves.goal.at[1] < start);
+    }
+
+    #[test]
+    fn a_launch_climbs_and_a_wall_is_felt() {
+        let mut rig = glider(30.0);
+        let start = rig.goal.at[1];
+        rig.launch(2.0);
+        run(&mut rig, Keys::default(), 2.0, &sky);
+        assert!(rig.goal.at[1] > start + 5.0);
+        let wall = |_: i32, y: i32, z: i32| Some(if y < 0 || z > 60 { STONE } else { AIR });
+        let mut rig = glider(-10.0);
+        rig.launch(2.0);
+        run(&mut rig, Keys::default(), 6.0, &wall);
+        assert!(rig.feels.iter().any(|feel| matches!(feel, Feel::Crash(_))));
+    }
+
     #[test]
     fn walking_waits_for_the_ground_and_swims_in_water() {
         let mut rig = walker([0.5, 90.0, 0.5], 0.0);
         run(&mut rig, Keys::default(), 1.0, &|_, _, _| None);
         assert_eq!(rig.now().at[1], 90.0);
         let sea = |_: i32, y: i32, _: i32| Some(if y < 63 { WATER } else { AIR });
-        run(&mut rig, Keys::default(), 4.0, &sea);
+        run(&mut rig, Keys::default(), 9.0, &sea);
         let deep = rig.now().at[1];
-        assert!(deep < 64.0, "{deep}");
-        run(&mut rig, Keys { up: 1.0, ..AHEAD }, 5.0, &sea);
-        assert!(rig.now().at[1] > deep + 1.0);
+        assert!((63.2..63.7).contains(&deep), "{deep}");
+        run(&mut rig, AHEAD, 5.0, &sea);
+        let afloat = rig.now().at[1];
+        assert!((63.2..63.7).contains(&afloat), "{afloat}");
+        run(&mut rig, Keys { up: -1.0, ..AHEAD }, 3.0, &sea);
+        assert!(rig.now().at[1] < 57.0);
+        run(&mut rig, AHEAD, 8.0, &sea);
+        assert!((63.2..63.7).contains(&rig.now().at[1]));
     }
 
     #[test]

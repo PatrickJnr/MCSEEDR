@@ -55,6 +55,12 @@
 - After a crash the app writes a log and says where it is.
 - Zooming in narrow caves no longer loses the camera, and a warning that was closed stays closed.
 
+### Expedition
+
+- A game inside the viewer: walk and glide from the spawn of the seed to five of its landmarks, with a compass, health, breath, flares and a card with your route at the end. Open it from the search with "expedition".
+- Sound for steps, water, wind, rain, birds and the interface, with quiet music. All of it is made by the app itself, none comes from Minecraft. The volume is in the settings.
+- Walking feels softer: steps sway, landings give way, and in water you float unless you dive.
+
 ### Maps
 
 - Biomes, structures and slime chunks for Java from Beta 1.7, biomes and slime chunks for Bedrock 1.18 to 1.21, slime chunks for Bedrock 1.16 and 1.17.

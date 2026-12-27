@@ -253,7 +253,7 @@ impl McseedrApp {
 
     pub(super) fn keep_settings(&mut self) {
         self.kept_at = Instant::now();
-        if self.tour.is_some() {
+        if self.tour.is_some() || self.expedition.active() {
             return;
         }
         self.prefs.fov = self.rig.fov;

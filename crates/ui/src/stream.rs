@@ -6,8 +6,8 @@ use mcseedr_core::{
 };
 use mcseedr_java::{
     BiomeEntry, BlockTextures, CHUNK_CACHE_REVISION, ChunkData, ChunkDiskCache,
-    DEFAULT_CHUNK_CACHE_BYTES, Flowed, Java263Data, Java263Generator, Streams, chunk_cache_key,
-    jar_fingerprint,
+    DEFAULT_CHUNK_CACHE_BYTES, Flowed, FluidKind, Java263Data, Java263Generator, Streams,
+    chunk_cache_key, jar_fingerprint,
 };
 use mcseedr_renderer::{
     GpuChunkMesh, GpuMeshOptions, PackedMesh, RenderChunk, SolidTiles, mesh_far_chunks,
@@ -926,12 +926,14 @@ impl Streamer {
                     1.0 - inside
                 }
         });
+        let dives = self.is_water(at[0], at[1], at[2]);
         let mut away = 0.0;
         while away <= max_distance {
             if max_y.is_none_or(|limit| at[1] <= limit)
                 && let Some((chunk, x, z)) = self.inside(at[0], at[2])
                 && let Some(block) = chunk.block_at(x, at[1], z)
                 && !block.air
+                && !(dives && block.fluid == FluidKind::Water)
             {
                 let biome = chunk.biome_at(x, at[1], z);
                 return Some(HoverHit {

@@ -338,6 +338,10 @@ pub struct UiSettings {
     pub water_surface_detail: f32,
     pub water_foam: f32,
     pub picture_lines: u32,
+    pub sound: bool,
+    pub sound_volume: f32,
+    pub music_volume: f32,
+    pub bobbing: bool,
     pub turntable: bool,
     pub player_slim: bool,
     pub player_idle: bool,
@@ -399,6 +403,10 @@ impl Default for UiSettings {
             water_surface_detail: 1.0,
             water_foam: 1.0,
             picture_lines: 0,
+            sound: true,
+            sound_volume: 0.7,
+            music_volume: 0.5,
+            bobbing: true,
             turntable: true,
             player_slim: false,
             player_idle: true,
@@ -461,6 +469,13 @@ impl UiSettings {
         self.water_wave_intensity = self.water_wave_intensity.clamp(0.0, 1.5);
         self.water_surface_detail = self.water_surface_detail.clamp(0.0, 1.5);
         self.water_foam = self.water_foam.clamp(0.0, 1.5);
+        for volume in [&mut self.sound_volume, &mut self.music_volume] {
+            *volume = if volume.is_finite() {
+                volume.clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+        }
         if !self.time_of_day.is_finite() {
             self.time_of_day = 0.25;
         }

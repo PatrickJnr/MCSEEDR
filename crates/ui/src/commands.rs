@@ -23,7 +23,14 @@ pub(super) struct Palette {
     at: usize,
 }
 
-const COMMANDS: [(&str, &str, &str, &str, Command); 18] = [
+const COMMANDS: [(&str, &str, &str, &str, Command); 19] = [
+    (
+        icons::COMPASS,
+        "Start an expedition",
+        "",
+        "game play walk explore landmarks glider adventure",
+        |app, ctx| app.start_expedition(ctx),
+    ),
     (
         icons::HOUSE,
         "Back to the start",

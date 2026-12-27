@@ -4,6 +4,7 @@ mod air;
 mod camera;
 mod chart;
 mod commands;
+mod expedition;
 mod export;
 mod famous;
 mod gallery;
@@ -20,6 +21,7 @@ mod saves;
 mod search;
 mod settings;
 mod shell;
+mod sound;
 mod stream;
 mod studio;
 mod telemetry;
@@ -124,6 +126,8 @@ struct McseedrApp {
     search: Search,
     places: Places,
     exports: Exports,
+    expedition: expedition::Expedition,
+    sounds: sound::Sounds,
     data: DataPage,
     telemetry: Telemetry,
     presence: Presence,
@@ -211,6 +215,8 @@ impl McseedrApp {
             search: Search::default(),
             places: Places::load(),
             exports: Exports::default(),
+            expedition: expedition::Expedition::default(),
+            sounds: sound::Sounds::default(),
             data: DataPage::default(),
             telemetry: Telemetry::default(),
             gallery: gallery::Gallery::default(),
@@ -273,7 +279,11 @@ impl McseedrApp {
 impl eframe::App for McseedrApp {
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         if let Some(tour) = &mut self.tour {
-            tour.feed(raw_input);
+            tour.feed(
+                raw_input,
+                self.expedition.unsettled(),
+                self.expedition.just_found(),
+            );
         }
     }
 
@@ -296,15 +306,25 @@ impl eframe::App for McseedrApp {
         self.poll(&ctx);
         self.frame_tick();
         self.tour_step(&ctx);
-        self.global_keys(&ctx);
+        if self.expedition.active() {
+            self.expedition_keys(&ctx);
+        } else {
+            self.global_keys(&ctx);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(c_bg()))
             .show(ui, |ui| self.show_stage(ui, &ctx));
-        if !self.shell.hidden() {
+        if !self.shell.hidden() && !self.expedition.active() {
             self.show_shell(&ctx);
         }
         self.show_palette(&ctx);
         self.show_notices(&ctx);
+        let clicked = |event: &egui::output::OutputEvent| {
+            matches!(event, egui::output::OutputEvent::Clicked(_))
+        };
+        if ctx.output(|output| output.events.iter().any(clicked)) {
+            self.sounds.cue(sound::Cue::Click, 0.35, 0.0);
+        }
         let moving = self.prefs.continuous
             || !self.stream_status.settled()
             || !self.rig.settled()
@@ -315,6 +335,7 @@ impl eframe::App for McseedrApp {
     }
 
     fn on_exit(&mut self) {
+        self.end_expedition();
         self.keep_settings();
         self.keep_session();
         self.exports.finish_picture();

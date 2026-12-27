@@ -134,6 +134,9 @@ struct Shot {
     mob: Option<String>,
     save: Option<PathBuf>,
     keys: bool,
+    landmark: bool,
+    #[serde(default)]
+    lift: f64,
     act: Vec<Act>,
     settle: Option<f32>,
     burst: Option<Burst>,
@@ -202,8 +205,12 @@ impl Tour {
         }
     }
 
-    pub(super) fn feed(&mut self, raw: &mut egui::RawInput) {
-        raw.events = self.script.pop_front().unwrap_or_default();
+    pub(super) fn feed(&mut self, raw: &mut egui::RawInput, held: bool, arrived: bool) {
+        while arrived && self.script.front().is_some_and(Vec::is_empty) {
+            self.script.pop_front();
+        }
+        let events = if held { None } else { self.script.pop_front() };
+        raw.events = events.unwrap_or_default();
     }
 }
 
@@ -286,13 +293,15 @@ impl McseedrApp {
             if waited as u32 / 5 > tour.reported {
                 tour.reported = waited as u32 / 5;
                 eprintln!(
-                    "TOUR waiting {} {waited:.0}s near={}/{} far={}/{} jobs={} uploads={queued}",
+                    "TOUR waiting {} {waited:.0}s near={}/{} far={}/{} jobs={} uploads={queued} frame_ms={:.1} {}",
                     shot.name,
                     status.near_loaded,
                     status.near_total,
                     status.far_loaded,
                     status.far_total,
                     status.queued,
+                    self.frame_ms,
+                    self.expedition.report(),
                 );
             }
             return true;
@@ -307,8 +316,9 @@ impl McseedrApp {
             .map(|(name, millis)| format!("{name} {millis:.2}"))
             .collect();
         eprintln!(
-            "TOUR {} ready={ready} wait={waited:.1}s frame_ms={:.2} gpu_ms={:.2} tris={} near={}/{} far={}/{} err={:?} [{}]",
+            "TOUR {} {} ready={ready} wait={waited:.1}s frame_ms={:.2} gpu_ms={:.2} tris={} near={}/{} far={}/{} err={:?} [{}]",
             shot.name,
+            self.expedition.report(),
             median_ms(std::mem::take(&mut tour.frames)),
             gpu.passes.iter().map(|(_, millis)| millis).sum::<f32>(),
             gpu.triangles,
@@ -340,6 +350,20 @@ impl McseedrApp {
     }
 
     fn apply_shot(&mut self, ctx: &egui::Context, shot: &Shot) {
+        if self.expedition.active() {
+            if shot.landmark {
+                self.stand_near_landmark();
+            }
+            if shot.lift > 0.0 {
+                let mut pose = self.rig.goal();
+                pose.at[1] += shot.lift;
+                self.rig.place(CameraMode::Walk, pose);
+            }
+            return;
+        }
+        if shot.landmark {
+            eprintln!("TOUR FAILED {}: no expedition is running", shot.name);
+        }
         let mut reload = !self.world_active;
         if let Some(seed) = &shot.seed {
             reload |= *seed != self.seed_text;
