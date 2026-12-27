@@ -92,7 +92,7 @@ fn floor_light(dome: vec3<f32>) -> vec3<f32> {
     if (globals.map_ambient.g > 0.55) {
         return gray * (0.9 * clamp(1.0 - luma(dome) * 1.8, 0.0, 1.0));
     }
-    return gray * select(select(1.5, 2.4, globals.sky_top.w == NETHER), 1.35, globals.sky_top.w == END);
+    return gray * select(select(1.5, 4.8, globals.sky_top.w == NETHER), 1.35, globals.sky_top.w == END);
 }
 
 fn caustics(rel: vec3<f32>) -> f32 {

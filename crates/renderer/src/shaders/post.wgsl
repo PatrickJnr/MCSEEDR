@@ -352,7 +352,7 @@ fn fs_present(in: ScreenPoint) -> @location(0) vec4<f32> {
     let centered = in.ndc * vec2<f32>(0.62, 0.55);
     colour = colour * (1.0 - 0.16 * smoothstep(0.35, 1.1, length(centered)));
     let gray = luma(colour);
-    colour = max(mix(vec3<f32>(gray), colour, 1.08), vec3<f32>(0.0));
+    colour = max(mix(vec3<f32>(gray), colour, 0.9 + 0.18 * smoothstep(0.0, 0.06, gray)), vec3<f32>(0.0));
     let display = to_gamma(compress(colour));
     let curved = mix(display, display * display * (3.0 - 2.0 * display), 0.16);
     let dither = (grain(in.clip.xy) + grain(in.clip.yx + 71.0) - 1.0) / 255.0;
