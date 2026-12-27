@@ -230,6 +230,7 @@ impl McseedrApp {
         }
         ctx.memory_mut(|memory| memory.stop_text_input());
         self.palette = Palette::default();
+        self.saves.leave();
         self.edition = Edition::Java;
         self.version_key = link.version.to_string();
         self.seed_text = link.seed.to_string();
@@ -472,7 +473,17 @@ mod tests {
             assert!(!app.follow_link(bad, &ctx));
             assert_eq!(app.loaded_seed, "-77");
         }
+        let world = SavedSeed {
+            name: "Home".to_string(),
+            seed: "5".to_string(),
+            edition: Edition::Java,
+            version: "1.8.9".to_string(),
+            dimension: Dimension::Overworld,
+            position: None,
+        };
+        app.saves.open = Some(Opened::at("C:/worlds/Home", world));
         assert!(app.follow_link("mcseedr://seed/5?x=1&z=1&dim=end&v=1.8.9", &ctx));
+        assert!(app.saves.open.is_none() && !app.saves.busy());
         assert_eq!(app.dimension, Dimension::Overworld);
         assert!(app.landing == Landing::Spawn);
     }

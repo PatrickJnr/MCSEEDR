@@ -80,6 +80,19 @@ pub(crate) struct Building {
 }
 
 impl Building {
+    pub fn of(found: &[([i32; 3], BlockState)]) -> Self {
+        let Some(mut voxels) = Voxels::holding(found) else {
+            return Self::default();
+        };
+        voxels.close();
+        let mut scales = [const { Vec::new() }; SCALES];
+        for bricks in &mut scales {
+            *bricks = voxels.bricks();
+            voxels = voxels.halved(LEAST);
+        }
+        Self { scales }
+    }
+
     pub fn bricks(&self, step: i32) -> &[Brick] {
         let scale = (step / LAND_STEP).max(1).ilog2() as usize;
         self.scales.get(scale).map_or(&[], Vec::as_slice)
@@ -165,21 +178,39 @@ impl Voxels {
         }
     }
 
+    fn open_sides(&self, index: usize) -> usize {
+        let around = self.around(index).into_iter();
+        around
+            .filter(|next| next.is_none_or(|next| self.cells[next] == OPEN))
+            .count()
+    }
+
     fn halved(&self, least: usize) -> Self {
         let mut half = Self::new(self.low, self.size.map(|size| size / 2), self.grain * 2);
         for index in 0..half.cells.len() {
             let corner = half.place(index).map(|at| at * 2);
-            let parts: [u16; 8] = std::array::from_fn(|i| {
+            let parts: [Option<usize>; 8] = std::array::from_fn(|i| {
                 let rise = [i % 2, i / 4, i / 2 % 2].map(|rise| rise as i32);
-                let part = self.index(std::array::from_fn(|axis| corner[axis] + rise[axis]));
-                part.map_or(OPEN, |part| self.cells[part])
+                self.index(std::array::from_fn(|axis| corner[axis] + rise[axis]))
             });
-            let count = |cell: u16| parts.iter().filter(|other| **other == cell).count();
-            if parts.len() - count(OPEN) < least {
+            let parts = parts.into_iter().flatten();
+            let taken = parts.filter(|part| self.cells[*part] != OPEN);
+            let taken: Vec<usize> = taken.collect();
+            if taken.len() < least {
                 continue;
             }
-            let shown = parts.into_iter().filter(|cell| *cell < FILLED);
-            half.cells[index] = shown.max_by_key(|cell| count(*cell)).unwrap_or(FILLED);
+            let shown = taken.iter().filter(|part| self.cells[**part] < FILLED);
+            let shown: Vec<(u16, usize)> = shown
+                .map(|part| (self.cells[*part], self.open_sides(*part)))
+                .collect();
+            let weight = |cell: u16| {
+                let same = shown.iter().filter(|(other, _)| *other == cell);
+                same.fold((0, 0), |(open, count), (_, sides)| {
+                    (open + sides, count + 1)
+                })
+            };
+            let most = shown.iter().max_by_key(|(cell, _)| weight(*cell));
+            half.cells[index] = most.map_or(FILLED, |(cell, _)| *cell);
         }
         half
     }
@@ -406,16 +437,7 @@ impl Java263Generator {
                 found.truncate(start);
             }
         }
-        let Some(mut voxels) = Voxels::holding(&found) else {
-            return Building::default();
-        };
-        voxels.close();
-        let mut scales = [const { Vec::new() }; SCALES];
-        for bricks in &mut scales {
-            *bricks = voxels.bricks();
-            voxels = voxels.halved(LEAST);
-        }
-        Building { scales }
+        Building::of(&found)
     }
 }
 
@@ -492,6 +514,19 @@ mod tests {
         assert!(!solid([3, 3, 3]));
         let tops = half.bricks().into_iter().map(|brick| brick.high[1]);
         assert_eq!(tops.max(), Some(70));
+    }
+
+    #[test]
+    fn coarser_buildings_show_the_block_that_faces_the_open() {
+        const SKIN: u16 = 7;
+        let mut voxels = Voxels::new([0; 3], [4; 3], 1);
+        for index in 0..voxels.cells.len() {
+            let [_, y, _] = voxels.place(index);
+            voxels.cells[index] = if y == 0 { SKIN } else { WALL };
+        }
+        let half = voxels.halved(LEAST);
+        let block = |y| half.cells[half.index([0, y, 0]).unwrap()];
+        assert_eq!([block(0), block(1)], [SKIN, WALL]);
     }
 
     #[test]

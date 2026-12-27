@@ -106,9 +106,11 @@ MCSEEDR can open the folder of a Minecraft world and use its seed, version and s
 | Java 26.1 and newer | `data/minecraft/world_gen_settings.dat`, `data.seed`. A copy of `level.dat` alone has no seed |
 | Bedrock | `level.dat`, `RandomSeed`, with the bytes in the other order and without compression |
 
-The version comes from the save too. If MCSEEDR does not have it, it takes the closest later version of the same family, for example 1.20.4 for a world from 1.20.3, and says so. Worlds from before 1.9 do not name their version. MCSEEDR guesses it from the settings in the file and says that as well.
+The version comes from the save too. Java 1.19.1, 1.20, 1.20.3, 1.20.5, 1.21 and 1.21.2 are not in the list, because each builds the same world as the version after it: the code and the data that make the world are the same in Mojang's files. Their worlds open as 1.19.2, 1.20.1, 1.20.4, 1.20.6, 1.21.1 and 1.21.3. For any other version MCSEEDR does not have, it takes the closest later version of the same family, for example 1.20.4 for a world from 1.20.2, and says so. Worlds from before 1.9 do not name their version. MCSEEDR guesses it from the settings in the file and says that as well.
 
-What a save cannot tell is how each place was made. MCSEEDR builds the whole world with one version. Parts that were explored in an older version look different in the game, and so does everything that players or mods changed. World types without normal terrain, such as superflat, amplified and large biomes, open only after a warning, because MCSEEDR would show the normal terrain of the seed.
+In the versions with a 3D world, chunks that were saved are shown as they are in the save, with everything built there. This covers worlds saved by Java 1.13 or later. Versions with a map only, and Bedrock, show the places of the seed. Blocks of mods are drawn as similar blocks, and the app says how many there are.
+
+What a save cannot tell is how the rest was made. MCSEEDR builds everything that was never visited with one version, so land next to parts that were explored in an older version can meet them with a step, as in the game. World types without normal terrain, such as superflat, amplified and large biomes, open only after a warning, because MCSEEDR would show the normal terrain of the seed.
 
 ## Bedrock Edition
 

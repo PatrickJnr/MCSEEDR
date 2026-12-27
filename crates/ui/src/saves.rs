@@ -1,5 +1,6 @@
 use super::*;
 use egui::RichText;
+use mcseedr_saves::places::{self, Kind, LAST_POSITION, Spot};
 use mcseedr_saves::{Limits, Problem, Progress, Report, SOURCES, World};
 use std::io::Read;
 
@@ -10,8 +11,8 @@ const PAGE: usize = 40;
 const BROKEN_SHOWN: usize = 20;
 const LARGEST_ICON: u64 = 1 << 20;
 const WIDEST_ICON: usize = 256;
-pub(super) const WORLDS_STAY: &str = "MCSEEDR looks for your Minecraft worlds only when you press the button for it. It reads level.dat, world_gen_settings.dat, the picture of the world and the names of the files in its data packs, and it changes nothing. Names, folders and seeds of these worlds are never sent, and others never see them. The list of the worlds you opened is only on this computer, and you can clear it.";
-const ONLY_READS: &str = "MCSEEDR takes the seed, the version and the spawn from the world and makes its terrain new. It does not show what you built. It only reads: nothing in the folder changes, and nothing about it leaves this computer.";
+pub(super) const WORLDS_STAY: &str = "MCSEEDR looks for your Minecraft worlds only when you press the button for it. It reads level.dat, world_gen_settings.dat, the picture of the world and the names of the files in its data packs. For a world that you open it also reads the saved chunks, entities, points of interest and player files, to show what is built there and where. It changes nothing. Names, folders, seeds and contents of these worlds are never sent, and others never see them. The list of the worlds you opened is only on this computer, and you can clear it.";
+const ONLY_READS: &str = "Places that were visited look as they were saved, with everything built there. MCSEEDR makes the rest from the seed. It only reads: nothing in the folder changes, and nothing about it leaves this computer.";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -28,6 +29,53 @@ struct Visit {
     seed: Option<i64>,
     version: String,
     opened: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Opened {
+    path: PathBuf,
+    land: bool,
+    alone: bool,
+    shown: bool,
+    world: SavedSeed,
+}
+
+impl Opened {
+    fn of(world: &World) -> Option<Self> {
+        let land = world.shows_land();
+        let java = world.edition == Edition::Java;
+        Some(Self {
+            path: world.path.clone(),
+            land,
+            alone: land && world.strange_ground(),
+            shown: land,
+            world: as_saved(world).filter(|_| java)?,
+        })
+    }
+}
+
+pub(super) fn spot_icon(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Player => icons::USER,
+        Kind::Build => icons::HOUSE_LINE,
+        Kind::Label => icons::SIGNPOST,
+        Kind::Named => icons::TAG,
+        Kind::Bed => icons::BED,
+        Kind::Portal => icons::SPIRAL,
+    }
+}
+
+fn mark_of(spot: &Spot) -> Mark {
+    let [x, y, z] = spot.at.map(f64::from);
+    Mark {
+        look: Look::Spot(spot.kind),
+        name: spot.name.clone(),
+        x: x + 0.5,
+        y: Some(y),
+        z: z + 0.5,
+        found: false,
+        guess: false,
+    }
 }
 
 fn kept_path() -> PathBuf {
@@ -110,6 +158,7 @@ impl Picture {
 struct Card {
     world: World,
     picture: Picture,
+    players: Vec<Spot>,
 }
 
 struct Shelf {
@@ -144,11 +193,63 @@ pub(super) struct Saves {
     shelf: Option<Shelf>,
     filter: String,
     pages: usize,
+    again: bool,
+    pub(super) open: Option<Opened>,
+    spots: Vec<Spot>,
+    hunt: Job<[usize; 2], Vec<Spot>>,
+    quit: Arc<AtomicBool>,
+    words: String,
+    spot_pages: usize,
 }
 
 impl Saves {
     pub(super) fn busy(&self) -> bool {
-        self.job.busy()
+        self.job.busy() || self.hunt.busy()
+    }
+
+    pub(super) fn leave(&mut self) {
+        self.quit.store(true, Ordering::Relaxed);
+        self.hunt.stop();
+        self.spots.clear();
+        self.open = None;
+    }
+
+    pub(super) fn leave_for(&mut self, world: &SavedSeed) {
+        let open = self.open.as_ref();
+        if open.is_some_and(|open| !same_world(&open.world, world)) {
+            self.leave();
+        }
+    }
+
+    pub(super) fn land(&self) -> Option<(PathBuf, bool)> {
+        let open = self.open.as_ref().filter(|open| open.land && open.shown)?;
+        Some((open.path.clone(), open.alone))
+    }
+
+    pub(super) fn spawn(&self) -> Option<(Dimension, [f64; 3])> {
+        let world = &self.open.as_ref()?.world;
+        Some((world.dimension, world.position?))
+    }
+
+    pub(super) fn marks(&self, dimension: Dimension) -> impl Iterator<Item = Mark> {
+        let spots = self.spots.iter().rev();
+        spots
+            .filter(move |spot| spot.dimension == dimension)
+            .map(mark_of)
+    }
+
+    fn hunt(&mut self, ctx: &egui::Context) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let path = open.path.clone();
+        self.quit.store(true, Ordering::Relaxed);
+        self.quit = Arc::default();
+        self.spots.clear();
+        self.spot_pages = 1;
+        let quit = self.quit.clone();
+        self.hunt
+            .run(ctx, move |tell| Ok(places::find(&path, &quit, tell)));
     }
 
     pub(super) fn recall(&mut self) {
@@ -159,6 +260,7 @@ impl Saves {
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::default();
         self.trouble = None;
+        self.again = false;
         self.stop.clone()
     }
 }
@@ -171,6 +273,7 @@ fn look(
     match mcseedr_saves::open(path) {
         Ok(world) => Ok(Looked::World(Box::new(Card {
             picture: Picture::read(&world),
+            players: places::players(&world.path),
             world,
         }))),
         Err(problem @ Problem::NotAWorld) => {
@@ -266,6 +369,14 @@ fn facts(world: &World) -> Vec<(&'static str, String)> {
     facts
 }
 
+fn fits(spot: &Spot, words: &str) -> bool {
+    let texts = [&spot.name, &spot.detail].map(|text| text.to_lowercase());
+    let place = spot.dimension.label().to_lowercase();
+    words
+        .split_whitespace()
+        .all(|word| place.contains(word) || texts.iter().any(|text| text.contains(word)))
+}
+
 fn warning(ui: &mut egui::Ui, text: &str, grave: bool) {
     let color = if grave { c_error() } else { c_approx() };
     ui.horizontal_top(|ui| {
@@ -295,8 +406,50 @@ impl McseedrApp {
         }
     }
 
+    pub(super) fn only_saved_land(&self) -> bool {
+        self.dimension == Dimension::Overworld && self.saves.land().is_some_and(|(_, alone)| alone)
+    }
+
     pub(super) fn open_save(&mut self, path: PathBuf, ctx: &egui::Context) {
         self.shell.open(Tool::World, SAVES_TAB);
+        self.look_at_save(path, ctx);
+    }
+
+    pub(super) fn read_save_again(&mut self, ctx: &egui::Context) {
+        if let Some(open) = &self.saves.open {
+            self.look_at_save(open.path.clone(), ctx);
+            self.saves.again = true;
+        }
+    }
+
+    fn saved_again(&mut self, found: Option<Card>, ctx: &egui::Context) {
+        let Some(before) = self.saves.open.clone() else {
+            return;
+        };
+        let now = found.as_ref().and_then(|card| Opened::of(&card.world));
+        let now = now.map(|now| Opened {
+            shown: now.land && before.shown,
+            ..now
+        });
+        self.saves.card = found;
+        let Some(now) = now.filter(|now| same_world(&now.world, &before.world)) else {
+            let name = &before.world.name;
+            self.shell.warn(format!(
+                "The save {name} could not be read again, so this is only the terrain of its seed."
+            ));
+            self.saves.leave();
+            self.load(ctx, false);
+            return;
+        };
+        let same = (now.land, now.alone) == (before.land, before.alone);
+        self.saves.open = Some(now);
+        if !same {
+            self.load(ctx, false);
+        }
+        self.saves.hunt(ctx);
+    }
+
+    fn look_at_save(&mut self, path: PathBuf, ctx: &egui::Context) {
         let stop = self.saves.begin();
         self.saves
             .job
@@ -325,7 +478,19 @@ impl McseedrApp {
     }
 
     pub(super) fn poll_saves(&mut self, ctx: &egui::Context) {
-        match self.saves.job.poll() {
+        if let Some(found) = self.saves.hunt.poll() {
+            self.saves.spots = found.unwrap_or_default();
+        }
+        let result = self.saves.job.poll();
+        if result.is_some() && std::mem::take(&mut self.saves.again) {
+            let card = match result {
+                Some(Ok(Looked::World(card))) => Some(*card),
+                _ => None,
+            };
+            self.saved_again(card, ctx);
+            return;
+        }
+        match result {
             None => {}
             Some(Err(error)) => {
                 self.saves.card = None;
@@ -358,10 +523,31 @@ impl McseedrApp {
     }
 
     fn enter_save(&mut self, ctx: &egui::Context) {
-        let card = self.saves.card.as_ref();
-        if let Some(world) = card.and_then(|card| as_saved(&card.world)) {
-            self.open_world(&world, ctx);
+        let Some(card) = &self.saves.card else {
+            return;
+        };
+        let Some(mut world) = as_saved(&card.world) else {
+            return;
+        };
+        let open = Opened::of(&card.world);
+        let land = open.as_ref().is_some_and(|open| open.land);
+        let last = card.players.iter();
+        let last = last
+            .filter(|_| land)
+            .find(|spot| spot.name == LAST_POSITION)
+            .map(|spot| (mark_of(spot), spot.dimension));
+        if let Some((mark, dimension)) = &last {
+            world.dimension = *dimension;
+            world.position = mark.y.map(|y| [mark.x, y, mark.z]);
         }
+        self.saves.leave();
+        self.saves.open = open;
+        self.open_world(&world, ctx);
+        if let Some((mark, dimension)) = last {
+            self.visit(&mark, dimension, ctx);
+        }
+        self.saves.hunt(ctx);
+        self.keep_session();
     }
 
     pub(super) fn recent_saves(&self) -> Vec<(String, String, PathBuf)> {
@@ -376,6 +562,7 @@ impl McseedrApp {
 
     pub(super) fn saves_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         self.save_card(ui, ctx);
+        self.saved_spots(ui, ctx);
         if let Some(trouble) = &self.saves.trouble {
             problem(ui, trouble);
         }
@@ -462,25 +649,129 @@ impl McseedrApp {
         for told in world.notes() {
             warning(ui, &told.text, told.grave);
         }
-        let here = world
-            .seed
-            .as_ref()
-            .is_ok_and(|seed| self.loaded_seed == seed.to_string())
-            && (self.edition, self.version_key.as_str()) == (world.edition, &world.choice.id);
+        let open = self.saves.open.as_ref();
+        let here = open.is_some_and(|open| open.path == world.path);
         let label = match (world.fits(), here) {
             (false, false) => "Open the seed anyway",
             (true, false) => "Open again",
             (_, true) => "Go to the spawn",
         };
-        let enter = world.seed.is_ok() && btn(label).icon(icons::MAP_PIN).clicked(ui);
+        let known = world.seed.is_ok();
+        let (enter, again) = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let enter = known && btn(label).icon(icons::MAP_PIN).clicked(ui);
+                let again = btn("Read again")
+                    .icon(icons::ARROWS_CLOCKWISE)
+                    .tip("Reads the world again, to show what changed since you opened it");
+                (enter, here && again.clicked(ui))
+            })
+            .inner;
         ui.add_space(6.0);
         if let Some(seed) = copy {
             self.copy(ctx, seed);
         }
         if close {
             self.saves.card = None;
+        } else if again {
+            self.read_save_again(ctx);
+            self.load(ctx, false);
+        } else if enter && here {
+            self.find_spawn(ctx);
         } else if enter {
             self.enter_save(ctx);
+        }
+    }
+
+    fn saved_spots(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let Some(open) = &mut self.saves.open else {
+            return;
+        };
+        if open.land {
+            let tip = "Off: the world as it was before anybody changed it, made from the seed";
+            let shown = toggle(ui, &mut open.shown, "Show what is saved in this world", tip);
+            if shown.changed() {
+                self.load(ctx, false);
+            }
+        }
+        let world = self.streamer.world();
+        let strangers = world.map(|world| world.unknown_blocks());
+        let strangers = strangers.unwrap_or_default();
+        if !strangers.is_empty() {
+            let count = many(strangers.len() as u64, "block");
+            let text = format!(
+                "{count} here do not belong to {}, so similar blocks take their place.",
+                game_name(self.edition, &self.version_key)
+            );
+            note(ui, text).on_hover_text(strangers.join("\n"));
+        }
+        section(ui, "Places in this world");
+        if self.saves.hunt.busy() {
+            let part = match self.saves.hunt.progress {
+                Some([done, all]) if all > 0 => {
+                    note(ui, format!("Reading the saved files: {done} of {all}"));
+                    Some(done as f32 / all as f32)
+                }
+                _ => {
+                    note(ui, "Reading the saved files");
+                    None
+                }
+            };
+            progress_bar(ui, part, 6.0);
+            if btn("Stop").icon(icons::X).small().clicked(ui) {
+                self.saves.quit.store(true, Ordering::Relaxed);
+            }
+            return;
+        }
+        if self.saves.quit.load(Ordering::Relaxed) {
+            note(ui, "You stopped the search, so places can be missing.");
+        }
+        let spots = &self.saves.spots;
+        if spots.is_empty() {
+            note(
+                ui,
+                "No signs, named things, beds, portals or homes of players were found.",
+            );
+            return;
+        }
+        text_field(
+            ui,
+            &mut self.saves.words,
+            f32::INFINITY,
+            "Search signs, beds, chests and names",
+        );
+        let words = self.saves.words.trim().to_lowercase();
+        let hits: Vec<&Spot> = spots.iter().filter(|spot| fits(spot, &words)).collect();
+        let shown = self.saves.spot_pages * PAGE;
+        let mut chosen = None;
+        for spot in hits.iter().take(shown) {
+            let [x, y, z] = spot.at;
+            let mut detail = format!("{x} {y} {z}");
+            if spot.dimension != Dimension::Overworld {
+                detail = format!("{detail}, {}", spot.dimension.label());
+            }
+            if !spot.detail.is_empty() {
+                detail = format!("{}\n{detail}", spot.detail);
+            }
+            let line = Row {
+                icon: spot_icon(spot.kind).into(),
+                title: &spot.name,
+                detail: &detail,
+                on: false,
+            };
+            if line.show(ui, |_| ()).0.clicked() {
+                chosen = Some((mark_of(spot), spot.dimension));
+            }
+        }
+        if hits.is_empty() {
+            note(ui, "No place has these words.");
+        }
+        let left = hits.len().saturating_sub(shown);
+        if left > 0 && btn(&format!("Show more ({left})")).small().clicked(ui) {
+            self.saves.spot_pages += 1;
+        }
+        if let Some((mark, dimension)) = chosen {
+            self.visit(&mark, dimension, ctx);
         }
     }
 
@@ -701,27 +992,55 @@ mod tests {
         I(i32),
         L(i64),
         S(&'static str),
+        A(Vec<T>),
         C(Vec<(&'static str, T)>),
     }
 
     use T::*;
 
+    impl Opened {
+        pub(crate) fn at(path: &str, world: SavedSeed) -> Self {
+            Self {
+                path: PathBuf::from(path),
+                land: true,
+                alone: false,
+                shown: true,
+                world,
+            }
+        }
+    }
+
     fn write(out: &mut Vec<u8>, name: &str, tag: &T) {
-        let text = |out: &mut Vec<u8>, text: &str| {
-            out.extend((text.len() as u16).to_be_bytes());
-            out.extend(text.as_bytes());
-        };
-        out.push(match tag {
+        out.push(kind(tag));
+        text(out, name);
+        content(out, tag);
+    }
+
+    fn kind(tag: &T) -> u8 {
+        match tag {
             I(_) => 3,
             L(_) => 4,
             S(_) => 8,
+            A(_) => 9,
             C(_) => 10,
-        });
-        text(out, name);
+        }
+    }
+
+    fn text(out: &mut Vec<u8>, text: &str) {
+        out.extend((text.len() as u16).to_be_bytes());
+        out.extend(text.as_bytes());
+    }
+
+    fn content(out: &mut Vec<u8>, tag: &T) {
         match tag {
             I(value) => out.extend(value.to_be_bytes()),
             L(value) => out.extend(value.to_be_bytes()),
             S(value) => text(out, value),
+            A(items) => {
+                out.push(items.first().map_or(0, kind));
+                out.extend((items.len() as i32).to_be_bytes());
+                items.iter().for_each(|item| content(out, item));
+            }
             C(tags) => {
                 for (name, tag) in tags {
                     write(out, name, tag);
@@ -746,6 +1065,36 @@ mod tests {
         ]);
         let mut out = Vec::new();
         write(&mut out, "", &C(vec![("Data", data)]));
+        out
+    }
+
+    fn region() -> Vec<u8> {
+        let sign = |words, x| {
+            C(vec![
+                ("id", S("minecraft:sign")),
+                ("x", I(x)),
+                ("y", I(70)),
+                ("z", I(4)),
+                ("Text1", S(words)),
+            ])
+        };
+        let signs = A(vec![
+            sign("{\"text\":\"Potatoes\"}", 3),
+            sign("{\"text\":\"The mine\"}", 9),
+        ]);
+        let chunk = C(vec![("xPos", I(0)), ("TileEntities", signs)]);
+        let mut chunk_bytes = Vec::new();
+        write(
+            &mut chunk_bytes,
+            "",
+            &C(vec![("DataVersion", I(2230)), ("Level", chunk)]),
+        );
+        let mut out = vec![0; 8192];
+        out[..4].copy_from_slice(&[0, 0, 2, 1]);
+        out.extend((chunk_bytes.len() as u32 + 1).to_be_bytes());
+        out.push(3);
+        out.extend(chunk_bytes);
+        out.resize(8192 + 4096, 0);
         out
     }
 
@@ -811,6 +1160,64 @@ mod tests {
                 .contains("not there any more")
         );
         assert!(app.saves.card.is_none());
+    }
+
+    #[test]
+    fn signs_of_a_save_become_places_until_another_world_opens() {
+        let lab = std::env::temp_dir().join(format!("mcseedr-ui-signs-{}", std::process::id()));
+        fs::create_dir_all(lab.join("region")).unwrap();
+        fs::write(lab.join("level.dat"), level("default")).unwrap();
+        fs::write(lab.join("region/r.0.0.mca"), region()).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = McseedrApp::new(&ctx, UiSettings::default());
+        app.tour = Some(tour::Tour::still());
+        open(&mut app, &ctx, &lab);
+        let signs = |app: &McseedrApp| app.marks(Vec::new()).len();
+        assert_eq!((app.saves.spots.len(), signs(&app)), (2, 2));
+        assert!(fits(&app.saves.spots[0], "sign potato") && !fits(&app.saves.spots[0], "mine"));
+        let spot = app.saves.spots[1].clone();
+        app.visit(&mark_of(&spot), spot.dimension, &ctx);
+        assert_eq!(app.rig.goal().at, [9.5, 72.0, 4.5]);
+        app.find_spawn(&ctx);
+        assert_eq!(app.rig.goal().at, [-35.5, 70.0, 220.5]);
+        app.load(&ctx, false);
+        assert_eq!(signs(&app), 2);
+        app.read_save_again(&ctx);
+        while app.saves.busy() {
+            app.poll_saves(&ctx);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(signs(&app), 2);
+        app.seed_text = "typed".to_string();
+        app.load(&ctx, false);
+        assert!(app.saves.open.is_none() && signs(&app) == 0);
+        open(&mut app, &ctx, &lab);
+        fs::remove_dir_all(&lab).unwrap();
+        app.read_save_again(&ctx);
+        while app.saves.busy() {
+            app.poll_saves(&ctx);
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(app.saves.open.is_none() && signs(&app) == 0);
+        assert_eq!(app.loaded_seed, "-7310442");
+    }
+
+    #[test]
+    fn a_saved_overworld_can_be_shown_and_left_out() {
+        let ctx = egui::Context::default();
+        let mut app = McseedrApp::new(&ctx, UiSettings::default());
+        let world = app.this_world();
+        app.saves.open = Some(Opened {
+            alone: true,
+            ..Opened::at("Home", world)
+        });
+        assert!(app.only_saved_land());
+        app.dimension = Dimension::Nether;
+        assert!(!app.only_saved_land() && app.saves.land().is_some());
+        app.dimension = Dimension::Overworld;
+        let open = app.saves.open.as_mut().unwrap();
+        open.shown = false;
+        assert!(!app.only_saved_land() && app.saves.land().is_none());
     }
 
     #[test]

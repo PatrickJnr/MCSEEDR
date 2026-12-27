@@ -43,6 +43,7 @@ use props::*;
 pub(crate) use assets::decode_png_raw;
 
 use crate::mobs::Mobs;
+use crate::signs::{LetterSet, Letters, letter_sets, letters};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BlockAppearance {
@@ -82,6 +83,7 @@ pub struct BlockTextures {
     items: HashMap<String, Value>,
     sheets: HashMap<String, [u32; 4]>,
     pub(crate) mobs: Mobs,
+    pub(crate) letters: Letters,
     sprites: HashMap<String, Sprite>,
     state_cache: Mutex<HashMap<String, StateAppearance>>,
     pub source: String,

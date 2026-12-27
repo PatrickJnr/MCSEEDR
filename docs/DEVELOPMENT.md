@@ -42,7 +42,7 @@ What the main groups cover:
 | Where | What |
 | --- | --- |
 | `crates/java` | Hashes of generated chunks, slices of official chunks, fluids, far terrain, mob models |
-| `crates/saves` | Worlds of every format, made by the tests, damaged and hostile files, the folders of all launchers, and proof that nothing in them changes |
+| `crates/saves` | Worlds and region files of every format, made by the tests, places in them, damaged and hostile files, the folders of all launchers, and proof that nothing in them changes |
 | `crates/renderer` | Meshes, cameras, all shaders compiled with the settings of the app, small pictures drawn on the GPU |
 | `crates/ui` | Search, camera, settings, saved places, layout of the panels |
 | `crates/cli` | The commands, run as a user would |

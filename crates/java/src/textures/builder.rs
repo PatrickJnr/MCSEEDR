@@ -187,7 +187,17 @@ impl Builder {
         if self.next_tile <= 1 {
             return None;
         }
-        let sheets = self.load_sheets();
+        let read = |path: &str| {
+            self.read_asset_rel(&[format!("assets/minecraft/{path}"), path.to_string()])
+        };
+        let fonts = letter_sets(&read);
+        let sheets = self.load_sheets(&fonts);
+        let letters = letters(
+            &fonts,
+            ATLAS_SIZE,
+            |path| sheets.get(path).copied(),
+            |x, y| self.levels[0][((y * ATLAS_SIZE + x) * 4 + 3) as usize] > 0,
+        );
         let player_default_wide = [
             "player/wide/steve.png",
             "steve.png",
@@ -253,6 +263,7 @@ impl Builder {
             defs: self.model_cache.clone(),
             items: std::mem::take(&mut self.items),
             sheets,
+            letters,
             sprites: std::mem::take(&mut self.sprites),
             state_cache: Mutex::new(HashMap::new()),
             source: self.source.clone(),
@@ -747,7 +758,7 @@ impl Builder {
         Some(image)
     }
 
-    fn load_sheets(&mut self) -> HashMap<String, [u32; 4]> {
+    fn load_sheets(&mut self, fonts: &[LetterSet]) -> HashMap<String, [u32; 4]> {
         let mut found = Vec::new();
         for folder in ["entity", "models/armor", "painting"] {
             for name in self.files(&format!("textures/{folder}"), ".png") {
@@ -756,8 +767,14 @@ impl Builder {
                 found.extend(data.map(|data| (path, data)));
             }
         }
-        let font = self.read_asset_rel(&[format!("assets/minecraft/{FONT}"), FONT.to_string()]);
-        found.extend(font.map(|data| (FONT.to_string(), data)));
+        let mut files: Vec<&str> = fonts.iter().map(|font| font.file.as_str()).collect();
+        files.push(FONT);
+        files.sort_unstable();
+        files.dedup();
+        for path in files {
+            let data = self.read_asset_rel(&[format!("assets/minecraft/{path}"), path.to_string()]);
+            found.extend(data.map(|data| (path.to_string(), data)));
+        }
         let decode = |files: &[(String, Vec<u8>)]| -> Vec<(String, Image)> {
             let images = files.iter().filter_map(|(path, data)| {
                 let (width, height, rgba) = decode_png_raw(data)?;

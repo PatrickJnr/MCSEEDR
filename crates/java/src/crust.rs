@@ -50,6 +50,30 @@ impl Java263Generator {
             bail!("far chunks are outside the supported range");
         }
         let first = [cx, cz].map(|at| at as i32);
+        let place = |at: i32| [first[0] - 1 + at % SIDE, first[1] - 1 + at / SIDE];
+        let saved = (0..SIDE * SIDE).map(|at| self.saved_chunk(place(at), false));
+        let saved: Vec<Option<ProtoChunk>> = saved.collect();
+        let mut chunks: Vec<ProtoChunk> = if self.alone() || saved.iter().all(Option::is_some) {
+            let saved = saved.into_iter().zip(0..);
+            saved
+                .map(|(chunk, at)| chunk.unwrap_or_else(|| self.empty_chunk(place(at))))
+                .collect()
+        } else {
+            let made = self.crust_chunks(first).into_iter().zip(saved);
+            made.map(|(made, saved)| saved.unwrap_or(made)).collect()
+        };
+        let [low, high] = self.shown_heights(&mut chunks);
+        self.seal(&mut chunks, [low, high]);
+        chunks
+            .iter_mut()
+            .map(|chunk| {
+                let [x, z] = [chunk.x, chunk.z].map(i64::from);
+                self.extract_chunk(chunk, x, z, [low, high - low])
+            })
+            .collect()
+    }
+
+    fn crust_chunks(&self, first: [i32; 2]) -> Vec<ProtoChunk> {
         let sites = self.sites(
             first.map(|at| (at - 2) * 16),
             first.map(|at| (at + TILE + 2) * 16 - 1),
@@ -61,16 +85,7 @@ impl Java263Generator {
             self.landmarks()
         };
         self.plant(&mut chunks, [first[0], first[1], TILE], &sites, features);
-        let mut chunks = middle(chunks);
-        let [low, high] = self.shown_heights(&mut chunks);
-        self.seal(&mut chunks, [low, high]);
-        chunks
-            .iter_mut()
-            .map(|chunk| {
-                let [x, z] = [chunk.x, chunk.z].map(i64::from);
-                self.extract_chunk(chunk, x, z, [low, high - low])
-            })
-            .collect()
+        middle(chunks)
     }
 
     fn rocky(&self, chunks: &mut [ProtoChunk]) -> bool {
@@ -112,10 +127,11 @@ impl Java263Generator {
     fn seal(&self, chunks: &mut [ProtoChunk], [low, high]: [i32; 2]) {
         let registry = &self.data.registries.blocks;
         let rock = self.generator.settings.default_block;
+        let bare = low + i32::from(!self.alone());
         for chunk in chunks.iter_mut() {
             for (x, z) in (0..256).map(|at| (at % 16, at / 16)) {
                 let empty = |y: &i32| registry.flags(chunk.get_block(x, *y, z)).is_air();
-                let floor = (low..high).find(|y| !empty(y)).unwrap_or(low + 1);
+                let floor = (low..high).find(|y| !empty(y)).unwrap_or(bare);
                 for y in low..floor {
                     chunk.set_block_raw(x, y, z, rock);
                 }

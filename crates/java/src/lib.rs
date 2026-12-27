@@ -10,6 +10,8 @@ mod jvm;
 mod loading;
 mod mobs;
 mod particles;
+mod saved;
+mod signs;
 mod snapshot;
 mod streams;
 mod structures;
@@ -34,6 +36,7 @@ pub use zoo::{Motion, read_look};
 use fluids::{Fluids, REACH};
 use loading::{Area, habits, refresh_marked};
 use mobs::{banner_look, mobs_of, spawner_look, trial_look};
+use signs::sign_look;
 use textures::is_invisible;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -1303,6 +1306,7 @@ impl Java263Data {
             pillars: OnceLock::new(),
             surface,
             estimate,
+            saved: None,
         })
     }
 }
@@ -1954,6 +1958,7 @@ pub struct Java263Generator {
     pillars: OnceLock<Arc<building::Building>>,
     surface: SamplerRef,
     estimate: SamplerRef,
+    saved: Option<saved::Saved>,
 }
 
 impl Java263Generator {
@@ -2798,7 +2803,8 @@ impl Java263Generator {
             };
             let look = banner_look(&kind, tag)
                 .or_else(|| spawner_look(&kind, tag))
-                .or_else(|| trial_look(&kind, tag, config));
+                .or_else(|| trial_look(&kind, tag, config))
+                .or_else(|| sign_look(&kind, tag));
             if let Some(look) = look {
                 let state = BlockState(entry.map_or(0, |entry| entry.state));
                 let mut yaw = 0.0;

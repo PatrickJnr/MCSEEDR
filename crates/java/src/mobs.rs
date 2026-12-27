@@ -1,3 +1,4 @@
+use crate::signs::sign_words;
 use crate::textures::BlockTextures;
 use crate::zoo::{DYES, Motion, Zoo, banner};
 use chunker_data::McVersion;
@@ -123,6 +124,7 @@ impl BlockTextures {
     pub fn mob_clip(&self, look: &str, motion: Motion) -> Option<ActorClip> {
         let work = || {
             banner(look, self)
+                .or_else(|| sign_words(look, self))
                 .or_else(|| self.with_zoo(|zoo| zoo.clip(look, motion, self)).flatten())
         };
         catch_unwind(AssertUnwindSafe(work)).ok().flatten()

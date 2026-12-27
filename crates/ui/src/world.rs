@@ -20,6 +20,7 @@ struct Session {
     recent: Vec<SavedSeed>,
     stage: Stage,
     camera: Option<(CameraMode, Pose)>,
+    save: Option<Opened>,
 }
 
 pub(super) enum Picked {
@@ -67,7 +68,7 @@ fn session_path() -> PathBuf {
     saved_seeds::default_user_dir().join("session.json")
 }
 
-fn same_world(a: &SavedSeed, b: &SavedSeed) -> bool {
+pub(super) fn same_world(a: &SavedSeed, b: &SavedSeed) -> bool {
     (&a.seed, a.edition, &a.version) == (&b.seed, b.edition, &b.version)
 }
 
@@ -209,6 +210,7 @@ impl McseedrApp {
             self.seed_text = world.seed;
             self.dimension = world.dimension;
         }
+        self.saves.open = session.save;
         if !self.first_link(ctx) {
             self.go_home();
             self.load(ctx, false);
@@ -219,6 +221,7 @@ impl McseedrApp {
                 self.landing = Landing::Done;
                 self.chart.center_on([pose.at[0], pose.at[2]]);
             }
+            self.read_save_again(ctx);
         }
         self.shell.hint();
     }
@@ -232,6 +235,7 @@ impl McseedrApp {
             recent: self.recent.clone(),
             stage: self.shell.stage,
             camera: Some((self.rig.mode(), self.rig.goal())),
+            save: self.saves.open.clone(),
         };
         let _ = write_whole(&session_path(), &session);
     }
@@ -387,6 +391,7 @@ impl McseedrApp {
             return;
         };
         self.loaded_seed = text;
+        self.saves.leave_for(&self.this_world());
         self.presence
             .open_world(self.edition, &self.version_key, &self.loaded_seed);
         if !self.dimensions().contains(&self.dimension) {
@@ -425,8 +430,10 @@ impl McseedrApp {
             cache_dir: default_cache_dir(),
             jar_path,
             textures: self.textures.clone(),
+            save: self.saves.land(),
         });
-        let source = self.streamer.world().map(|world| Source::Jar {
+        let mapped = self.streamer.world().filter(|_| !self.only_saved_land());
+        let source = mapped.map(|world| Source::Jar {
             world: world.clone(),
             seed,
         });

@@ -83,6 +83,7 @@ pub struct WorldSpec {
     pub cache_dir: PathBuf,
     pub jar_path: PathBuf,
     pub textures: Option<Arc<BlockTextures>>,
+    pub save: Option<(PathBuf, bool)>,
 }
 
 fn tile_colors(atlas: &AtlasImage) -> Vec<[u8; 3]> {
@@ -163,6 +164,10 @@ impl World {
                 spec.textures.clone(),
             )
             .and_then(|data| data.generator(spec.seed, spec.dimension))
+            .map(|generator| match &spec.save {
+                Some((folder, alone)) => generator.with_saved(folder, *alone),
+                None => generator,
+            })
             .map(Arc::new)
             .map_err(|err| format!("{err:#}"))
         };
@@ -172,7 +177,27 @@ impl World {
             .map_err(Clone::clone)
     }
 
+    pub fn unknown_blocks(&self) -> Vec<String> {
+        match self.generator.get() {
+            Some(Ok(generator)) => generator.unknown_blocks(),
+            _ => Vec::new(),
+        }
+    }
+
     fn chunks(&self, tile_x: i64, tile_z: i64) -> Result<Vec<ChunkData>, String> {
+        if self.spec.save.is_none() {
+            return self.made_chunks(tile_x, tile_z);
+        }
+        let saved = self.generator()?.saved_tile(tile_x, tile_z);
+        if saved.iter().all(Option::is_some) {
+            return Ok(saved.into_iter().flatten().collect());
+        }
+        let made = self.made_chunks(tile_x, tile_z)?;
+        let pairs = saved.into_iter().zip(made);
+        Ok(pairs.map(|(saved, made)| saved.unwrap_or(made)).collect())
+    }
+
+    fn made_chunks(&self, tile_x: i64, tile_z: i64) -> Result<Vec<ChunkData>, String> {
         let keys: [String; 4] = std::array::from_fn(|index| {
             let index = index as i64;
             chunk_cache_key(
@@ -1314,6 +1339,7 @@ mod tests {
             cache_dir: cache_dir.clone(),
             jar_path: jar,
             textures: None,
+            save: None,
         });
         let settle = |streamer: &mut Streamer, view: StreamView| {
             let started = Instant::now();

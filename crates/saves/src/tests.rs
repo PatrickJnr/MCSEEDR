@@ -527,6 +527,14 @@ fn unusual_ground_is_never_shown_as_the_world() {
         let world = open(&lab.0.join("w")).unwrap();
         assert_eq!(world.ground, ground);
         assert_eq!((world.fits(), graves(&world)), (false, 1), "{ground:?}");
+        assert!(world.strange_ground() && !world.shows_land());
+        lab.put("w/region/r.0.0.mca", &[0; 12_288]);
+        let world = open(&lab.0.join("w")).unwrap();
+        assert!(world.fits() && world.shows_land(), "{ground:?}");
+        assert_eq!(
+            says(&world, "only the places that are saved"),
+            ground != Ground::Debug
+        );
         assert_eq!(world.seed, Ok(20_251_224));
     }
     for (name, ground) in [
@@ -610,11 +618,15 @@ fn versions_lead_to_the_closest_generator() {
         ("26.2-snapshot-1", 4883, "26.2-snapshot-1", Fit::Same),
         ("1.21.2 Pre-Release 1", 4072, "1.21.3", Fit::Near),
         ("24w33a", 4058, "1.21.3", Fit::Near),
-        ("1.21", 3953, "1.21.1", Fit::Near),
+        ("1.21", 3953, "1.21.1", Fit::Same),
         ("1.20.6", 3839, "1.20", Fit::Same),
+        ("1.21.2", 4080, "1.21.3", Fit::Same),
+        ("1.20.5", 3837, "1.20", Fit::Same),
+        ("1.20.3", 3698, "1.20.4", Fit::Same),
         ("1.20.2", 3578, "1.20.4", Fit::Near),
-        ("1.20", 3463, "1.20.1", Fit::Near),
-        ("1.19.1", 3117, "1.19.2", Fit::Near),
+        ("1.18.1", 2865, "1.18", Fit::Near),
+        ("1.20", 3463, "1.20.1", Fit::Same),
+        ("1.19.1", 3117, "1.19.2", Fit::Same),
         ("1.16.5", 2586, "1.16", Fit::Same),
         ("1.12.2", 1343, "1.12", Fit::Same),
         ("My modded 1.12", 1343, "1.12", Fit::Same),
@@ -1058,4 +1070,243 @@ fn the_code_that_reads_worlds_cannot_write() {
     for word in writes {
         assert!(code.iter().all(|code| !code.contains(word)), "{word}");
     }
+}
+
+fn write_region(folder: &Path, chunks: Vec<(usize, T)>) {
+    fs::create_dir_all(folder).unwrap();
+    let sector = region::SECTOR as usize;
+    let mut file = vec![0; 2 * sector];
+    for (index, chunk) in chunks {
+        let body = plain(Order::Java, &chunk);
+        let start = file.len() / sector;
+        file.extend((body.len() as u32 + 1).to_be_bytes());
+        file.push(3);
+        file.extend(body);
+        file.resize(file.len().next_multiple_of(sector), 0);
+        let entry = (start << 8 | (file.len() / sector - start)) as u32;
+        file[index * 4..index * 4 + 4].copy_from_slice(&entry.to_be_bytes());
+    }
+    fs::write(folder.join("r.0.0.mca"), file).unwrap();
+}
+
+fn block(id: &'static str, [x, y, z]: [i32; 3], more: Vec<(&'static str, T)>) -> T {
+    let mut parts = vec![("id", S(id)), ("x", I(x)), ("y", I(y)), ("z", I(z))];
+    parts.extend(more);
+    C(parts)
+}
+
+fn found_in(world: &Path) -> Vec<(places::Kind, String, String, Dimension, [i32; 3])> {
+    let steps = std::cell::Cell::new([0, 0]);
+    let spots = places::find(world, &AtomicBool::new(false), &|now| steps.set(now));
+    assert_eq!(steps.get()[0], steps.get()[1]);
+    let parts = |spot: places::Spot| (spot.kind, spot.name, spot.detail, spot.dimension, spot.at);
+    spots.into_iter().map(parts).collect()
+}
+
+#[test]
+fn places_that_players_made_are_found_in_a_new_world() {
+    use places::Kind::{Bed, Build, Label, Named, Player, Portal};
+    let world = Lab::new();
+    let home = world.0.join("dimensions/minecraft/overworld");
+    let village = C(vec![(
+        "Children",
+        List(vec![C(vec![("BB", Ints(vec![96, 60, 96, 111, 80, 111]))])]),
+    )]);
+    let near = C(vec![
+        ("DataVersion", I(4671)),
+        ("InhabitedTime", L(5 * 72_000)),
+        (
+            "sections",
+            List(vec![C(vec![("data", Longs(vec![7; 300]))])]),
+        ),
+        (
+            "block_entities",
+            List(vec![
+                block("minecraft:chest", [3, 64, 3], vec![]),
+                block("minecraft:chest", [4, 64, 3], vec![]),
+                block("minecraft:furnace", [6, 64, 3], vec![]),
+                block("minecraft:beehive", [6, 70, 3], vec![]),
+                block(
+                    "minecraft:sign",
+                    [5, 65, 3],
+                    vec![(
+                        "front_text",
+                        C(vec![(
+                            "messages",
+                            List(vec![
+                                C(vec![("", S("Storage"))]),
+                                C(vec![
+                                    ("text", S("of ")),
+                                    ("extra", List(vec![S("the "), S("mill")])),
+                                ]),
+                                C(vec![("", S(""))]),
+                            ]),
+                        )]),
+                    )],
+                ),
+            ]),
+        ),
+    ]);
+    let far = C(vec![
+        ("DataVersion", I(4671)),
+        (
+            "structures",
+            C(vec![(
+                "starts",
+                C(vec![("minecraft:village_plains", village)]),
+            )]),
+        ),
+        (
+            "block_entities",
+            List(vec![
+                block("minecraft:chest", [100, 64, 100], vec![]),
+                block("minecraft:barrel", [101, 64, 100], vec![]),
+                block("minecraft:bell", [102, 64, 100], vec![]),
+                block("minecraft:mob_spawner", [120, 20, 120], vec![]),
+                block("minecraft:chest", [123, 20, 120], vec![]),
+                block(
+                    "minecraft:chest",
+                    [90, 20, 90],
+                    vec![("LootTable", S("any"))],
+                ),
+            ]),
+        ),
+    ]);
+    write_region(&home.join("region"), vec![(0, near), (6 * 32 + 6, far)]);
+    let record = |kind, at: [i32; 3]| C(vec![("pos", Ints(at.to_vec())), ("type", S(kind))]);
+    let records = |all| {
+        C(vec![(
+            "Sections",
+            C(vec![("4", C(vec![("Records", List(all))]))]),
+        )])
+    };
+    let beds = vec![
+        record("minecraft:home", [7, 64, 3]),
+        record("minecraft:home", [104, 64, 104]),
+        record("minecraft:home", [300, 64, 300]),
+        record("minecraft:meeting", [300, 64, 310]),
+    ];
+    write_region(&home.join("poi"), vec![(0, records(beds))]);
+    let portal = vec![
+        record("minecraft:nether_portal", [40, 70, 40]),
+        record("minecraft:nether_portal", [40, 71, 40]),
+        record("minecraft:nether_portal", [200, 71, 40]),
+    ];
+    let nether = world.0.join("dimensions/minecraft/the_nether");
+    write_region(&nether.join("poi"), vec![(0, records(portal))]);
+    let cat = C(vec![
+        ("id", S("minecraft:cat")),
+        ("Pos", List(vec![D(8.5), D(64.0), D(-3.5)])),
+        ("CustomName", S("Smudge")),
+    ]);
+    let cow = C(vec![
+        ("id", S("minecraft:cow")),
+        ("Pos", List(vec![D(8.5), D(64.0), D(3.5)])),
+    ]);
+    let creatures = C(vec![
+        ("DataVersion", I(4671)),
+        ("Entities", List(vec![cat, cow])),
+    ]);
+    write_region(&home.join("entities"), vec![(0, creatures)]);
+    let player = C(vec![
+        ("Pos", List(vec![D(10.7), D(65.0), D(-4.2)])),
+        ("Dimension", S("minecraft:the_nether")),
+        (
+            "respawn",
+            C(vec![
+                ("dimension", S("minecraft:overworld")),
+                ("pos", Ints(vec![7, 64, 3])),
+            ]),
+        ),
+    ]);
+    let players = world.0.join("players/data");
+    fs::create_dir_all(&players).unwrap();
+    fs::write(players.join("a.dat"), java(player)).unwrap();
+
+    let (over, under) = (Dimension::Overworld, Dimension::Nether);
+    let row = |kind, name: &str, detail: &str, dimension, at| {
+        (kind, name.to_string(), detail.to_string(), dimension, at)
+    };
+    let contents = "2 chests, 1 bed, 1 furnace, 1 sign";
+    let before = world.state();
+    assert_eq!(
+        found_in(&world.0),
+        [
+            row(Player, "Last position", "", under, [10, 65, -5]),
+            row(Player, "Spawn point", "", over, [7, 64, 3]),
+            row(
+                Build,
+                contents,
+                "Played near here for 5 hours",
+                over,
+                [4, 64, 3]
+            ),
+            row(Label, "Storage of the mill", "Sign", over, [5, 65, 3]),
+            row(Named, "Smudge", "Named cat", over, [8, 64, -4]),
+            row(Bed, "Bed", "", over, [300, 64, 300]),
+            row(Portal, "Nether portal", "", under, [40, 70, 40]),
+            row(Portal, "Nether portal", "", under, [200, 71, 40]),
+        ]
+    );
+    assert_eq!(world.state(), before);
+    fs::write(home.join("region/r.0.0.mca"), vec![255; 20_000]).unwrap();
+    fs::write(players.join("a.dat"), b"nothing").unwrap();
+    assert_eq!(found_in(&world.0).len(), 6);
+}
+
+#[test]
+fn places_that_players_made_are_found_in_an_old_world() {
+    use places::Kind::{Bed, Label, Player};
+    let world = Lab::new();
+    let chunk = C(vec![
+        ("DataVersion", I(1631)),
+        (
+            "Level",
+            C(vec![(
+                "TileEntities",
+                List(vec![
+                    block("minecraft:bed", [20, 70, 20], vec![]),
+                    block("minecraft:bed", [21, 70, 20], vec![]),
+                    block(
+                        "minecraft:sign",
+                        [25, 70, 20],
+                        vec![
+                            ("Text1", S(r#"{"text":"To the","extra":[{"text":" sea"}]}"#)),
+                            ("Text2", S(r#"{"text":""}"#)),
+                        ],
+                    ),
+                    block(
+                        "minecraft:sign",
+                        [26, 70, 20],
+                        vec![("Text2", S(r#"{"text":"<----"}"#))],
+                    ),
+                ]),
+            )]),
+        ),
+    ]);
+    write_region(&world.0.join("region"), vec![(33, chunk)]);
+    let player = C(vec![
+        ("Pos", List(vec![D(1.0), D(2.0), D(3.0)])),
+        ("Dimension", I(-1)),
+    ]);
+    let level = C(vec![("Data", C(vec![("Player", player)]))]);
+    fs::write(world.0.join("level.dat"), java(level)).unwrap();
+    let kinds: Vec<_> = found_in(&world.0)
+        .into_iter()
+        .map(|(kind, name, _, dimension, at)| (kind, name, dimension, at))
+        .collect();
+    let over = Dimension::Overworld;
+    assert_eq!(
+        kinds,
+        [
+            (
+                Player,
+                "Last position".to_string(),
+                Dimension::Nether,
+                [1, 2, 3]
+            ),
+            (Label, "To the sea".to_string(), over, [25, 70, 20]),
+            (Bed, "Bed".to_string(), over, [20, 70, 20]),
+        ]
+    );
 }

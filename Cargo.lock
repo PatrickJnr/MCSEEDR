@@ -2330,8 +2330,10 @@ dependencies = [
  "chunker-data",
  "chunker-nbt",
  "chunker-worldgen",
+ "flate2",
  "lz4_flex",
  "mcseedr-core",
+ "mcseedr-saves",
  "png",
  "rustc-hash 2.1.5",
  "serde_json",
@@ -2360,6 +2362,7 @@ name = "mcseedr-saves"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "lz4_flex",
  "mcseedr-core",
  "serde_json",
  "thiserror 2.0.24",

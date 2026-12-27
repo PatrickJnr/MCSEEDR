@@ -513,6 +513,11 @@ impl McseedrApp {
     }
 
     pub(super) fn structure_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        if self.only_saved_land() {
+            let text = "The seed does not say where structures are in this Overworld.";
+            empty_state(ui, icons::MAGNIFYING_GLASS, text);
+            return;
+        }
         if self.kinds.is_empty() && !self.kinds_job.busy() {
             let text = "This version has no structure positions.";
             empty_state(ui, icons::MAGNIFYING_GLASS, text);
@@ -663,6 +668,9 @@ impl McseedrApp {
 
     pub(super) fn biome_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let missing = match self.chart.atlas.source() {
+            _ if self.only_saved_land() => {
+                Some("The seed does not say where biomes are in this Overworld.")
+            }
             None => Some("Open a world first."),
             Some(source) if source.only_slime() => {
                 Some("The biomes of this version are not known.")

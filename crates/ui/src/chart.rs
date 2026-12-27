@@ -1,5 +1,6 @@
 use super::*;
 use crate::map::{Atlas, BiomeTone, MapStatus, MapStyle, MapView, Paint};
+use crate::saves::spot_icon;
 use egui::{Align2, Area, Color32, CornerRadius, FontId, Id, Margin, Order, Painter, Pos2, Rect};
 use egui::{RichText, Sense, Stroke, Vec2, pos2, vec2};
 
@@ -9,6 +10,7 @@ const SITE_SCALE: f64 = 8.0;
 const NEAR_SITES: f64 = 640.0;
 const GRAB: f32 = 13.0;
 const PAN_SPEED: f64 = 900.0;
+const NO_MAP: &str = "This Overworld has no map here, only the places in its save";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Look {
@@ -16,6 +18,7 @@ pub(super) enum Look {
     Biome(Color32),
     Place,
     Point,
+    Spot(SpotKind),
 }
 
 #[derive(Clone)]
@@ -331,6 +334,7 @@ impl Chart {
             }
             Look::Place => sign(icons::MAP_PIN, c_accent()),
             Look::Point => sign(icons::CROSSHAIR, c_accent()),
+            Look::Spot(kind) => sign(spot_icon(kind), c_text()),
         }
     }
 }
@@ -493,7 +497,13 @@ impl McseedrApp {
             found: false,
             guess: false,
         });
-        let mut marks: Vec<Mark> = sites.collect();
+        let mut marks: Vec<Mark> = Vec::new();
+        if self.prefs.map_places {
+            marks.extend(self.saves.marks(self.dimension));
+        }
+        if !self.only_saved_land() {
+            marks.extend(sites);
+        }
         marks.extend(self.search.marks(self.dimension));
         if self.prefs.map_places {
             marks.extend(places);
@@ -586,6 +596,10 @@ impl McseedrApp {
         let size = if marks.len() > 160 { 12.0 } else { 16.0 };
         for (mark, at) in &marks {
             self.chart.draw_mark(&painter, mark, *at, size);
+        }
+        if self.only_saved_land() && !self.shell.hidden() {
+            let at = pos2(rect.center().x, rect.top() + 96.0);
+            draw_pill(&painter, at, Align2::CENTER_TOP, NO_MAP, c_text());
         }
         if self.world_active {
             let pose = self.rig.now();

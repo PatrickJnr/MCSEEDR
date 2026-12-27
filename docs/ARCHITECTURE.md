@@ -11,7 +11,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/cubiomes` | Safe wrapper around the C library in `native/cubiomes`: biome maps and structure positions for old Java and for Bedrock. |
 | `crates/renderer` | Meshes, GPU renderer, sky, water, shadows and a small software rasteriser for the command line. |
 | `crates/export` | Downloads from Mojang, PNG maps, structure lists. |
-| `crates/saves` | Reads the saves of Minecraft: seed, version, spawn and world type. Finds the worlds on this computer. Never writes. |
+| `crates/saves` | Reads the saves of Minecraft: seed, version, spawn, world type, chunks and places. Finds the worlds on this computer. Never writes. |
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
 
@@ -84,6 +84,10 @@ In the Nether a column has several storeys, so a tile holds one sheet of tops an
 - **The backup is the second choice.** `level.dat_old` is read when `level.dat` is missing or damaged, never when another program holds it, and the summary says so.
 
 `scan.rs` knows the folders of the launchers and looks at fixed depths in them. Folders that the user adds are searched five levels deep. Links are not followed, and a search ends after 2,000 worlds or 100,000 entries.
+
+`region.rs` reads the region files (`.mca`): packed with gzip, zlib or lz4 or not at all, and chunks in files of their own (`.mcc`). A damaged chunk is left out and does not stop the others. `places.rs` searches chunks, entities, points of interest and players for signs, named things, beds, portals and groups of things that only players place, on several threads and with fixed limits.
+
+`crates/java/src/saved.rs` turns a saved chunk, from Java 1.13 on, into the same `ChunkData` as the generator, so the renderer sees no difference. Blocks that the version does not know are replaced by similar ones and counted. Chunks that the game had not finished come from the generator. Saved chunks are never put in the disk cache. `signs.rs` turns the text of signs into quads with the glyphs of the game's font.
 
 `crates/ui/src/saves.rs` shows the result. The list of opened worlds, the added folders and the seeds of these worlds are in `worlds.json` in the user's MCSEEDR folder. `seed_is_private` checks that list, and both the statistics and the Discord status ask it before they use a seed.
 

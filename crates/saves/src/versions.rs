@@ -38,6 +38,15 @@ pub(crate) const DATA_VERSIONS: [(i64, &str); 33] = [
     (5141, "26.4.1"),
 ];
 
+const TWINS: [(Numbers, Numbers); 6] = [
+    ([1, 19, 1], [1, 19, 2]),
+    ([1, 20, 0], [1, 20, 1]),
+    ([1, 20, 3], [1, 20, 4]),
+    ([1, 20, 5], [1, 20, 6]),
+    ([1, 21, 0], [1, 21, 1]),
+    ([1, 21, 2], [1, 21, 3]),
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fit {
     Same,
@@ -144,7 +153,10 @@ fn closest(edition: Edition, saved: Numbers) -> Option<Choice> {
             (*version, *id, Fit::Near)
         }
     };
-    let same = version == saved || (edition == Edition::Bedrock && fit == Fit::Near);
+    let same = match edition {
+        Edition::Java => version == saved || TWINS.contains(&(saved, version)),
+        Edition::Bedrock => version == saved || fit == Fit::Near,
+    };
     Some(Choice {
         id: id.to_string(),
         fit: if same { Fit::Same } else { fit },

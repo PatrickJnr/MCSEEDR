@@ -45,7 +45,7 @@ use jobs::Job;
 use links::{Links, link_btn, link_to};
 use places::{Pin, Places};
 use presence::{NEVER_SHOWN, Presence, PresenceMode};
-use saves::{SAVES_TAB, Saves, WORLDS_STAY};
+use saves::{Opened, SAVES_TAB, Saves, WORLDS_STAY};
 use search::Search;
 use settings::{DataPage, QUALITIES, light_controls, size_text};
 use shell::*;
@@ -83,6 +83,7 @@ use mcseedr_java::{
     structure_cache_key,
 };
 use mcseedr_renderer::{FrameGlobals, Photo, SETUP_THREAD, WaterQuality};
+use mcseedr_saves::places::Kind as SpotKind;
 use saved_seeds::{SavedSeed, SavedSeeds, default_saved_seeds_path, export_slug, write_whole};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};

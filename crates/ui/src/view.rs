@@ -13,6 +13,7 @@ const END_FLASH_LIGHT: [f32; 3] = [172.0 / 255.0, 96.0 / 255.0, 205.0 / 255.0];
 const MOON_PHASES: u32 = 8;
 const CUT_BELOW: f64 = 24.0;
 const CUT_ABOVE: f64 = 12.0;
+const SPOT_REACH: f64 = 256.0;
 const CAVE_REACH: i32 = 8;
 const CAVE_VIEW: f64 = 56.0;
 const NIGHT_VISION: f32 = 0.6;
@@ -820,6 +821,10 @@ impl McseedrApp {
             Vec::new()
         };
         let mut marks = self.marks(sites);
+        let [x, _, z] = self.rig.now().at;
+        marks.retain(|mark| {
+            !matches!(mark.look, Look::Spot(_)) || (mark.x - x).hypot(mark.z - z) < SPOT_REACH
+        });
         if let Some(cut) = self.applied_cut {
             let cut = f64::from(cut);
             marks.retain(|mark| mark.y.is_none_or(|y| y <= cut + MARK_LIFT));

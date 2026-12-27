@@ -397,7 +397,8 @@ impl McseedrApp {
 
     fn found_entries(&self) -> Vec<Entry> {
         let mut all = Vec::new();
-        for kind in self.kinds.iter().copied() {
+        let seeded = !self.only_saved_land();
+        for kind in self.kinds.iter().copied().filter(|_| seeded) {
             let picture = self.chart.pictures.get(&kind);
             let icon = picture.map_or(icons::HOUSE.into(), |picture| Glyph::Image(picture.id()));
             let words = "nearest find locate structure";
@@ -409,7 +410,7 @@ impl McseedrApp {
                 move |app, ctx| app.fly_to_structure(kind, ctx),
             ));
         }
-        for tone in self.search.tones() {
+        for tone in self.search.tones().iter().filter(|_| seeded) {
             let [r, g, b] = tone.color;
             let icon = Glyph::Swatch(egui::Color32::from_rgb(r, g, b));
             let title = pretty(&tone.name);

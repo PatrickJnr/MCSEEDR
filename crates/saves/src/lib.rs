@@ -1,4 +1,6 @@
 pub mod nbt;
+pub mod places;
+pub mod region;
 mod scan;
 mod versions;
 
@@ -8,6 +10,7 @@ pub use versions::{Choice, Fit};
 use mcseedr_core::version::{Aspect, find};
 use mcseedr_core::{Dimension, Edition};
 use nbt::{Fault, Order, Tag};
+use region::{region_folder, regions_in};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
@@ -117,6 +120,7 @@ pub struct World {
     pub backup: bool,
     pub ground_packs: Vec<String>,
     pub unread_packs: Vec<String>,
+    pub land: bool,
 }
 
 impl World {
@@ -129,10 +133,24 @@ impl World {
         !self.notes().iter().any(|note| note.grave)
     }
 
+    pub fn shows_land(&self) -> bool {
+        let entry = find(self.edition, &self.choice.id);
+        self.land && entry.is_some_and(|entry| entry.backend == "chunker-worldgen")
+    }
+
+    pub fn strange_ground(&self) -> bool {
+        self.ground != Ground::Normal
+    }
+
     pub fn notes(&self) -> Vec<Note> {
         let mut notes = Vec::new();
         let mut note = |grave: bool, text: String| notes.push(Note { text, grave });
-        let differs = "MCSEEDR would show the normal terrain of this seed, which is not the terrain of your Overworld. The Nether and the End do fit.";
+        let land = self.shows_land();
+        let differs = if land {
+            "MCSEEDR cannot make its terrain, so the Overworld shows only the places that are saved in the world. The Nether and the End are complete."
+        } else {
+            "MCSEEDR would show the normal terrain of this seed, which is not the terrain of your Overworld. The Nether and the End do fit."
+        };
         if self.edition == Edition::Bedrock {
             let entry = find(self.edition, &self.choice.id);
             let map = entry.is_some_and(|entry| entry.capability(Aspect::Biomes).is_supported());
@@ -145,31 +163,36 @@ impl World {
         }
         match &self.ground {
             Ground::Normal => {}
-            Ground::Flat => note(true, format!("This is a superflat world. {differs}")),
+            Ground::Flat => note(!land, format!("This is a superflat world. {differs}")),
             Ground::Debug => note(
-                true,
+                !land,
                 "This is a debug world. It lists all blocks and has no terrain.".to_string(),
             ),
-            Ground::Amplified => note(true, format!("This world is amplified. {differs}")),
-            Ground::LargeBiomes => note(true, format!("This world has large biomes. {differs}")),
+            Ground::Amplified => note(!land, format!("This world is amplified. {differs}")),
+            Ground::LargeBiomes => note(!land, format!("This world has large biomes. {differs}")),
             Ground::SingleBiome(biome) => note(
-                true,
+                !land,
                 format!("This world has only one biome ({biome}). {differs}"),
             ),
             Ground::Customised => note(
-                true,
+                !land,
                 format!("This world has its own terrain settings. {differs}"),
             ),
             Ground::Other(kind) => note(
-                true,
+                !land,
                 format!("MCSEEDR does not know the world type {kind}. {differs}"),
             ),
         }
+        let new = if land {
+            "places that nobody has visited"
+        } else {
+            "the terrain"
+        };
         for pack in &self.ground_packs {
             note(
                 false,
                 format!(
-                    "The data pack {pack} changes how the world is made. MCSEEDR does not use it, so the terrain can be very different."
+                    "The data pack {pack} changes how the world is made. MCSEEDR does not use it, so {new} can be very different."
                 ),
             );
         }
@@ -177,7 +200,7 @@ impl World {
             note(
                 false,
                 format!(
-                    "The data pack {pack} could not be checked. If it changes how the world is made, the terrain is different."
+                    "The data pack {pack} could not be checked. If it changes how the world is made, {new} can be different."
                 ),
             );
         }
@@ -186,11 +209,14 @@ impl World {
                 [] => String::new(),
                 brands => format!(" ({})", brands.join(", ")),
             };
+            let text = if land {
+                "Visited places look as they were saved. A block from a mod is drawn as a similar block of the game, and places that nobody has visited have the terrain of the game without mods."
+            } else {
+                "MCSEEDR makes the terrain of the game without mods, so places that a mod changed look different."
+            };
             note(
                 false,
-                format!(
-                    "This world was played with mods{with}. MCSEEDR makes the terrain of the game without mods, so places that a mod changed look different."
-                ),
+                format!("This world was played with mods{with}. {text}"),
             );
         }
         if !self.features.is_empty() {
@@ -214,17 +240,24 @@ impl World {
         let used = &self.choice.id;
         match self.choice.fit {
             Fit::Same => {}
-            Fit::Near => note(
-                false,
-                format!(
-                    "MCSEEDR does not have {} and uses {used}, the closest version it has. Small differences are possible.",
-                    self.saved_in()
-                ),
-            ),
+            Fit::Near => {
+                let text = if land {
+                    "Visited places look as they were saved, and small differences are possible in the others."
+                } else {
+                    "Small differences are possible."
+                };
+                note(
+                    false,
+                    format!(
+                        "MCSEEDR does not have {} and uses {used}, the closest version it has. {text}",
+                        self.saved_in()
+                    ),
+                );
+            }
             Fit::Newer => note(
                 false,
                 format!(
-                    "This world was last saved in {}, which is newer than this MCSEEDR knows. It uses {used} instead, so the terrain can be different.",
+                    "This world was last saved in {}, which is newer than this MCSEEDR knows. It uses {used} instead, so {new} can be different.",
                     self.saved_in()
                 ),
             ),
@@ -235,7 +268,7 @@ impl World {
                 ),
             ),
         }
-        if self.versions_before > 0 {
+        if self.versions_before > 0 && !land {
             note(
                 false,
                 "This world was also played in older versions. Places you explored back then keep the terrain of those versions.".to_string(),
@@ -364,6 +397,10 @@ fn find_seed(world: &mut World, folder: &Path) {
 }
 
 fn load(path: &Path) -> Result<(Edition, Tag), Problem> {
+    parse(&bytes_of(path)?).map_err(|fault| Problem::Damaged(shown_name(path), fault))
+}
+
+fn bytes_of(path: &Path) -> Result<Vec<u8>, Problem> {
     let shown = shown_name(path);
     let failed = |error: &std::io::Error| explain(error, &shown);
     if !fs::metadata(path)
@@ -379,7 +416,7 @@ fn load(path: &Path) -> Result<(Edition, Tag), Problem> {
     if bytes.len() as u64 > LARGEST_FILE {
         return Err(Problem::TooBig(shown, LARGEST_FILE >> 20));
     }
-    parse(&bytes).map_err(|fault| Problem::Damaged(shown, fault))
+    Ok(bytes)
 }
 
 fn parse(bytes: &[u8]) -> Result<(Edition, Tag), Fault> {
@@ -604,6 +641,9 @@ fn read_world(folder: &Path, edition: Edition, root: &Tag) -> World {
         backup: false,
         ground_packs: Vec::new(),
         unread_packs: Vec::new(),
+        land: java
+            && region_folder(folder, Dimension::Overworld, "region")
+                .is_some_and(|folder| !regions_in(&folder).is_empty()),
     }
 }
 

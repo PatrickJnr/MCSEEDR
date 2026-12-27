@@ -17,6 +17,7 @@
 - A structure at the edge of two equally fitting biomes no longer depends on which chunks were made before.
 - New chunks load as in the game. Water and lava flow from springs, aquifers and cliffs, however far they run, loose sand and gravel fall, fences and walls join, bubble columns rise, and plants that have lost their hold are gone.
 - Mobs that belong to structures, spawners, chests with loot, signs and banners.
+- The text on signs is drawn with the letters of the game: dyes, glowing ink, styles, and both sides. Letters that the game keeps outside its own file, such as Chinese, are empty boxes.
 - The animals that the game adds to new chunks, from sheep to striders with their riders: the same kinds in the same places, with the young, colours and gear of each version.
 - Sheep, cats and other animals of villages in Java 1.18.2 to 1.21.1 have different colours, not all the same.
 - The landscape of the seed continues for up to 32 km. Around the loaded chunks its trees, villages and other buildings stand where the game puts them, also on the map. In the End so do chorus plants, small islands and the obsidian pillars. In the Nether it shows the real caves, lava seas, forests and fortresses for 768 blocks.
@@ -34,7 +35,6 @@
 - Flames, smoke, bubbles, drips, portals, spores, ash, falling leaves and petals, fireflies and the splashes of rain, with the numbers, movements and limits of the game. Campfire smoke gathers under a roof.
 - Mobs are drawn by the game's own model code, with variants, young and movements. So are dropped items, displays, falling blocks, lightning and fishing bobbers.
 - Mobs draw their bows and crossbows, item frames lie on floors and hang from ceilings, and trial spawners show their mob.
-- Faces that point away from the camera are skipped, which saves almost half of the triangles.
 - The sides of grass blocks have the colour of the biome, like their tops.
 - Faces that point away from the camera are skipped, which saves almost half of the triangles.
 - Near chunks and distant land share their terrain and biomes instead of working them out twice, and the generator and the graphics card use less memory.
@@ -45,6 +45,8 @@
 - Fly, walk, orbit and isometric camera, a map, a small map, and a slider that cuts the world open.
 - Search for structures, biomes and, in every Java version, for whole seeds. Compare two seeds, save places.
 - Open your own Minecraft worlds: choose or drop the folder or its `level.dat`, or let MCSEEDR find them in the folders of Minecraft, Prism Launcher, Modrinth App, CurseForge, ATLauncher, GDLauncher, FTB App and Minecraft for Windows. The seed, the version and the spawn come from the save, also from worlds since 26.1, which keep the seed in a second file. A summary says when the terrain cannot match, for example in a superflat world or with a data pack that changes the land. Nothing in the folder is changed.
+- Opened worlds show what is saved in them: buildings, changed land, and signs, banners, beds, chests and heads as they were placed, also far away. A switch shows the untouched world of the seed for comparison. Blocks of mods are drawn as similar ones and counted.
+- "Places in this world" lists buildings, signs, beds, portals, players and everything with a name, with a search and markers in the world and on the map.
 - Mob gallery and a player view for skins and capes.
 - Pictures up to 8K, map export, transparent player pictures.
 - New logo, icons and lettering. The icons up to 48 pixels are drawn for their size, and both programs carry them.

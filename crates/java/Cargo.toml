@@ -12,8 +12,12 @@ chunker-nbt.workspace = true
 chunker-worldgen.workspace = true
 lz4_flex.workspace = true
 mcseedr-core.workspace = true
+mcseedr-saves.workspace = true
 png.workspace = true
 rustc-hash.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 zip.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true

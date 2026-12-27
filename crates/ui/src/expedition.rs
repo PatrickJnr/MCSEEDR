@@ -313,11 +313,13 @@ fn gauge(painter: &Painter, at: egui::Pos2, part: f32, shade: Color32, label: &s
 
 impl McseedrApp {
     pub(super) fn start_expedition(&mut self, ctx: &egui::Context) {
-        let ready = self.world_ready() && self.dimension == Dimension::Overworld;
+        let ready =
+            self.world_ready() && self.dimension == Dimension::Overworld && !self.only_saved_land();
         let world = self.streamer.world().filter(|_| ready).cloned();
         let (Some(world), Some(entry), Some(seed)) = (world, self.entry(), self.seed()) else {
-            self.shell
-                .warn("Load a Java world in the Overworld first, then start the expedition.");
+            self.shell.warn(
+                "An expedition needs a Java world with the terrain of its seed, in the Overworld.",
+            );
             return;
         };
         self.expedition = Expedition {

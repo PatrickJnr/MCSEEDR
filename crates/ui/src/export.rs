@@ -300,6 +300,10 @@ impl McseedrApp {
             ui,
             "Draws this world block by block from above and saves a PNG.",
         );
+        if self.saves.land().is_some() {
+            let text = "The map is made from the seed. What you built is not on it.";
+            note(ui, text);
+        }
         let half = (ui.available_width() - 8.0) * 0.5;
         ui.horizontal(|ui| {
             let [x, z] = &mut self.exports.center;

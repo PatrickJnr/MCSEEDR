@@ -3,6 +3,9 @@ use egui::RichText;
 
 const HISTORY_LIMIT: usize = 10;
 const CUT_ABOVE: f64 = 9.0;
+const ROOM_ABOVE: f64 = 4.0;
+const SPOT_AWAY: f64 = 44.0;
+const DEEP: f64 = 50.0;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Pin {
@@ -277,9 +280,25 @@ impl McseedrApp {
 
     pub(super) fn visit(&mut self, mark: &Mark, dimension: Dimension, ctx: &egui::Context) {
         self.go_to(dimension, mark.x, mark.y, mark.z, ctx);
-        if let (Look::Kind(kind), Some(y)) = (mark.look, mark.y)
-            && let Some(above) = cut_above(kind)
-        {
+        let above = match (mark.look, mark.y) {
+            (Look::Kind(kind), _) => cut_above(kind),
+            (Look::Spot(_), Some(y)) => {
+                let pose = Pose {
+                    away: SPOT_AWAY,
+                    ..self.rig.goal()
+                };
+                self.rig.glide(self.rig.mode(), pose);
+                match dimension {
+                    Dimension::Nether => Some(ROOM_ABOVE),
+                    Dimension::Overworld => {
+                        (y < DEEP && !self.only_saved_land()).then_some(ROOM_ABOVE)
+                    }
+                    Dimension::End => None,
+                }
+            }
+            _ => None,
+        };
+        if let (Some(above), Some(y)) = (above, mark.y) {
             self.y_slider = (y + above).round() as i32;
             self.applied_cut = Some(self.y_slider);
             self.shell
@@ -312,6 +331,10 @@ impl McseedrApp {
     }
 
     pub(super) fn find_spawn(&mut self, ctx: &egui::Context) {
+        if let Some((dimension, [x, y, z])) = self.saves.spawn() {
+            self.go_to(dimension, x, Some(y), z, ctx);
+            return;
+        }
         let (Some(entry), Some(seed)) = (self.entry(), self.seed()) else {
             return;
         };
