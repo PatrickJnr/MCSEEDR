@@ -880,15 +880,23 @@ impl McseedrApp {
         }
         let named = |index: &usize| marks[*index].look == Look::Place;
         let near_first = order.iter().rev().copied().filter(named);
+        let free = self.free_rect(painter.clip_rect());
         let mut taken: Vec<egui::Rect> = Vec::new();
         for index in aimed.into_iter().chain(near_first) {
             let mark = &marks[index];
             let Some(at) = Self::mark_spot(lens, mark) else {
                 continue;
             };
-            let at = at - egui::vec2(0.0, 18.0);
+            if !free.contains(at) {
+                continue;
+            }
+            let mut at = at - egui::vec2(0.0, 18.0);
             let text = format!("{}  ·  {:.0} m", mark.name, away(mark));
             let rect = pill_rect(painter, at, egui::Align2::CENTER_BOTTOM, &text);
+            let aside =
+                (free.left() - rect.left()).max(0.0) - (rect.right() - free.right()).max(0.0);
+            at.x += aside;
+            let rect = rect.translate(egui::vec2(aside, 0.0));
             if !taken.iter().any(|other| other.intersects(rect)) {
                 draw_pill(painter, at, egui::Align2::CENTER_BOTTOM, &text, c_text());
                 taken.push(rect);

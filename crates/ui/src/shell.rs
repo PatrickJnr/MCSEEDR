@@ -400,6 +400,14 @@ impl McseedrApp {
         Rect::from_min_max(pos2(left, TOP), window.max - egui::Vec2::splat(MARGIN))
     }
 
+    fn middle(&self, window: Rect) -> f32 {
+        if self.shell.tool.is_some() {
+            self.free_rect(window).center().x
+        } else {
+            window.center().x
+        }
+    }
+
     pub(super) fn toggle_tool(&mut self, tool: Tool) {
         if self.shell.tool == Some(tool) {
             self.shell.tool = None;
@@ -562,8 +570,14 @@ impl McseedrApp {
         let painter = ctx.layer_painter(layer).with_clip_rect(window);
         let shown = (left * 3.0).min(1.0);
         let galley = painter.layout_no_wrap(text.to_string(), FontId::proportional(12.5), c_text());
-        let at = pos2(window.center().x, window.bottom() - 58.0);
-        let rect = Align2::CENTER_BOTTOM.anchor_size(at, galley.size() + vec2(24.0, 14.0));
+        let free = self.free_rect(window);
+        let size = galley.size() + vec2(24.0, 14.0);
+        if size.x > free.width() {
+            return;
+        }
+        let lift = if free.width() < 1100.0 { 112.0 } else { 58.0 };
+        let at = pos2(self.middle(window), window.bottom() - lift);
+        let rect = Align2::CENTER_BOTTOM.anchor_size(at, size);
         painter.rect_filled(
             rect,
             CornerRadius::same(RADIUS),
@@ -1198,7 +1212,7 @@ impl McseedrApp {
             .order(Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(pos2(
-                window.center().x,
+                self.middle(window),
                 window.bottom() - MARGIN - self.dock_height(),
             ))
             .show(ctx, |ui| {

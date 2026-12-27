@@ -384,7 +384,7 @@ fn draw_camera(painter: &Painter, at: Pos2, ahead: [f64; 3]) {
     }
 }
 
-fn draw_grid(painter: &Painter, rect: Rect, view: MapView) {
+fn draw_grid(painter: &Painter, rect: Rect, view: MapView, taken: &[Rect]) {
     let mut step = 16.0;
     while step / view.scale < 80.0 {
         step *= 4.0;
@@ -403,6 +403,11 @@ fn draw_grid(painter: &Painter, rect: Rect, view: MapView) {
         let font = FontId::monospace(10.0);
         let shade = Color32::from_black_alpha(200);
         let text = format!("{value}");
+        let size = vec2(6.0 * text.len() as f32, 12.0);
+        let place = align.anchor_size(at, size);
+        if taken.iter().any(|other| other.intersects(place)) {
+            return;
+        }
         painter.text(at + vec2(1.0, 1.0), align, &text, font.clone(), shade);
         painter.text(at, align, &text, font, Color32::from_white_alpha(200));
     };
@@ -416,7 +421,7 @@ fn draw_grid(painter: &Painter, rect: Rect, view: MapView) {
     for z in lines(1) {
         let at = view.to_screen(rect, 0.0, z).y.round() + 0.5;
         painter.hline(rect.x_range(), at, stroke(z));
-        if (rect.top() + 70.0..rect.bottom() - 60.0).contains(&at) {
+        if (rect.top() + 84.0..rect.bottom() - 60.0).contains(&at) {
             label(pos2(rect.right() - 6.0, at - 2.0), Align2::RIGHT_BOTTOM, z);
         }
     }
@@ -569,9 +574,6 @@ impl McseedrApp {
         let sites = self.prefs.map_sites && near;
         self.chart.status = self.chart.atlas.draw(&painter, rect, view, &paint, sites);
         self.chart.seen = Some((rect, view));
-        if self.prefs.map_grid {
-            draw_grid(&painter, rect, view);
-        }
         let sites = if sites {
             self.chart.atlas.sites(rect, view)
         } else {
@@ -594,6 +596,21 @@ impl McseedrApp {
                 .find(|(_, at)| (*at - pointer).abs().max_elem() < GRAB)
         });
         let size = if marks.len() > 160 { 12.0 } else { 16.0 };
+        if self.prefs.map_grid {
+            let mut taken: Vec<Rect> = marks
+                .iter()
+                .map(|(_, at)| Rect::from_center_size(*at, Vec2::splat(size + 6.0)))
+                .collect();
+            if !self.shell.hidden() {
+                let panel = pos2(self.free_rect(rect).left(), rect.bottom());
+                taken.push(Rect::from_two_pos(rect.left_top(), panel));
+                taken.extend(
+                    ui.ctx()
+                        .memory(|memory| memory.area_rect(Id::unique("location"))),
+                );
+            }
+            draw_grid(&painter, rect, view, &taken);
+        }
         for (mark, at) in &marks {
             self.chart.draw_mark(&painter, mark, *at, size);
         }
