@@ -248,8 +248,9 @@ fn fs_speck(in: Speck) -> @location(0) vec4<f32> {
     if (alpha < 0.004) {
         discard;
     }
-    let colour = texel.rgb * in.color.rgb;
     let glows = step(2.0, in.look.z);
+    let watery = (1.0 - glows) * step(0.99, in.color.r) * smoothstep(0.4, 0.6, 1.0 - texel.r / max(texel.b, 0.01));
+    let colour = mix(texel.rgb, vec3<f32>(0.72, 0.78, 0.82) * texel.b, select(0.0, watery, EFFECTS)) * in.color.rgb;
     let block = in.look.z - 2.0 * glows;
     if (!EFFECTS) {
         return vec4<f32>(atmosphere(colour * lightmap(in.look.y, block), in.rel), alpha);
@@ -293,9 +294,11 @@ fn fs_fall(in: Fall) -> @location(0) vec4<f32> {
     if (!EFFECTS) {
         return vec4<f32>(atmosphere(texel.rgb * lightmap(in.tone.x, in.tone.y), in.rel), alpha);
     }
-    let light = (globals.ambient_up.rgb * 1.5 + globals.light_color.rgb * 0.5) * light_level(in.tone.x) + torch_light(in.tone.y) + 0.004;
-    let colour = to_linear(mix(texel.rgb, vec3<f32>(luma(texel.rgb)), 0.35)) * light * 1.5;
-    return vec4<f32>(atmosphere(colour, in.rel), alpha * mix(0.62, 1.0, in.tone.z));
+    let snow = in.tone.z;
+    let open = horizon_colour(normalize(in.rel)) * mix(1.15, 1.45, snow) + globals.ambient_up.rgb * mix(0.35, 0.5, snow);
+    let colour = open * light_level(in.tone.x) + torch_light(in.tone.y) * 0.35;
+    let near = smoothstep(0.8, 5.0, length(in.rel));
+    return vec4<f32>(atmosphere(colour, in.rel), alpha * mix(0.55, 0.8, snow) * near);
 }
 
 struct LinePoint {

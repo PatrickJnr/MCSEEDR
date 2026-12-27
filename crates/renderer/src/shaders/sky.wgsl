@@ -109,7 +109,7 @@ fn cloud_light(at: vec3<f32>, ray: vec3<f32>) -> vec3<f32> {
     let tone = to_linear(globals.cloud_color.rgb);
     let hue = mix(vec3<f32>(1.0), tone / max(max(tone.r, max(tone.g, tone.b)), 1e-3), 0.35);
     let lit = (hue * (sun + dome) + ember) * mix(1.0, 0.6, globals.weather.x);
-    return mix(lit, luma(lit) * vec3<f32>(0.94, 0.99, 1.06), globals.weather.x * 0.9);
+    return mix(lit, sky_colour(ray) * mix(1.0, 1.1, height), globals.weather.x * 0.95);
 }
 
 struct CloudSum {
@@ -214,7 +214,7 @@ fn sky_colour(ray: vec3<f32>) -> vec3<f32> {
     if (globals.sky_top.w == END) {
         return to_linear(globals.fog_color.rgb) * 0.6 + to_linear(end_colour(ray)) * 1.6;
     }
-    let overcast = globals.weather.x * 0.65;
+    let overcast = globals.weather.x * 0.92;
     let edge = to_linear(globals.fog_color.rgb);
     let horizon = mix(edge, vec3<f32>(luma(edge)), overcast);
     let top = to_linear(globals.sky_top.rgb);
@@ -241,7 +241,17 @@ fn sky_colour(ray: vec3<f32>) -> vec3<f32> {
     colour = colour + globals.sun.w * vec3<f32>(1.0, 0.80, 0.55) * halo * mix(0.7, 1.35, haze);
     let moon_glow = clamp(dot(ray, globals.moon.xyz), 0.0, 1.0);
     colour = colour + vec3<f32>(0.30, 0.42, 0.72) * (globals.moon.w * (pow(moon_glow, 24.0) * 0.05 + pow(moon_glow, 300.0) * 0.18));
+    if (globals.weather.x > 0.01) {
+        colour = colour * mix(vec3<f32>(1.0), vec3<f32>(1.18, 1.25, 1.33) * storm_deck(ray), globals.weather.x);
+    }
     return colour;
+}
+
+fn storm_deck(ray: vec3<f32>) -> f32 {
+    let at = globals.cloud_place.yz / 3000.0 + ray.xz / (max(ray.y, 0.0) + 0.22) * 0.09;
+    let broad = textureSampleLevel(cloud_mask, repeat_linear, at, 4.0).r;
+    let fine = textureSampleLevel(cloud_mask, repeat_linear, at.yx * 2.7 + 0.37, 3.6).r;
+    return 1.12 - (0.6 * broad + 0.35 * fine) * smoothstep(-0.02, 0.35, ray.y) * 0.6;
 }
 
 fn phase(mu: f32) -> f32 {

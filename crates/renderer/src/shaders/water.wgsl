@@ -216,7 +216,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let uv = in.clip.xy * globals.screen.zw;
     let behind = world_at(uv, max(raw_depth(uv), 1e-6));
     let straight = max(view_ray(behind).w - view.w, 0.0);
-    let moved = globals.view_proj * vec4<f32>(behind + (normal - level) * (min(straight, 5.0) * 0.32), 1.0);
+    let moved = globals.view_proj * vec4<f32>(behind + (normal - level) * min(straight * 0.25, 0.9), 1.0);
     var seen_uv = clamp(vec2<f32>(moved.x, -moved.y) / max(moved.w, 1e-3) * 0.5 + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
     var raw = raw_depth(seen_uv);
     if (raw > in.clip.z) {

@@ -60,7 +60,7 @@ pub struct Task {
 
 pub enum Done {
     Chunks(Vec<ChunkData>),
-    Mesh(PackedMesh, Look),
+    Mesh(PackedMesh, Look, Vec<i32>),
     Far(PackedMesh, Vec<i16>),
     Flowed(Flowed),
 }
@@ -297,7 +297,10 @@ impl Work for World {
             (Job::Chunks(x, z), _) => self.chunks(x, z).map(Done::Chunks),
             (Job::Far(tile), _) => self.far(tile, task.look),
             (Job::Streams, _) => self.flow(),
-            (Job::Mesh(..), Some(near)) => Ok(Done::Mesh(self.mesh(near, task.look), task.look)),
+            (Job::Mesh(..), Some(near)) => {
+                let roofs = near[4].as_deref().map_or_else(Vec::new, roofs);
+                Ok(Done::Mesh(self.mesh(near, task.look), task.look, roofs))
+            }
             (Job::Mesh(..), None) => Err("a chunk mesh was asked for without chunks".to_string()),
         }
     }
@@ -392,6 +395,24 @@ pub struct HoverHit {
 struct ChunkMesh {
     mesh: Arc<PackedMesh>,
     look: Look,
+    roofs: Vec<i32>,
+}
+
+fn roofs(chunk: &ChunkData) -> Vec<i32> {
+    let stops = |x: i32, y: i32, z: i32| {
+        chunk
+            .cell(x, y, z)
+            .is_some_and(|cell| cell.has(TRAIT_SOLID) || cell.fluid != VoxelFluid::None)
+    };
+    let floor = chunk.min_y;
+    (0..256)
+        .map(|at| {
+            let (x, z) = (at % 16, at / 16);
+            (floor..floor + chunk.height)
+                .rfind(|y| stops(x, *y, z))
+                .map_or(floor, |y| y + 1)
+        })
+        .collect()
 }
 
 struct FarTile {
@@ -665,9 +686,9 @@ impl Streamer {
                             .and_modify(|old| *old = Arc::new(chunk));
                     }
                 }
-                (Job::Mesh(x, z), Ok(Done::Mesh(mesh, look))) => {
+                (Job::Mesh(x, z), Ok(Done::Mesh(mesh, look, roofs))) => {
                     let mesh = Arc::new(mesh);
-                    self.meshes.insert((x, z), ChunkMesh { mesh, look });
+                    self.meshes.insert((x, z), ChunkMesh { mesh, look, roofs });
                 }
                 (Job::Far(tile), Ok(Done::Far(mesh, tops))) => {
                     let entry = FarTile {
@@ -889,13 +910,10 @@ impl Streamer {
     }
 
     pub fn rain_top(&self, x: i32, z: i32) -> Option<i32> {
-        const DEEPEST: i32 = 24;
-        let top = self.surface(f64::from(x), f64::from(z))? as i32;
-        let stops = |y: &i32| {
-            self.cell(x, *y, z)
-                .is_some_and(|cell| cell.has(TRAIT_SOLID) || cell.fluid != VoxelFluid::None)
-        };
-        Some((top - DEEPEST..top).rfind(stops).map_or(top, |y| y + 1))
+        let home = [x, z].map(|side| i64::from(side.div_euclid(16)));
+        let column = z.rem_euclid(16) * 16 + x.rem_euclid(16);
+        let roofs = &self.meshes.get(&home.into())?.roofs;
+        roofs.get(column as usize).copied()
     }
 
     pub fn is_water(&self, x: i32, y: i32, z: i32) -> bool {
@@ -1058,6 +1076,22 @@ mod tests {
 
     fn area(tiles: &[Far]) -> f64 {
         tiles.iter().map(|tile| far_box(*tile).1.powi(2)).sum()
+    }
+
+    #[test]
+    fn rain_stops_at_roofs_leaves_and_water_but_not_at_a_torch() {
+        let blocks = |x, y, z| match (x, y, z) {
+            (_, 0, _) => "stone",
+            (3, 9, _) => "oak_stairs",
+            (4, 7, _) => "oak_leaves[persistent=true]",
+            (5, 2, _) => "water",
+            (6, 1, _) => "torch",
+            _ => "air",
+        };
+        let version = McVersion::LATEST;
+        let chunk = ChunkData::display(version, None, Dimension::Overworld, 16, blocks);
+        let roofs = roofs(&chunk.expect("every block exists in the game"));
+        assert_eq!(roofs[2..7], [1, 10, 8, 3, 1]);
     }
 
     #[test]

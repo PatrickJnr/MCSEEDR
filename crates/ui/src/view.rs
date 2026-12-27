@@ -511,7 +511,7 @@ impl McseedrApp {
                     bottom: f64::from(height.max(eye[1] - RAIN_RADIUS)),
                     top: f64::from(height.max(eye[1] + RAIN_RADIUS)),
                     sky: 1.0,
-                    block: 0.0,
+                    block: f32::from(self.streamer.light([x, height.max(eye[1]), z])[1]) / 15.0,
                     snow: self
                         .environment
                         .biome_snows(biome, x, height.max(eye[1]), z),

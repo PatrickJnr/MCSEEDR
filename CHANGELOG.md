@@ -28,7 +28,7 @@
 - Frames are blended with earlier ones, which calms flickering leaves and distant edges.
 - With effects on, clouds are lit volumes, distant land turns blue instead of milky, and water has clearer depths and calmer waves far away.
 - Land up to 512 blocks away is the real one, with its trees and houses. Up to 256 blocks it looks like loaded chunks. Tiles fade into each other when the detail changes.
-- Rain, snow and thunder, day and night, brightness and night vision.
+- Rain, snow and thunder, day and night, brightness and night vision. Rain stops at roofs, trees and water, catches the light of lamps, and sheens on wet ground.
 - Block models, textures and animations are read from the game file of each version.
 - Flames, smoke, bubbles, drips, portals, spores, ash, falling leaves and petals, fireflies and the splashes of rain, with the numbers, movements and limits of the game. Campfire smoke gathers under a roof.
 - Mobs are drawn by the game's own model code, with variants, young and movements. So are dropped items, displays, falling blocks, lightning and fishing bobbers.

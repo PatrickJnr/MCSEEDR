@@ -777,9 +777,13 @@ impl McseedrApp {
         let rush = (self.rig.speed_now() / 32.0).min(1.0) as f32;
         let glide = if self.rig.gliding() { rush } else { 0.0 };
         let high = ((at[1] - 70.0) / 160.0).clamp(0.0, 0.3) as f32;
+        let falls = self.streamer.biome_at(x, y, z).is_some_and(|biome| {
+            self.environment.biome_precipitates(&biome.name)
+                && !self.environment.biome_snows(&biome.name, x, y, z)
+        });
         let scene = Scene {
             wind: (0.12 + high) * open + glide,
-            rain: self.rain * open * 0.6,
+            rain: if falls { self.rain * open * 0.6 } else { 0.0 },
             water: if under { 0.0 } else { shore * 0.5 },
             under: f32::from(u8::from(under)) * 0.9,
             deep: if under {

@@ -137,7 +137,7 @@ fn shade_surface(m: Material, rel: vec3<f32>, pixel: vec2<f32>) -> vec4<f32> {
         let puddle = textureSampleLevel(ripples, repeat_linear, world_xz(rel) / 23.0, 2.0).rg;
         let gloss = wet * smoothstep(-0.02, 0.05, puddle.x + puddle.y);
         let mirror = reflect(ray, normalize(vec3<f32>(puddle.x * 0.25, 1.0, puddle.y * 0.25)));
-        let edge = 0.03 + 0.22 * pow(1.0 - clamp(-ray.y, 0.0, 1.0), 5.0);
+        let edge = 0.04 + 0.6 * pow(1.0 - clamp(-ray.y, 0.0, 1.0), 4.0);
         direct = direct + sky_colour(vec3<f32>(mirror.x, abs(mirror.y), mirror.z)) * (gloss * edge);
     }
     let bright = smoothstep(0.10, 0.55, max(m.albedo.r, max(m.albedo.g, m.albedo.b)));
