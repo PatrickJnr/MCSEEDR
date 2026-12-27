@@ -409,7 +409,12 @@ impl McseedrApp {
         self.prefs.chunk_animation = false;
         self.prefs.time_cycle = false;
         self.prefs.continuous = true;
-        self.landing = Landing::Done;
+        let posed = shot.eye.is_some() || shot.orbit.is_some() || shot.iso.is_some();
+        if posed {
+            self.landing = Landing::Done;
+        } else if reload {
+            self.go_home();
+        }
         if reload {
             self.load(ctx, false);
         }
@@ -427,7 +432,7 @@ impl McseedrApp {
                 away,
             }
         };
-        self.rig.no_clip = true;
+        self.rig.no_clip = posed;
         if let Some(eye) = shot.eye {
             self.rig
                 .place(CameraMode::Fly, look(CameraMode::Fly, eye, 48.0));
