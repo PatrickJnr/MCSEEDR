@@ -35,6 +35,7 @@
 - Mobs are drawn by the game's own model code, with variants, young and movements. So are dropped items, displays, falling blocks, lightning and fishing bobbers.
 - Mobs draw their bows and crossbows, item frames lie on floors and hang from ceilings, and trial spawners show their mob.
 - Faces that point away from the camera are skipped, which saves almost half of the triangles.
+- The sides of grass blocks have the colour of the biome, like their tops.
 
 ### App
 

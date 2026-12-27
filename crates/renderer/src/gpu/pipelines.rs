@@ -359,7 +359,7 @@ impl Pipelines {
             cull: true,
             format: Some(SCENE),
             blend: None,
-            depth: Some((true, nearer)),
+            depth: Some((true, farther)),
             casts: false,
             samples: SAMPLES,
             constants: &look,
