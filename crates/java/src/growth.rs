@@ -308,7 +308,7 @@ impl Growth {
 
     pub fn trunks(
         &mut self,
-        wood: &impl Fn(BlockState) -> bool,
+        [wood, leaves]: [&dyn Fn(BlockState) -> bool; 2],
         [x, z]: [i32; 2],
         roof: i32,
     ) -> Vec<Crown> {
@@ -331,6 +331,14 @@ impl Growth {
                 _ => {}
             }
         }
+        trunks.retain(|trunk| {
+            let sides = [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]];
+            trunk.bottom == floor
+                || trunk.top > trunk.bottom + 1
+                || !sides
+                    .iter()
+                    .any(|&[x, z]| leaves(self.block(x, trunk.bottom, z)))
+        });
         trunks
     }
 

@@ -638,6 +638,7 @@ impl Java263Generator {
         let wood = |state: BlockState| {
             self.features.t.logs.contains(state) || registry.block_of(state) == stem
         };
+        let leaves = |state: BlockState| self.features.t.leaves.contains(state);
         let mut blocks = Blocks {
             generator: self,
             shapes: SpawnTables::for_blocks(registry),
@@ -817,7 +818,7 @@ impl Java263Generator {
             };
             let roof = crown.map_or(i32::MAX, |(_, [low, _])| low as i32);
             for [x, z] in spots {
-                for trunk in growth.trunks(&wood, [x, z], roof) {
+                for trunk in growth.trunks([&wood, &leaves], [x, z], roof) {
                     let brick = Brick {
                         block: trunk.block,
                         low: [x, trunk.bottom, z],
