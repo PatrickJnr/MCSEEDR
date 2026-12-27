@@ -36,6 +36,8 @@
 - Mobs draw their bows and crossbows, item frames lie on floors and hang from ceilings, and trial spawners show their mob.
 - Faces that point away from the camera are skipped, which saves almost half of the triangles.
 - The sides of grass blocks have the colour of the biome, like their tops.
+- Faces that point away from the camera are skipped, which saves almost half of the triangles.
+- Near chunks and distant land share their terrain and biomes instead of working them out twice, and the generator and the graphics card use less memory.
 
 ### App
 
