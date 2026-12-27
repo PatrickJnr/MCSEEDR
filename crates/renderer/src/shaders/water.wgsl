@@ -183,7 +183,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     let top = (in.kind & (KIND_FAR - 1u)) == KIND_WATER_TOP;
     let from_below = top && slab.y < 0.0;
     let current = clamp(length(in.flow), 0.0, 1.0);
-    let drift = p - in.flow * globals.time.x * 1.1;
+    let drift = p - in.flow * globals.time.x * select(0.0, 1.1, top);
     let patches = textureSampleLevel(ripples, repeat_linear, p / 230.0 + vec2<f32>(0.0011, 0.0017) * globals.time.x, 2.0).rg;
     let breeze = clamp(0.8 + (patches.x + patches.y) * 3.0, 0.45, 1.25);
     let detail = globals.water.y * mix(breeze, 1.3, current);
@@ -200,7 +200,7 @@ fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
     }
     var normal = slab;
     var level = slab;
-    var rush = 1.0;
+    var rush = current;
     if (top) {
         let up = slab * select(1.0, -1.0, from_below);
         let steep = smoothstep(0.03, 0.3, 1.0 - up.y);

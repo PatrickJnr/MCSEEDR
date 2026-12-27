@@ -1,9 +1,11 @@
 use super::*;
 use crate::camera::{EYE_HEIGHT, Feel, clear_view};
+use crate::map::{LandPicture, land_picture};
 use crate::sound::{Cue, Ground, Scene};
 use egui::{Align2, Color32, FontId, Painter, Rect, Shape, Stroke, pos2, vec2};
 use mcseedr_core::VoxelFluid;
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 
 type Picture = (usize, [u32; 2], Vec<u8>);
 
@@ -92,6 +94,17 @@ pub(super) struct Expedition {
     flares: u32,
     falls: u32,
     quiet: f64,
+    times: Vec<f64>,
+    best: Option<f64>,
+    tries: u32,
+    land_job: Job<(), LandPicture>,
+    land: Option<Land>,
+}
+
+struct Land {
+    picture: egui::TextureHandle,
+    min: [f64; 2],
+    size: [f64; 2],
 }
 
 impl Expedition {
@@ -357,6 +370,45 @@ impl McseedrApp {
         });
     }
 
+    fn other_world(&mut self, ctx: &egui::Context, tries: u32) {
+        self.end_expedition();
+        self.random_world(ctx);
+        self.start_expedition(ctx);
+        self.expedition.tries = tries;
+    }
+
+    fn order_land(&mut self, ctx: &egui::Context) {
+        let game = &mut self.expedition;
+        let (Some(plan), Some(world)) = (&game.plan, self.streamer.world().cloned()) else {
+            return;
+        };
+        let [low, high] = bounds(plan, &game.route);
+        let tall = (high[1] - low[1]).max((high[0] - low[0]) / 3.0).max(200.0) * 0.75;
+        let half = [tall * 4.2, tall];
+        let middle = [0, 1].map(|axis| (low[axis] + high[axis]) * 0.5);
+        let [low, high] =
+            [-1.0, 1.0].map(|side| [0, 1].map(|axis| middle[axis] + half[axis] * side));
+        game.land_job
+            .run(ctx, move |_| land_picture(&world, low, high));
+    }
+
+    fn receive_land(&mut self, ctx: &egui::Context) {
+        if let Some(Ok(land)) = self.expedition.land_job.poll() {
+            let options = egui::TextureOptions::LINEAR;
+            self.expedition.land = Some(Land {
+                picture: ctx.load_texture("expedition-land", land.image, options),
+                min: land.min,
+                size: land.size,
+            });
+        }
+    }
+
+    fn keep_time(&mut self) {
+        let key = format!("{}/{}", self.version_key, self.loaded_seed);
+        self.expedition.best =
+            record_time(&mut self.prefs.best_times, key, self.expedition.seconds);
+    }
+
     pub(super) fn end_expedition(&mut self) {
         let old = std::mem::take(&mut self.expedition);
         if let Some(before) = old.before {
@@ -436,6 +488,7 @@ impl McseedrApp {
         self.expedition.in_phase += dt;
         self.expedition.flash = (self.expedition.flash - dt as f32 * 2.2).max(0.0);
         self.receive_pictures(ctx);
+        self.receive_land(ctx);
         match self.expedition.phase {
             Phase::Idle | Phase::Paused | Phase::Over => {}
             Phase::Seeking => match self.expedition.job.poll() {
@@ -459,13 +512,18 @@ impl McseedrApp {
                     self.expedition.enter(Phase::Arriving);
                 }
                 Some(Err(error)) => {
+                    let tries = self.expedition.tries;
                     self.end_expedition();
-                    self.shell.warn(error);
+                    if tries > 0 {
+                        self.other_world(ctx, tries - 1);
+                    } else {
+                        self.shell.warn(error);
+                    }
                 }
                 None => {}
             },
             Phase::Arriving => self.touch_down(),
-            Phase::Playing => self.play(dt),
+            Phase::Playing => self.play(ctx, dt),
             Phase::Found(..) => self.show_find(ctx),
             Phase::Down(_) => {
                 if self.expedition.in_phase >= DOWN {
@@ -505,7 +563,7 @@ impl McseedrApp {
         }
     }
 
-    fn play(&mut self, dt: f64) {
+    fn play(&mut self, ctx: &egui::Context, dt: f64) {
         let at = self.rig.goal().at;
         let flat = [at[0], at[2]];
         let game = &mut self.expedition;
@@ -569,6 +627,9 @@ impl McseedrApp {
             game.ordered = false;
             let angle = self.best_angle(stop, pose.yaw);
             self.expedition.enter(angle);
+            if self.expedition.found + 1 == STOPS {
+                self.order_land(ctx);
+            }
             self.sounds.cue(Cue::Chime, 0.8, 0.0);
         }
     }
@@ -700,6 +761,7 @@ impl McseedrApp {
     fn leave_find(&mut self) {
         let game = &mut self.expedition;
         game.found += 1;
+        game.times.push(game.seconds);
         self.rig.wings = true;
         if game.found > 1 {
             game.flares += 2;
@@ -707,6 +769,7 @@ impl McseedrApp {
         let pose = game.refuge;
         if game.target().is_none() {
             game.enter(Phase::Over);
+            self.keep_time();
             self.sounds.cue(Cue::Finish, 0.9, 0.0);
         } else if let Some(mut pose) = pose {
             game.enter(Phase::Playing);
@@ -1123,10 +1186,15 @@ impl McseedrApp {
         );
         let walked: f64 = game.route.windows(2).map(|leg| apart(leg[0], leg[1])).sum();
         let facts = format!(
-            "Seed {}   Java {}   {}   {:.1} km   {}",
+            "Seed {}   Java {}   {}   {}   {:.1} km   {}",
             self.loaded_seed,
             self.version_key,
             clock(game.seconds),
+            match game.best {
+                Some(best) if best <= game.seconds => format!("best {}", clock(best)),
+                Some(best) => format!("new best, {} before", clock(best)),
+                None => "first time here".to_string(),
+            },
             walked / 1000.0,
             match game.falls {
                 0 => "no blackouts".to_string(),
@@ -1162,12 +1230,17 @@ impl McseedrApp {
             let at = frame.center_bottom() + vec2(0.0, 10.0);
             let name = format!("{}  {}", index + 1, stop.kind.label());
             painter.text(at, Align2::CENTER_TOP, name, bold_font(14.0), LIGHT);
+            if let Some(time) = game.times.get(index) {
+                let at = at + vec2(0.0, 19.0);
+                let font = FontId::proportional(13.0);
+                painter.text(at, Align2::CENTER_TOP, clock(*time), font, AMBER);
+            }
         }
         let map = Rect::from_min_max(
-            pos2(inner.left(), top + tall + 44.0),
+            pos2(inner.left(), top + tall + 58.0),
             pos2(inner.right(), inner.bottom() - 56.0),
         );
-        draw_route(painter, map, plan, &game.route);
+        draw_route(painter, map, plan, &game.route, game.land.as_ref());
         let mut choice = 0;
         egui::Area::new(egui::Id::unique("expedition-end"))
             .fixed_pos(pos2(inner.left(), inner.bottom() - 36.0))
@@ -1176,6 +1249,9 @@ impl McseedrApp {
                     if btn("Back to the world").primary().clicked(ui) {
                         choice = 1;
                     }
+                    if btn("Another world").clicked(ui) {
+                        choice = 3;
+                    }
                     if btn("Save this card").icon(icons::EXPORT).clicked(ui) {
                         choice = 2;
                     }
@@ -1183,14 +1259,22 @@ impl McseedrApp {
             });
         match choice {
             1 => self.end_expedition(),
+            3 => self.other_world(ctx, 8),
             2 if !self.exports.photo.busy() => self.save_end_card(ctx),
             _ => {}
         }
     }
 }
 
-fn draw_route(painter: &Painter, map: Rect, plan: &Plan, route: &[[f64; 2]]) {
-    painter.rect_filled(map, 10, Color32::from_rgb(24, 31, 40));
+fn record_time(times: &mut BTreeMap<String, f64>, key: String, seconds: f64) -> Option<f64> {
+    let before = times.get(&key).copied();
+    if before.is_none_or(|best| seconds < best) {
+        times.insert(key, seconds);
+    }
+    before
+}
+
+fn bounds(plan: &Plan, route: &[[f64; 2]]) -> [[f64; 2]; 2] {
     let marks = plan.stops.iter().map(|stop| stop.at).chain([plan.start]);
     let mut low = [f64::MAX; 2];
     let mut high = [f64::MIN; 2];
@@ -1200,6 +1284,12 @@ fn draw_route(painter: &Painter, map: Rect, plan: &Plan, route: &[[f64; 2]]) {
             high[axis] = high[axis].max(at[axis]);
         }
     }
+    [low, high]
+}
+
+fn draw_route(painter: &Painter, map: Rect, plan: &Plan, route: &[[f64; 2]], land: Option<&Land>) {
+    painter.rect_filled(map, 10, Color32::from_rgb(24, 31, 40));
+    let [low, high] = bounds(plan, route);
     let inner = map.shrink(28.0);
     let size = [0, 1].map(|axis| (high[axis] - low[axis]).max(1.0) as f32);
     let scale = (inner.width() / size[0]).min(inner.height() / size[1]);
@@ -1207,13 +1297,27 @@ fn draw_route(painter: &Painter, map: Rect, plan: &Plan, route: &[[f64; 2]]) {
         let off = [0, 1].map(|axis| (at[axis] - (low[axis] + high[axis]) * 0.5) as f32 * scale);
         inner.center() + vec2(off[0], off[1])
     };
-    let line = route.iter().map(|at| place(*at)).collect();
-    painter.add(Shape::line(line, Stroke::new(2.5, TEAL)));
-    painter.circle_stroke(place(plan.start), 6.0, Stroke::new(2.0, LIGHT));
+    let dark = Color32::from_rgb(24, 31, 40);
+    if let Some(land) = land {
+        let part = |at: egui::Pos2| {
+            let off = (at - inner.center()) / scale;
+            let share = [(0, off.x), (1, off.y)].map(|(axis, off)| {
+                let middle = (low[axis] + high[axis]) * 0.5 + f64::from(off);
+                ((middle - land.min[axis]) / land.size[axis]) as f32
+            });
+            pos2(share[0], share[1])
+        };
+        let uv = Rect::from_min_max(part(map.min), part(map.max));
+        let shape = egui::epaint::RectShape::filled(map, 10, Color32::from_gray(215));
+        painter.add(shape.with_texture(land.picture.id(), uv));
+    }
+    let line: Vec<_> = route.iter().map(|at| place(*at)).collect();
+    painter.add(Shape::line(line.clone(), Stroke::new(6.0, dark)));
+    painter.add(Shape::line(line, Stroke::new(3.0, LIGHT)));
+    painter.circle(place(plan.start), 7.0, LIGHT, Stroke::new(3.0, dark));
     for (index, stop) in plan.stops.iter().enumerate() {
         let at = place(stop.at);
-        painter.circle_filled(at, 10.0, AMBER);
-        let dark = Color32::from_rgb(24, 31, 40);
+        painter.circle(at, 11.0, AMBER, Stroke::new(3.0, dark));
         painter.text(at, Align2::CENTER_CENTER, index + 1, bold_font(12.0), dark);
     }
 }
@@ -1284,6 +1388,26 @@ mod expedition_tests {
         assert!(fall_harm(12.0) < FULL);
         assert!(fall_harm(24.0) > FULL);
         assert_eq!(crash_harm(6.0), 0.0);
+    }
+
+    #[test]
+    fn only_a_faster_run_replaces_the_best_time() {
+        let mut times = BTreeMap::new();
+        let mut run = |seconds| record_time(&mut times, "26.3/1".into(), seconds);
+        assert_eq!(run(90.0), None);
+        assert_eq!(run(120.0), Some(90.0));
+        assert_eq!(run(80.0), Some(90.0));
+        assert_eq!(run(85.0), Some(80.0));
+    }
+
+    #[test]
+    fn the_map_holds_the_whole_route() {
+        let plan = Plan {
+            start: [0.0, 10.0],
+            stops: vec![stop(StructureKind::Igloo, 300.0, -40.0)],
+        };
+        let held = bounds(&plan, &[[-70.0, 20.0], [100.0, 90.0]]);
+        assert_eq!(held, [[-70.0, -40.0], [300.0, 90.0]]);
     }
 
     #[test]

@@ -26,7 +26,7 @@
 
 - New renderer: soft shadows, water with waves, depth and reflections, glow, light shafts, fog and a sky with sun, moon and stars.
 - Frames are blended with earlier ones, which calms flickering leaves and distant edges.
-- With effects on, clouds are lit volumes, distant land turns blue instead of milky, and water has clearer depths and calmer waves far away.
+- With effects on, clouds are lit volumes, distant land turns blue instead of milky, and water has clearer depths and calmer waves far away. The side of still water is clear, only falling water foams.
 - Land up to 512 blocks away is the real one, with its trees and houses. Up to 256 blocks it looks like loaded chunks. Tiles fade into each other when the detail changes.
 - Rain, snow and thunder, day and night, brightness and night vision. Rain stops at roofs, trees and water, catches the light of lamps, and sheens on wet ground.
 - Block models, textures and animations are read from the game file of each version.
@@ -57,7 +57,7 @@
 
 ### Expedition
 
-- A game inside the viewer: walk and glide from the spawn of the seed to five of its landmarks, with a compass, health, breath, flares and a card with your route at the end. Open it from the search with "expedition".
+- A game inside the viewer: walk and glide from the spawn of the seed to five of its landmarks, with a compass, health, breath, flares and a card at the end with your route on a map of the land, your times and your best time in that world. Open it from the search with "expedition".
 - The glider turns with A and D and leans into the turn. A crash folds it and throws you back. Landings, crashes and dives throw up dust in the colour of the ground, or drops and bubbles.
 - Escape pauses the expedition and shows the keys, volume and mouse speed. Mouse speed and direction are also in the view settings.
 - Sound for steps, water, wind, rain, birds and the interface, with quiet music. All of it is made by the app itself, none comes from Minecraft. The volume is in the settings.

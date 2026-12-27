@@ -140,6 +140,8 @@ fn pack_vertex(vertex: &Vertex, kind: u8) -> BlockVertex {
         shade[1] = unit_byte(open);
         shade[2] = unit_byte(depth / WATER_DEPTH_SPAN);
         shade[3] = unit_byte(shore);
+    }
+    if matches!(kind, KIND_WATER_TOP | KIND_WATER_SIDE) {
         let [x, z] = vertex.flow;
         if x != 0.0 || z != 0.0 {
             flow = 1 + (z.atan2(x).rem_euclid(TAU) / TAU * 254.0).round() as u8;

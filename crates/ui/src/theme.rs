@@ -1,6 +1,7 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Theme {
@@ -341,6 +342,7 @@ pub struct UiSettings {
     pub sound: bool,
     pub sound_volume: f32,
     pub music_volume: f32,
+    pub best_times: BTreeMap<String, f64>,
     pub bobbing: bool,
     pub mouse_speed: f64,
     pub mouse_flip: bool,
@@ -408,6 +410,7 @@ impl Default for UiSettings {
             sound: true,
             sound_volume: 0.7,
             music_volume: 0.5,
+            best_times: BTreeMap::new(),
             bobbing: true,
             mouse_speed: 1.0,
             mouse_flip: false,
@@ -480,6 +483,8 @@ impl UiSettings {
                 0.5
             };
         }
+        self.best_times
+            .retain(|_, seconds| seconds.is_finite() && *seconds > 0.0);
         if !self.time_of_day.is_finite() {
             self.time_of_day = 0.25;
         }

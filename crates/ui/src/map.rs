@@ -6,6 +6,7 @@ use egui::{Color32, Pos2, Rect};
 use mcseedr_core::{BiomeId, LodColumn, VoxelBlock, is_bedrock_slime_chunk, is_slime_chunk};
 use mcseedr_cubiomes::{GridPos, biome_color, biome_color_by_name, biome_name};
 use mcseedr_java::ChunkArea;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::OnceLock;
 
@@ -379,6 +380,49 @@ fn jar_biome_tile(world: &World, min: [i32; 2], step: i32) -> Result<MapTile, St
         height: vec![VOID; AREA],
         biome,
         biomes: biomes.list,
+    })
+}
+
+pub(super) struct LandPicture {
+    pub(super) image: egui::ColorImage,
+    pub(super) min: [f64; 2],
+    pub(super) size: [f64; 2],
+}
+
+pub(super) fn land_picture(
+    world: &World,
+    low: [f64; 2],
+    high: [f64; 2],
+) -> Result<LandPicture, String> {
+    let step = (0..TOP_LEVEL)
+        .map(|level| 1 << level)
+        .find(|step| high[0] - low[0] <= f64::from(step * 1100))
+        .unwrap_or(1 << TOP_LEVEL);
+    let wide = CELLS * step;
+    let first = low.map(|edge| (edge / f64::from(wide)).floor() as i32);
+    let count = [0, 1].map(|axis| (high[axis] / f64::from(wide)).ceil() as i32 - first[axis]);
+    let tiles: Vec<MapTile> = (0..count[0] * count[1])
+        .into_par_iter()
+        .map(|index| {
+            let at = [first[0] + index % count[0], first[1] + index / count[0]];
+            jar_tile(world, at.map(|at| at * wide - step), step)
+        })
+        .collect::<Result<_, _>>()?;
+    let [columns, rows] = count.map(|tiles| tiles * CELLS);
+    let pixels = (0..columns * rows).map(|index| {
+        let (x, z) = (index % columns, index / columns);
+        let tile = &tiles[(z / CELLS * count[0] + x / CELLS) as usize];
+        let cell = ((z % CELLS + 1) * SIDE + x % CELLS + 1) as usize;
+        let [r, g, b] = scaled(
+            tile.land[cell],
+            f32::from(tile.shade[cell]) / f32::from(FLAT),
+        );
+        Color32::from_rgb(r, g, b)
+    });
+    Ok(LandPicture {
+        image: egui::ColorImage::new([columns as usize, rows as usize], pixels.collect()),
+        min: first.map(|edge| f64::from(edge * wide)),
+        size: count.map(|tiles| f64::from(tiles * wide)),
     })
 }
 

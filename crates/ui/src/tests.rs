@@ -332,7 +332,10 @@ fn ui_settings_round_trip_and_sanitize() {
     wild.lod_range = 99_999;
     wild.fov = 900.0;
     wild.time_of_day = f32::NAN;
+    wild.best_times.insert("26.3/1".to_string(), f64::NAN);
+    wild.best_times.insert("26.3/2".to_string(), 95.0);
     wild.sanitize();
+    assert_eq!(wild.best_times.len(), 1);
     assert_eq!(wild.view_distance, VIEW_DISTANCE_MAX);
     assert_eq!(wild.lod_range, crate::stream::LOD_RANGE_MAX);
     assert_eq!(wild.fov, 100.0);

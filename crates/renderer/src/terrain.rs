@@ -670,6 +670,7 @@ impl<'a> Terrain<'a> {
             (None, None) => WHITE_QUAD[0],
         };
         let flow = self.fluid_flow(fluid, pos);
+        let moving = f32::from(u8::from(cell.traits.fluid_level != SOURCE));
         let mut quads: Vec<(usize, Corners, [[f32; 2]; 4])> = Vec::with_capacity(6);
         if visible[UP] && !(lowest >= 1.0 && light.cell(step(pos, UP)).hides(UP)) {
             let corners = FACES[UP]
@@ -757,7 +758,7 @@ impl<'a> Terrain<'a> {
                     glow: glow.max(f32::from(cell.emission) / 15.0),
                     shade: [unit_byte(shade), 255, 0, 0],
                     water: shore,
-                    flow,
+                    flow: if face == UP { flow } else { [moving, 0.0] },
                 }
             });
             mesh.push(water, vertices, false);
