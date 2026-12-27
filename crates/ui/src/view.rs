@@ -14,6 +14,7 @@ const MOON_PHASES: u32 = 8;
 const CUT_BELOW: f64 = 24.0;
 const CUT_ABOVE: f64 = 12.0;
 const SPOT_REACH: f64 = 256.0;
+const SPOT_SPREAD: f64 = 0.06;
 const CAVE_REACH: i32 = 8;
 const CAVE_VIEW: f64 = 56.0;
 const NIGHT_VISION: f32 = 0.6;
@@ -824,6 +825,11 @@ impl McseedrApp {
         let [x, _, z] = self.rig.now().at;
         marks.retain(|mark| {
             !matches!(mark.look, Look::Spot(_)) || (mark.x - x).hypot(mark.z - z) < SPOT_REACH
+        });
+        let eye = self.rig.camera().eye;
+        let mut marks = thin(marks, false, |mark| {
+            let up = mark.y.unwrap_or(eye[1]) - eye[1];
+            (mark.x - eye[0]).hypot(mark.z - eye[2]).hypot(up) * SPOT_SPREAD
         });
         if let Some(cut) = self.applied_cut {
             let cut = f64::from(cut);

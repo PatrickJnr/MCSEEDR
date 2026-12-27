@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 pub const LAST_POSITION: &str = "Last position";
 const MOST_PLAYERS: usize = 50;
@@ -17,6 +17,7 @@ const MOST_SPOTS: usize = 5_000;
 const MOST_BUILDS: usize = 200;
 const LEAST_BUILD: usize = 3;
 const APART: i32 = 2;
+const EARLY: Duration = Duration::from_secs(5);
 const PORTAL_REACH: i32 = 12;
 const SPAWNER_REACH: i32 = 8;
 const LAST_JSON_TEXT: i64 = 4189;
@@ -82,13 +83,14 @@ pub struct Spot {
     pub at: [i32; 3],
 }
 
+#[derive(Clone)]
 struct Thing {
     kind: String,
     at: [i32; 3],
     text: String,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Finds {
     things: Vec<Thing>,
     named: Vec<Thing>,
@@ -521,6 +523,7 @@ fn contents(build: &[&Thing]) -> String {
         .iter()
         .map(|(word, count)| match count {
             1 => format!("1 {word}"),
+            count if word.ends_with('x') => format!("{count} {word}es"),
             count => format!("{count} {word}s"),
         })
         .collect();
@@ -556,7 +559,11 @@ fn look_in(file: &Path, kind: &str, place: [i32; 2], stop: &AtomicBool) -> Finds
     finds
 }
 
-pub fn find(world: &Path, stop: &AtomicBool, tell: &dyn Fn([usize; 2])) -> Vec<Spot> {
+pub fn find(
+    world: &Path,
+    stop: &AtomicBool,
+    tell: &dyn Fn([usize; 2], Option<Vec<Spot>>),
+) -> Vec<Spot> {
     let mut files = Vec::new();
     for dimension in [Dimension::Overworld, Dimension::Nether, Dimension::End] {
         for kind in ["region", "entities", "poi"] {
@@ -588,15 +595,23 @@ pub fn find(world: &Path, stop: &AtomicBool, tell: &dyn Fn([usize; 2])) -> Vec<S
             });
         }
         drop(send);
+        let mut told = Instant::now();
         for (done, (dimension, finds)) in found.into_iter().enumerate() {
             all[dimension as usize].add(finds);
-            tell([done + 1, files.len()]);
+            let early = (told.elapsed() >= EARLY).then(|| gather(world, all.clone()));
+            if early.is_some() {
+                told = Instant::now();
+            }
+            tell([done + 1, files.len()], early);
         }
     });
+    gather(world, all)
+}
+
+fn gather(world: &Path, all: [Finds; 3]) -> Vec<Spot> {
     let mut spots = players(world);
     let dimensions = [Dimension::Overworld, Dimension::Nether, Dimension::End];
-    for dimension in dimensions {
-        let finds = std::mem::take(&mut all[dimension as usize]);
+    for (dimension, finds) in dimensions.into_iter().zip(all) {
         spots.extend(finds.spots(dimension));
     }
     spots.sort_by_key(|spot| spot.kind);

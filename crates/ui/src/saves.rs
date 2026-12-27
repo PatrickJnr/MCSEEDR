@@ -197,6 +197,7 @@ pub(super) struct Saves {
     pub(super) open: Option<Opened>,
     spots: Vec<Spot>,
     hunt: Job<[usize; 2], Vec<Spot>>,
+    early: Arc<Mutex<Option<Vec<Spot>>>>,
     quit: Arc<AtomicBool>,
     words: String,
     spot_pages: usize,
@@ -210,6 +211,7 @@ impl Saves {
     pub(super) fn leave(&mut self) {
         self.quit.store(true, Ordering::Relaxed);
         self.hunt.stop();
+        self.early = Arc::default();
         self.spots.clear();
         self.open = None;
     }
@@ -248,8 +250,16 @@ impl Saves {
         self.spots.clear();
         self.spot_pages = 1;
         let quit = self.quit.clone();
-        self.hunt
-            .run(ctx, move |tell| Ok(places::find(&path, &quit, tell)));
+        self.early = Arc::default();
+        let early = self.early.clone();
+        self.hunt.run(ctx, move |tell| {
+            Ok(places::find(&path, &quit, &|steps, spots| {
+                if spots.is_some() {
+                    *early.lock().unwrap_or_else(PoisonError::into_inner) = spots;
+                }
+                tell(steps);
+            }))
+        });
     }
 
     pub(super) fn recall(&mut self) {
@@ -478,6 +488,15 @@ impl McseedrApp {
     }
 
     pub(super) fn poll_saves(&mut self, ctx: &egui::Context) {
+        let early = self
+            .saves
+            .early
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(spots) = early {
+            self.saves.spots = spots;
+        }
         if let Some(found) = self.saves.hunt.poll() {
             self.saves.spots = found.unwrap_or_default();
         }
@@ -721,9 +740,10 @@ impl McseedrApp {
             if btn("Stop").icon(icons::X).small().clicked(ui) {
                 self.saves.quit.store(true, Ordering::Relaxed);
             }
-            return;
-        }
-        if self.saves.quit.load(Ordering::Relaxed) {
+            if self.saves.spots.is_empty() {
+                return;
+            }
+        } else if self.saves.quit.load(Ordering::Relaxed) {
             note(ui, "You stopped the search, so places can be missing.");
         }
         let spots = &self.saves.spots;

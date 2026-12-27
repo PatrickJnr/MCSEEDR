@@ -100,6 +100,7 @@ fn numbers(data: &[i64], kinds: usize, count: usize, least: u32) -> impl Fn(usiz
 }
 
 const MOST_WORDS: usize = 8;
+const LEAST_GAP: i32 = 6;
 
 fn stand_in(registry: &BlockRegistry, name: &str) -> BlockState {
     let path = name.rsplit([':', '/']).next().unwrap_or(name);
@@ -429,6 +430,29 @@ impl Java263Generator {
         }
     }
 
+    fn underside(&self, chunk: &ProtoChunk, [x, z]: [i32; 2], top: i32) -> Option<i32> {
+        let registry = &self.data.registries.blocks;
+        let alone = self.saved.as_ref().is_some_and(|saved| saved.alone);
+        let sea = self.generator.settings.sea_level;
+        let floor = if alone { self.min_y } else { sea };
+        let mut bottom = top;
+        let mut gap = 0;
+        for y in (floor.max(self.min_y)..top).rev() {
+            let state = chunk.get_block(x, y, z);
+            let flags = registry.flags(state);
+            let open = flags.is_air() || !(flags.has_fluid() || whole(registry, state));
+            if open {
+                gap += 1;
+            } else if gap >= LEAST_GAP.max(top - bottom + 1) {
+                break;
+            } else {
+                bottom = y;
+                gap = 0;
+            }
+        }
+        (gap >= LEAST_GAP.max(top - bottom + 1)).then_some(bottom)
+    }
+
     fn look(
         &self,
         chunk: &mut ProtoChunk,
@@ -446,6 +470,7 @@ impl Java263Generator {
             snow: false,
         };
         let mut hanging = false;
+        let mut afloat = i32::MAX;
         for y in (self.min_y..=chunk.height_at(HeightmapKind::WorldSurface, x, z)).rev() {
             let state = chunk.get_block(x, y, z);
             let flags = registry.flags(state);
@@ -466,9 +491,27 @@ impl Java263Generator {
                 hanging = false;
             } else if whole(registry, state) {
                 let trunk = look.crown.is_some() && kinds.logs.contains(state);
+                let built = soil.is_some_and(|soil| !soil.contains(state));
+                let firm = !built && !(soil.is_none() && trunk);
+                if firm && y < afloat && self.dimension != Dimension::End {
+                    let bottom = self.underside(chunk, [x, z], y);
+                    afloat = bottom.unwrap_or(i32::MAX);
+                    if bottom.is_some() {
+                        look.water = None;
+                        look.snow = false;
+                    }
+                }
                 match soil {
-                    Some(soil) if !soil.contains(state) => found.push(([x, y, z], state)),
+                    Some(_) if built || y >= afloat => found.push(([x, y, z], state)),
                     None if trunk => {}
+                    None if y >= afloat => {
+                        let body = Crown {
+                            block: state,
+                            bottom: y,
+                            top: y + 1,
+                        };
+                        look.crown.get_or_insert(body).bottom = afloat;
+                    }
                     _ => {
                         look.ground = Some((y, state));
                         break;
@@ -825,6 +868,10 @@ mod tests {
         home.set_block(8, floor, 8, sign);
         home.set_block(9, floor, 9, block("red_bed"));
         home.set_block(10, floor, 9, block("diamond_block"));
+        for at in 0..16 * 16 * 3 {
+            let [x, y, z] = [at % 16, 200 + at / 256, at / 16 % 16];
+            chunks[3].set_block(x, y, z, block("stone"));
+        }
 
         let world = fresh("mcseedr-save");
         let folder = world.join("dimensions/minecraft/overworld/region");
@@ -860,7 +907,8 @@ mod tests {
             assert_eq!(wrong.count(), 0);
             let level = own.surface_heights.iter().zip(&saved.surface_heights);
             let level = level.filter(|(own, saved)| own == saved).count();
-            assert!(level >= 256 - 64 - 8, "{level} columns");
+            let lifted = [x, z] == [1, 1];
+            assert!(lifted || level >= 256 - 64 - 8, "{level} columns");
             let roof = [x, z] == [0, 0];
             assert!(!roof || saved.surface_y(6, 6) == Some(floor + 4));
             assert_eq!(saved.biome_quarts, own.biome_quarts);
@@ -897,6 +945,18 @@ mod tests {
                 }
             }
             assert!(total > 0 && close * 10 > total * 8, "{close} of {total}");
+            let mut parts = tile.boxes.iter();
+            let afloat = parts.any(|part| part.low[1] >= 200.0 && part.high[1] <= 203.0);
+            assert!(afloat, "no floating stone at step {step}");
+            let under = tile.column(20 / step, 20 / step).ground.unwrap();
+            assert!(under.top < 190.0, "a wall of {} at step {step}", under.top);
+        }
+        for step in [8, 16] {
+            let tile = reader.far_tile(0, 0, 32, step).unwrap();
+            let column = tile.column(16 / step, 16 / step);
+            let cover = column.cover.unwrap();
+            assert_eq!([cover.bottom, cover.top], [200.0, 203.0], "step {step}");
+            assert!(column.ground.unwrap().top < 190.0);
         }
 
         let alone = make("another seed").with_saved(&world, true);

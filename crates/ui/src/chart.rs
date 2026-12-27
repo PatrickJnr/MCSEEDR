@@ -349,6 +349,22 @@ fn draw_label(painter: &Painter, at: Pos2, text: &str) {
     );
 }
 
+pub(super) fn thin(marks: Vec<Mark>, flat: bool, apart: impl Fn(&Mark) -> f64) -> Vec<Mark> {
+    let mut taken = HashSet::new();
+    let mut kept: Vec<Mark> = marks
+        .into_iter()
+        .rev()
+        .filter(|mark| {
+            let level = apart(mark).max(1.0).log2().ceil();
+            let cell = |at: f64| (at / level.exp2()).floor() as i64;
+            let place = [mark.x, mark.y.filter(|_| !flat).unwrap_or(0.0), mark.z].map(cell);
+            !matches!(mark.look, Look::Spot(_)) || taken.insert((level as i64, place))
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
 fn draw_camera(painter: &Painter, at: Pos2, ahead: [f64; 3]) {
     let flat = vec2(ahead[0] as f32, ahead[2] as f32);
     let dir = if flat.length() < 0.01 {
@@ -579,8 +595,7 @@ impl McseedrApp {
         } else {
             Vec::new()
         };
-        let marks: Vec<(Mark, Pos2)> = self
-            .marks(sites)
+        let marks: Vec<(Mark, Pos2)> = thin(self.marks(sites), true, |_| view.scale * 18.0)
             .into_iter()
             .map(|mark| {
                 let at = view.to_screen(rect, mark.x, mark.z);
@@ -787,7 +802,7 @@ impl McseedrApp {
             Vec::new()
         };
         let mut label = None;
-        for mark in self.marks(found) {
+        for mark in thin(self.marks(found), true, |_| view.scale * 14.0) {
             let at = view.to_screen(rect, mark.x, mark.z);
             if rect.contains(at) {
                 self.chart.draw_mark(&painter, &mark, at, 11.0);

@@ -1101,7 +1101,7 @@ fn block(id: &'static str, [x, y, z]: [i32; 3], more: Vec<(&'static str, T)>) ->
 
 fn found_in(world: &Path) -> Vec<(places::Kind, String, String, Dimension, [i32; 3])> {
     let steps = std::cell::Cell::new([0, 0]);
-    let spots = places::find(world, &AtomicBool::new(false), &|now| steps.set(now));
+    let spots = places::find(world, &AtomicBool::new(false), &|now, _| steps.set(now));
     assert_eq!(steps.get()[0], steps.get()[1]);
     let parts = |spot: places::Spot| (spot.kind, spot.name, spot.detail, spot.dimension, spot.at);
     spots.into_iter().map(parts).collect()

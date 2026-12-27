@@ -45,8 +45,8 @@
 - Fly, walk, orbit and isometric camera, a map, a small map, and a slider that cuts the world open.
 - Search for structures, biomes and, in every Java version, for whole seeds. Compare two seeds, save places.
 - Open your own Minecraft worlds: choose or drop the folder or its `level.dat`, or let MCSEEDR find them in the folders of Minecraft, Prism Launcher, Modrinth App, CurseForge, ATLauncher, GDLauncher, FTB App and Minecraft for Windows. The seed, the version and the spawn come from the save, also from worlds since 26.1, which keep the seed in a second file. A summary says when the terrain cannot match, for example in a superflat world or with a data pack that changes the land. Nothing in the folder is changed.
-- Opened worlds show what is saved in them: buildings, changed land, and signs, banners, beds, chests and heads as they were placed, also far away. A switch shows the untouched world of the seed for comparison. Blocks of mods are drawn as similar ones and counted.
-- "Places in this world" lists buildings, signs, beds, portals, players and everything with a name, with a search and markers in the world and on the map.
+- Opened worlds show what is saved in them: buildings, changed land, and signs, banners, beds, chests and heads as they were placed, also far away. A switch shows the untouched world of the seed for comparison. Blocks of mods are drawn as similar ones and counted. Builds that float high in the air keep the gap below them.
+- "Places in this world" lists buildings, signs, beds, portals, players and everything with a name, with a search and markers in the world and on the map. Places appear while the files of a large world are still being read, and markers that would cover each other thin out until you come closer.
 - Mob gallery and a player view for skins and capes.
 - Pictures up to 8K, map export, transparent player pictures.
 - New logo, icons and lettering. The icons up to 48 pixels are drawn for their size, and both programs carry them.

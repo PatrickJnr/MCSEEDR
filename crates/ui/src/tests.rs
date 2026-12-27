@@ -418,3 +418,36 @@ fn crashes_are_written_down_and_the_log_stays_small() {
     assert!(text.contains("after the limit") && text.len() < 200);
     std::fs::remove_dir_all(&folder).unwrap();
 }
+
+#[test]
+fn crowded_markers_of_a_save_make_room_for_each_other() {
+    let mark = |look: Look, x: f64, y: f64| Mark {
+        look,
+        name: String::new(),
+        x,
+        y: Some(y),
+        z: 0.5,
+        found: false,
+        guess: false,
+    };
+    let sign = Look::Spot(SpotKind::Label);
+    let build = Look::Spot(SpotKind::Build);
+    let marks = || {
+        let signs = (0..40).map(|at| mark(sign, f64::from(at) * 0.5, 64.5));
+        let more = [mark(sign, 3.0, 90.5), mark(build, 3.0, 64.5)];
+        let places = (0..3).map(|_| mark(Look::Place, 3.0, 64.5));
+        signs.chain(more).chain(places).collect::<Vec<Mark>>()
+    };
+    let count = |marks: &[Mark], look: Look| marks.iter().filter(|mark| mark.look == look).count();
+    let shown = thin(marks(), false, |_| 8.0);
+    assert_eq!(
+        [sign, build, Look::Place].map(|look| count(&shown, look)),
+        [3, 1, 3]
+    );
+    let shown = thin(marks(), true, |_| 8.0);
+    assert_eq!(
+        [sign, build, Look::Place].map(|look| count(&shown, look)),
+        [2, 1, 3]
+    );
+    assert_eq!(count(&thin(marks(), false, |_| 0.1), sign), 20);
+}

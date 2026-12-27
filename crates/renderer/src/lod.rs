@@ -14,6 +14,7 @@ const CLEAR_WATER: f32 = 40.0;
 const RAVINE: f32 = 96.0;
 const SOIL: f32 = 4.0;
 const FULL_TREES: i32 = 16;
+const AFLOAT: f32 = 40.0;
 const SEAM: f32 = 0.004;
 const LIT: i32 = 4;
 const FACING_UP: usize = 4;
@@ -93,7 +94,9 @@ impl Solid {
 
     fn pair(column: &LodColumn, step: i32) -> [Option<Self>; 2] {
         match (column.ground, column.cover) {
-            (Some(ground), Some(cover)) if step >= FULL_TREES => {
+            (Some(ground), Some(cover))
+                if step >= FULL_TREES && cover.bottom - ground.top < AFLOAT =>
+            {
                 let tree = LodLayer {
                     core: ground.core,
                     bottom: ground.bottom,
@@ -672,24 +675,31 @@ mod tests {
 
     #[test]
     fn distant_trees_stand_on_the_ground() {
-        let grove = |x: i32, z: i32| LodColumn {
-            ground: layer(f32::NEG_INFINITY, 70.0, VoxelFluid::None),
-            cover: if (x, z) == (1, 1) {
-                layer(75.0, 80.0, VoxelFluid::None)
-            } else {
-                None
-            },
-            ..LodColumn::default()
+        let grove = |lift: f32| {
+            move |x: i32, z: i32| LodColumn {
+                ground: layer(f32::NEG_INFINITY, 70.0, VoxelFluid::None),
+                cover: if (x, z) == (1, 1) {
+                    layer(75.0 + lift, 80.0 + lift, VoxelFluid::None)
+                } else {
+                    None
+                },
+                ..LodColumn::default()
+            }
         };
-        let lowest = |step: i32| {
-            let mesh = mesh_lod_tile(&tile(16, step, grove));
+        let lowest = |step: i32, lift: f32| {
+            let mesh = mesh_lod_tile(&tile(16, step, grove(lift)));
             let tree = mesh.blocks.as_chunks::<4>().0.iter();
-            tree.filter(|corners| corners.iter().any(|corner| corner.position[1] == 80.0))
-                .flatten()
-                .map(|corner| corner.position[1])
-                .fold(f32::INFINITY, f32::min)
-                .round()
+            tree.filter(|corners| {
+                corners
+                    .iter()
+                    .any(|corner| corner.position[1] == 80.0 + lift)
+            })
+            .flatten()
+            .map(|corner| corner.position[1])
+            .fold(f32::INFINITY, f32::min)
+            .round()
         };
-        assert_eq!((lowest(2), lowest(FULL_TREES)), (75.0, 70.0));
+        assert_eq!((lowest(2, 0.0), lowest(FULL_TREES, 0.0)), (75.0, 70.0));
+        assert_eq!(lowest(FULL_TREES, 100.0), 175.0);
     }
 }
