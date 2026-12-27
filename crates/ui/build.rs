@@ -6,6 +6,11 @@ fn main() {
         resource.set_icon("../../assets/branding/icon/mcseedr-icon.ico");
         resource.set("FileDescription", "MCSEEDR World Explorer");
         resource.set("ProductName", "MCSEEDR");
+        resource.set("CompanyName", "GrimTech");
+        resource.set("LegalCopyright", "Copyright © 2026 MCSEEDR contributors");
+        resource.set("InternalName", "mcseedr-ui");
+        resource.set("OriginalFilename", "mcseedr-ui.exe");
+        resource.set_language(0x0809);
         if let Err(error) = resource.compile() {
             println!("cargo:warning=icon resource was not embedded: {error}");
         }
