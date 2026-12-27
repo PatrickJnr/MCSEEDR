@@ -339,6 +339,7 @@ pub struct UiSettings {
     pub water_surface_detail: f32,
     pub water_foam: f32,
     pub picture_lines: u32,
+    #[serde(rename = "sound_on")]
     pub sound: bool,
     pub sound_volume: f32,
     pub music_volume: f32,
@@ -407,7 +408,7 @@ impl Default for UiSettings {
             water_surface_detail: 1.0,
             water_foam: 1.0,
             picture_lines: 0,
-            sound: true,
+            sound: false,
             sound_volume: 0.7,
             music_volume: 0.5,
             best_times: BTreeMap::new(),
