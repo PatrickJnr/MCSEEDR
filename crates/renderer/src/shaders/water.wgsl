@@ -168,7 +168,7 @@ fn rapids(p: vec2<f32>, flow: vec2<f32>) -> f32 {
 
 @fragment
 fn fs_water(in: WaterSurface) -> @location(0) vec4<f32> {
-    let texel = select(sprite(in.uv), vec4<f32>(0.72), in.kind >= KIND_FAR);
+    let texel = clamp(select(sprite(in.uv), vec4<f32>(0.72), in.kind >= KIND_FAR), vec4<f32>(0.5), vec4<f32>(1.0));
     let p = world_xz(in.rel);
     let dx = dpdx(p);
     let dy = dpdy(p);
