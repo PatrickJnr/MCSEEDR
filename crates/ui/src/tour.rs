@@ -257,6 +257,7 @@ impl McseedrApp {
     }
 
     fn advance_burst(&mut self, burst: &Burst) {
+        self.scene_clock = self.scene_clock.filter(|_| !burst.rush);
         self.scene_clock = self.scene_clock.map(|clock| clock + burst.seconds);
         self.prefs.chunk_animation = burst.swaps;
         let mut pose = self.rig.now();

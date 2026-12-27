@@ -31,6 +31,7 @@ const KEEP_CHUNKS: i32 = 3;
 const READY_CHUNKS: i32 = 2;
 const CHUNK_STEP: f64 = 20.0;
 const MESH_STEP: f64 = 40.0;
+const BARE_STEP: f64 = 8.0;
 const REPLAN_BLOCKS: f64 = 8.0;
 const STAY: f64 = 1.08;
 
@@ -427,12 +428,14 @@ struct FarTile {
 struct FarPlan<'a> {
     tiles: &'a mut FxHashMap<Far, FarTile>,
     before: &'a FxHashSet<Far>,
+    over: FxHashSet<Far>,
     meshes: &'a FxHashMap<At, ChunkMesh>,
     view: StreamView,
     range: f64,
     stamp: u64,
     draw: Vec<Far>,
     want: Vec<Far>,
+    bare: Vec<Far>,
     loaded: usize,
     total: usize,
 }
@@ -442,6 +445,18 @@ fn children((level, x, z): Far) -> [Far; 4] {
         let index = index as i64;
         (level - 1, x * 2 + index % 2, z * 2 + index / 2)
     })
+}
+
+fn ancestors(tiles: &FxHashSet<Far>) -> FxHashSet<Far> {
+    let mut over = FxHashSet::default();
+    for (level, x, z) in tiles {
+        for up in 1..=FAR_TOP - level {
+            if !over.insert((level + up, x >> up, z >> up)) {
+                break;
+            }
+        }
+    }
+    over
 }
 
 fn far_group((level, x, z): Far) -> Far {
@@ -458,7 +473,30 @@ fn far_box((level, x, z): Far) -> ([f64; 2], f64) {
     ([x as f64 * size, z as f64 * size], size)
 }
 
-impl FarPlan<'_> {
+impl<'a> FarPlan<'a> {
+    fn new(
+        tiles: &'a mut FxHashMap<Far, FarTile>,
+        before: &'a FxHashSet<Far>,
+        meshes: &'a FxHashMap<At, ChunkMesh>,
+        view: StreamView,
+        stamp: u64,
+    ) -> Self {
+        Self {
+            tiles,
+            before,
+            over: ancestors(before),
+            meshes,
+            view,
+            range: f64::from(view.far_range.unwrap_or(0)),
+            stamp,
+            draw: Vec::new(),
+            want: Vec::new(),
+            bare: Vec::new(),
+            loaded: 0,
+            total: 0,
+        }
+    }
+
     fn gaps(&self, tile: Far, from: [f64; 2]) -> [f64; 2] {
         let (corner, size) = far_box(tile);
         std::array::from_fn(|axis| {
@@ -506,10 +544,7 @@ impl FarPlan<'_> {
     }
 
     fn was_finer(&self, tile: Far) -> bool {
-        tile.0 > 0
-            && children(tile)
-                .into_iter()
-                .any(|child| self.before.contains(&child) || self.was_finer(child))
+        self.over.contains(&tile)
     }
 
     fn has_chunks(&self, (level, x, z): Far) -> bool {
@@ -530,16 +565,17 @@ impl FarPlan<'_> {
         if !self.visible(tile) {
             return true;
         }
-        let start = self.draw.len();
+        let [start, bare] = [self.draw.len(), self.bare.len()];
         if self.splits(tile) {
             let mut whole = true;
             for child in children(tile) {
                 whole &= self.cover(child);
             }
-            if whole {
+            if whole || self.was_finer(tile) {
                 return true;
             }
             if self.loaded(tile) {
+                self.bare.truncate(bare);
                 self.draw.truncate(start);
                 self.draw.push(tile);
                 return true;
@@ -556,11 +592,16 @@ impl FarPlan<'_> {
             return true;
         }
         self.want.push(tile);
-        self.finer(tile, 2)
+        let covered = self.finer(tile, 2);
+        if !covered {
+            self.bare.push(tile);
+        }
+        covered
     }
 
     fn finer(&mut self, tile: Far, depth: u8) -> bool {
-        if tile.0 == 0 || depth == 0 {
+        let kept = self.was_finer(tile);
+        if tile.0 == 0 || depth == 0 && !kept {
             return false;
         }
         let start = self.draw.len();
@@ -570,7 +611,7 @@ impl FarPlan<'_> {
             }
             if self.loaded(child) {
                 self.draw.push(child);
-            } else if !self.finer(child, depth - 1) {
+            } else if !self.finer(child, depth.saturating_sub(1)) && !kept {
                 self.draw.truncate(start);
                 return false;
             }
@@ -854,19 +895,9 @@ impl Streamer {
     }
 
     fn plan_far(&mut self, view: &StreamView, look: Look, tasks: &mut Vec<Task>) {
-        let range = f64::from(view.far_range.unwrap_or(0));
-        let mut plan = FarPlan {
-            tiles: &mut self.far,
-            before: &self.far_drawn,
-            meshes: &self.meshes,
-            view: *view,
-            range,
-            stamp: self.stamp,
-            draw: Vec::new(),
-            want: Vec::new(),
-            loaded: 0,
-            total: 0,
-        };
+        let before = &self.far_drawn;
+        let mut plan = FarPlan::new(&mut self.far, before, &self.meshes, *view, self.stamp);
+        let range = plan.range;
         if view.far_range.is_some() {
             let span = (FAR_CELLS << FAR_TOP) as f64;
             let edge = |value: f64| (value / span).floor() as i64;
@@ -876,17 +907,19 @@ impl Streamer {
                 }
             }
         }
-        let (draw, want) = (plan.draw, plan.want);
+        let (draw, want, bare) = (plan.draw, plan.want, plan.bare);
         (self.status.far_loaded, self.status.far_total) = (plan.loaded, plan.total);
+        let bare: FxHashSet<Far> = bare.into_iter().collect();
         for tile in want {
             if self.failed.contains(&Job::Far(tile)) {
                 self.status.far_loaded += 1;
                 continue;
             }
             let (corner, size) = far_box(far_group(tile));
+            let urgency = if bare.contains(&tile) { BARE_STEP } else { 1.0 };
             tasks.push(Task {
                 job: Job::Far(tile),
-                rank: view.rank(f64::from(1u32 << tile.0), corner, size),
+                rank: view.rank(f64::from(1u32 << tile.0), corner, size) / urgency,
                 look,
                 near: None,
             });
@@ -1080,18 +1113,16 @@ mod tests {
     }
 
     fn plan(tiles: &mut FxHashMap<Far, FarTile>, view: StreamView) -> (Vec<Far>, Vec<Far>, usize) {
-        let mut plan = FarPlan {
-            tiles,
-            before: &FxHashSet::default(),
-            meshes: &FxHashMap::default(),
-            view,
-            range: 4000.0,
-            stamp: 1,
-            draw: Vec::new(),
-            want: Vec::new(),
-            loaded: 0,
-            total: 0,
-        };
+        plan_after(&FxHashSet::default(), tiles, view)
+    }
+
+    fn plan_after(
+        before: &FxHashSet<Far>,
+        tiles: &mut FxHashMap<Far, FarTile>,
+        view: StreamView,
+    ) -> (Vec<Far>, Vec<Far>, usize) {
+        let meshes = FxHashMap::default();
+        let mut plan = FarPlan::new(tiles, before, &meshes, view, 1);
         for index in 0..4 {
             plan.cover((FAR_TOP, index % 2 - 1, index / 2 - 1));
         }
@@ -1186,6 +1217,35 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_tile_at_the_edge_does_not_coarsen_the_land_nearby() {
+        let mut tiles = FxHashMap::default();
+        let mut before = FxHashSet::default();
+        for step in 0..60 {
+            let view = view(ChunkPos::new(step * 2, 0), 6, Some(4000));
+            loop {
+                let (drawn, wanted, _) = plan_after(&before, &mut tiles, view);
+                let (now, over) = (FxHashSet::from_iter(drawn), ancestors(&before));
+                let meshes = FxHashMap::default();
+                let rules = FarPlan::new(&mut tiles, &before, &meshes, view, 1);
+                let coarser = |tile: &&Far| over.contains(*tile) && rules.splits(**tile);
+                assert_eq!(now.iter().find(coarser), None, "{step}");
+                let above = ancestors(&now);
+                for tile in &before {
+                    let up = |up: u8| (tile.0 + up, tile.1 >> up, tile.2 >> up);
+                    let covered = (0..=FAR_TOP - tile.0).any(|by| now.contains(&up(by)));
+                    let away = far_box(*tile).0[0] < view.eye[0] - 3000.0;
+                    assert!(covered || above.contains(tile) || away, "{step} {tile:?}");
+                }
+                before = now;
+                if step > 0 || wanted.is_empty() {
+                    break;
+                }
+                load(&mut tiles, &wanted);
+            }
+        }
+    }
+
+    #[test]
     fn exact_land_stays_until_the_chunks_in_its_place_are_ready() {
         let tile = (NEAR_LEVEL, 0, 0);
         let exact: FxHashSet<Far> = children(tile).into_iter().flat_map(children).collect();
@@ -1193,18 +1253,8 @@ mod tests {
         load(&mut tiles, &[tile]);
         load(&mut tiles, &exact.iter().copied().collect::<Vec<_>>());
         let mut drawn = |before: &FxHashSet<Far>, meshes: &FxHashMap<At, ChunkMesh>| {
-            let mut plan = FarPlan {
-                tiles: &mut tiles,
-                before,
-                meshes,
-                view: view(ChunkPos::new(0, 0), 16, Some(4000)),
-                range: 4000.0,
-                stamp: 1,
-                draw: Vec::new(),
-                want: Vec::new(),
-                loaded: 0,
-                total: 0,
-            };
+            let view = view(ChunkPos::new(0, 0), 16, Some(4000));
+            let mut plan = FarPlan::new(&mut tiles, before, meshes, view, 1);
             assert!(plan.cover(tile));
             plan.draw.into_iter().collect::<FxHashSet<Far>>()
         };

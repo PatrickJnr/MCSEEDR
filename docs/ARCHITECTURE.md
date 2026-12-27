@@ -56,7 +56,7 @@ A stream can be longer than the ring of neighbours is wide. A tile therefore end
 
 A surface chunk runs the terrain steps of the game only near the surface, which is cheaper than a whole chunk. The chunks are cached, because neighbouring tiles share them. `crust.rs` fills everything that no daylight reaches with stone, so that the mesher drops it.
 
-When tiles change, `gpu/swap.rs` fades the old ones into the new ones. Every pixel shows exactly one of the two during that time, so no holes appear. A tile only turns coarser a little farther out than it turned finer, which keeps it from flipping back and forth. Block-exact land stays until the chunks that take its place are meshed.
+When tiles change, `gpu/swap.rs` fades the old ones into the new ones. Every pixel shows exactly one of the two during that time, so no holes appear. A tile only turns coarser a little farther out than it turned finer, which keeps it from flipping back and forth. Block-exact land stays until the chunks that take its place are meshed. Land that is already drawn never falls back to a coarser tile because a neighbour is missing: the gap at the far edge stays open, and its tile goes to the front of the queue.
 
 In the End, columns of up to 8 blocks use the grid of the game itself, so the far ground is the real one for about 2 km. The game's own features add the rest:
 
