@@ -93,19 +93,13 @@ impl SamplerContext {
     /// Takes a scratch buffer of exactly `len` floats (contents unspecified).
     #[inline]
     pub fn acquire(&mut self, len: usize) -> Vec<f32> {
-        // Prefer a buffer that is already long enough (no reallocation, no zeroing).
-        let pick = self
-            .pool
-            .iter()
-            .rposition(|v| v.len() >= len)
-            .or(if self.pool.is_empty() {
-                None
-            } else {
-                Some(self.pool.len() - 1)
-            });
-        match pick.map(|i| self.pool.swap_remove(i)) {
-            Some(mut v) => {
-                v.resize(len, 0.0);
+        // Only a buffer of about this size: a long one cut short has to be filled with zeros again
+        // before its next long use, and every buffer would end up as long as the longest.
+        let fits = |v: &Vec<f32>| v.len() >= len && v.capacity() <= len * 2;
+        match self.pool.iter().rposition(fits) {
+            Some(i) => {
+                let mut v = self.pool.swap_remove(i);
+                v.truncate(len);
                 v
             }
             None => vec![0.0; len],
@@ -114,7 +108,10 @@ impl SamplerContext {
 
     #[inline]
     pub fn release(&mut self, buf: Vec<f32>) {
-        if self.pool.len() < POOL_LIMIT && buf.capacity() > 0 {
+        if buf.capacity() > 0 {
+            if self.pool.len() >= POOL_LIMIT {
+                self.pool.remove(0);
+            }
             self.pool.push(buf);
         }
     }
