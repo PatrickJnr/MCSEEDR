@@ -37,7 +37,7 @@ fn main() {
         resource.set("FileDescription", "MCSEEDR Setup");
         resource.set("ProductName", "MCSEEDR");
         resource.set("CompanyName", "GrimTech");
-        resource.set("LegalCopyright", "Copyright © 2026 MCSEEDR contributors");
+        resource.set("LegalCopyright", "Copyright © 2026 Patrick Jr. and MCSEEDR contributors");
         resource.set("InternalName", "mcseedr-setup");
         resource.set("OriginalFilename", "mcseedr-setup.exe");
         resource.set_language(0x0809);
