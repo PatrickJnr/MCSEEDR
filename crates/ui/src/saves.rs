@@ -79,7 +79,7 @@ fn mark_of(spot: &Spot) -> Mark {
 }
 
 fn kept_path() -> PathBuf {
-    saved_seeds::default_user_dir().join("worlds.json")
+    default_user_dir().join("worlds.json")
 }
 
 fn as_saved(world: &World) -> Option<SavedSeed> {

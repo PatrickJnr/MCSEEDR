@@ -1,11 +1,8 @@
-use mcseedr_core::paths::replace_file;
+use mcseedr_core::paths::{default_user_dir, write_text};
 use mcseedr_core::{Dimension, Edition};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SavedSeed {
@@ -27,36 +24,6 @@ struct SavedSeedsFile {
 pub struct SavedSeeds {
     pub path: PathBuf,
     pub entries: Vec<SavedSeed>,
-}
-
-pub fn default_user_dir() -> PathBuf {
-    if let Some(value) = std::env::var_os("MCSEEDR_USER_DIR")
-        && !value.is_empty()
-    {
-        return PathBuf::from(value);
-    }
-    if cfg!(target_os = "windows")
-        && let Some(local) = std::env::var_os("LOCALAPPDATA")
-    {
-        return PathBuf::from(local).join("MCSEEDR");
-    }
-    if cfg!(target_os = "macos")
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        return PathBuf::from(home)
-            .join("Library")
-            .join("Application Support")
-            .join("MCSEEDR");
-    }
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
-        && !xdg.is_empty()
-    {
-        return PathBuf::from(xdg).join("mcseedr");
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        return PathBuf::from(home).join(".config").join("mcseedr");
-    }
-    std::env::temp_dir().join("mcseedr")
 }
 
 pub fn default_saved_seeds_path() -> PathBuf {
@@ -87,20 +54,7 @@ pub fn export_slug(value: &str) -> String {
 
 pub fn write_whole(path: &Path, content: &impl Serialize) -> Result<(), String> {
     let text = serde_json::to_string_pretty(content).map_err(|err| err.to_string())?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty());
-    if let Some(parent) = parent {
-        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
-    }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = path.with_file_name(format!(".{name}.{}.{counter}.tmp", std::process::id()));
-    let written = fs::write(&temp, text).and_then(|()| replace_file(&temp, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    written.map_err(|err| err.to_string())
+    write_text(path, &text).map_err(|err| err.to_string())
 }
 
 fn write_saved_seeds(path: &Path, entries: &[SavedSeed]) -> Result<(), String> {

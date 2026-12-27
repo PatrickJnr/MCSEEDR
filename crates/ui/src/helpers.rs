@@ -55,7 +55,7 @@ fn tell_trouble(trouble: &str, details: &str) {
 }
 
 fn crash_log_path() -> PathBuf {
-    saved_seeds::default_user_dir().join("crash.log")
+    default_user_dir().join("crash.log")
 }
 
 pub(super) fn log_crash(path: &Path, thread: &str, details: &str) -> std::io::Result<()> {
@@ -566,38 +566,4 @@ pub(super) fn write_picture(size: [u32; 2], rgba: &[u8], path: &Path) -> Result<
     writer
         .write_image_data(&rgb)
         .map_err(|err| format!("writing PNG data: {err}"))
-}
-
-pub(super) fn decode_picture(bytes: &[u8]) -> Option<egui::ColorImage> {
-    const LARGEST_PICTURE: usize = 64 << 20;
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
-        .read_info()
-        .ok()?;
-    let size = reader.output_buffer_size()?;
-    if size > LARGEST_PICTURE {
-        return None;
-    }
-    let mut buffer = vec![0u8; size];
-    let info = reader.next_frame(&mut buffer).ok()?;
-    let size = [info.width as usize, info.height as usize];
-    let data = &buffer[..info.buffer_size()];
-    match info.color_type {
-        png::ColorType::Rgba => Some(egui::ColorImage::from_rgba_unmultiplied(size, data)),
-        png::ColorType::Rgb => Some(egui::ColorImage::from_rgb(size, data)),
-        _ => None,
-    }
-}
-
-pub(super) fn load_icon() -> Option<Arc<egui::IconData>> {
-    let bytes = include_bytes!("../../../assets/branding/icon/mcseedr-icon-small-256.png");
-    let image = decode_picture(bytes)?;
-    let [width, height] = image.resolution().map(|side| side as u32);
-    let pixels = image.pixels().iter();
-    Some(Arc::new(egui::IconData {
-        rgba: pixels
-            .flat_map(|pixel| pixel.to_srgba_unmultiplied())
-            .collect(),
-        width,
-        height,
-    }))
 }

@@ -2370,6 +2370,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcseedr-setup"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui-phosphor",
+ "mcseedr-core",
+ "png",
+ "semver",
+ "serde",
+ "serde_json",
+ "wgpu",
+ "winresource",
+]
+
+[[package]]
 name = "mcseedr-ui"
 version = "0.1.0"
 dependencies = [

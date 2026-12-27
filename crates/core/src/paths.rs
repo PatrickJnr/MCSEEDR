@@ -1,4 +1,7 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn default_cache_dir() -> PathBuf {
     if let Some(value) = std::env::var_os("MCSEEDR_CACHE_DIR")
@@ -33,6 +36,53 @@ pub fn default_cache_dir() -> PathBuf {
         return PathBuf::from(home).join(".cache").join("mcseedr");
     }
     PathBuf::from("cache")
+}
+
+pub fn default_user_dir() -> PathBuf {
+    if let Some(value) = std::env::var_os("MCSEEDR_USER_DIR")
+        && !value.is_empty()
+    {
+        return PathBuf::from(value);
+    }
+    if cfg!(target_os = "windows")
+        && let Some(local) = std::env::var_os("LOCALAPPDATA")
+    {
+        return PathBuf::from(local).join("MCSEEDR");
+    }
+    if cfg!(target_os = "macos")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("MCSEEDR");
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("mcseedr");
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join(".config").join("mcseedr");
+    }
+    std::env::temp_dir().join("mcseedr")
+}
+
+pub fn write_text(path: &Path, text: &str) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    if let Some(parent) = parent {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = path.with_file_name(format!(".{name}.{}.{counter}.tmp", std::process::id()));
+    let written = std::fs::write(&temp, text).and_then(|()| replace_file(&temp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    written
 }
 
 #[cfg(windows)]

@@ -547,7 +547,7 @@ impl McseedrApp {
                     self.updates.fetch.run(ctx, move |_| plan.fetch());
                 }
                 None if btn("Download page").primary().clicked(ui) => {
-                    let page = format!("{}/download/", telemetry::WEBSITE);
+                    let page = format!("{}/download/", WEBSITE);
                     ctx.open_url(egui::OpenUrl::new_tab(page));
                 }
                 _ => {}
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn the_installer_stays_away_from_the_user_data() {
-        let user = saved_seeds::default_user_dir();
+        let user = default_user_dir();
         assert!(!user.ends_with(PACKAGE));
         let script = include_str!("../../../tools/package-windows.ps1");
         assert!(script.contains(&format!("'{PACKAGE}'")));

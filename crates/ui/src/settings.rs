@@ -593,17 +593,14 @@ impl McseedrApp {
         });
         note(
             ui,
-            format!(
-                "Both are off until you switch them on. {}",
-                telemetry::YOUNG
-            ),
+            format!("Both are off until you switch them on. {}", YOUNG),
         );
         note(ui, "This is sent while the first one is on:");
-        facts(ui, &telemetry::SENT);
-        ui.add(egui::Label::new(bold(telemetry::NEVER_SENT, 11.5)).wrap());
+        facts(ui, &SENT);
+        ui.add(egui::Label::new(bold(NEVER_SENT, 11.5)).wrap());
         note(ui, "This is what the server does with it:");
-        facts(ui, &telemetry::STORED);
-        note(ui, telemetry::STOPPING);
+        facts(ui, &STORED);
+        note(ui, STOPPING);
         if !self.prefs.install_id.is_empty() {
             let id = RichText::new(&self.prefs.install_id).monospace().size(11.5);
             ui.label("Your ID");
@@ -627,22 +624,13 @@ impl McseedrApp {
             .icon(icons::ARROW_SQUARE_OUT)
             .tip("The same facts on the website");
         if page.small().clicked(ui) {
-            let page = format!("{}/privacy/", telemetry::WEBSITE);
+            let page = format!("{}/privacy/", WEBSITE);
             ctx.open_url(egui::OpenUrl::new_tab(page));
         }
 
         section(ui, "Discord status");
         let width = ui.available_width();
-        let options = [
-            (PresenceMode::Off, "Off", "Discord shows nothing"),
-            (PresenceMode::HideSeed, "Hide seed", "Exploring a world"),
-            (
-                PresenceMode::ShowSeed,
-                "Show seed",
-                "Exploring seed 2013921",
-            ),
-        ];
-        segments(ui, &options, &mut self.prefs.discord, Some(width));
+        segments(ui, &DISCORD, &mut self.prefs.discord, Some(width));
         note(ui, self.prefs.discord.promise());
         note(ui, NEVER_SHOWN);
         note(

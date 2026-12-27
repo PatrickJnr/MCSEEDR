@@ -25,6 +25,8 @@ Nothing is downloaded before the click, and there is no mode that installs by it
 
 An installed copy and a portable copy never touch each other's folder. They share settings and saved seeds.
 
+The setup has a window of its own in the colours of the app. It says which version is installed and whether it installs, updates, repairs or goes back to an older one, and closes a running MCSEEDR after saying so. It asks two things, usage statistics and Discord status. Both are off until the user switches them on, and a later run shows what was chosen before. `MCSEEDR-windows-x64-setup.exe --silent` installs without a window and without questions, which leaves both off.
+
 ## What stays
 
 | Place | Content | During an update |

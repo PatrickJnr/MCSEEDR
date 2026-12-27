@@ -14,6 +14,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/saves` | Reads the saves of Minecraft: seed, version, spawn, world type, chunks and places. Finds the worlds on this computer. Never writes. |
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
+| `crates/setup` | The window of the Windows setup. |
 
 `vendor/chunker-data` and `vendor/chunker-worldgen` are copies of the chunker crates 0.3.3 with support for 20 older versions added. `native/dxc` holds the shader compiler that ships with the Windows build.
 
@@ -132,7 +133,7 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 
 MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for updates (`updates.rs`, described in [UPDATES.md](UPDATES.md)). Two more connections exist, both off by default:
 
-**Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants at the top of the file. The privacy page of the website has the same ones, so change both or neither.
+**Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants in `consent.rs`, which the setup shows as well. The privacy page of the website has the same ones, so change both or neither.
 
 **Discord status** (`presence.rs`). It writes to the pipe of the Discord app on the same computer: no bot, no login, no token, no network, and no party, invite or join fields, because MCSEEDR is a single player program. It is off by default because it shows other people what somebody is looking at, and a seed can belong to a private world.
 
@@ -156,6 +157,10 @@ The ID of the application, the keys of the pictures, the links and the labels of
 A choice about privacy holds for every open window: each one looks every two seconds whether the settings file has changed and takes over the Discord status, the statistics and the ID.
 
 The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is MIT licensed, had its last release in December 2026, has no unsafe code and opens nothing but the local pipe. It has no async runtime and no TLS, brings `uuid` 0.8, `getrandom` 0.2 and `serde_repr` along, and makes the program about 30 KB larger. `discord-presence` is heavier, `filthy-rich` needs an async runtime, and `discord-sdk` had its last release in 2024.
+
+**Setup** (`crates/setup`). A small egui window around the setup that Velopack makes. `build.rs` puts the file named in `MCSEEDR_PAYLOAD` into the program, and `tools/package-windows.ps1` sets that variable. Without it the crate still builds, but such a setup only says that it carries no program. The window takes `theme.rs`, `widgets.rs` and `consent.rs` from `crates/ui`, so colours, buttons and sentences are the same in both. It runs Velopack's setup with `--silent`, waits, and then writes the two choices about statistics and Discord into `ui-settings.json`, where all other settings stay as they are. Any word on the command line goes to Velopack's setup without a window, and so does everything on a computer where the window cannot open.
+
+The programs carry the C runtime (`.cargo/config.toml`), because a fresh Windows does not have it. The packaging script stops if one of them asks for it again.
 
 ## Tools
 

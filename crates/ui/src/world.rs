@@ -65,7 +65,7 @@ fn watch_settings(ctx: egui::Context) -> mpsc::Receiver<()> {
 }
 
 fn session_path() -> PathBuf {
-    saved_seeds::default_user_dir().join("session.json")
+    default_user_dir().join("session.json")
 }
 
 pub(super) fn same_world(a: &SavedSeed, b: &SavedSeed) -> bool {

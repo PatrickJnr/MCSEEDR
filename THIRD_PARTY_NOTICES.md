@@ -644,7 +644,7 @@ exception to the GPL from your modified version.
 
 ## Velopack
 
-The Windows setup, the small starter `MCSEEDR.exe` and `Update.exe` come from [Velopack](https://github.com/velopack/velopack) 1.2.161 and are packed as its tool `vpk` provides them. The app also links the crate `velopack`. Licence:
+The program inside the Windows setup that puts the files in place, the small starter `MCSEEDR.exe` and `Update.exe` come from [Velopack](https://github.com/velopack/velopack) 1.2.161 and are packed as its tool `vpk` provides them. The app also links the crate `velopack`. Licence:
 
 ```text
 Copyright © 2021 Caelan Sayler

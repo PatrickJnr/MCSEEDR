@@ -42,6 +42,11 @@ foreach ($file in $files) {
     if (-not (Test-Path $file)) { throw "missing package input $file" }
     Copy-Item $file $stage
 }
+foreach ($name in 'mcseedr-ui.exe', 'mcseedr.exe') {
+    if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage/$name")) -match 'VCRUNTIME\d+\.dll') {
+        throw "$name needs the Visual C++ runtime, which a fresh Windows does not have"
+    }
+}
 $program = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage/mcseedr-ui.exe"))
 if (-not $program.Contains('https://github.com/PatrickJnr/MCSEEDR/releases')) {
     throw 'mcseedr-ui.exe does not look for updates in the official place'
@@ -82,7 +87,18 @@ foreach ($asset in $assets | Where-Object { $_.Version -eq $version }) {
     Copy-Item $package $upload
 }
 Copy-Item "$releases/releases.win.json" $upload
-Move-Item "$releases/GrimTech.MCSEEDR-win-Setup.exe" "$upload/MCSEEDR-windows-x64-setup.exe"
+$carried = "$releases/GrimTech.MCSEEDR-win-Setup.exe"
+$env:MCSEEDR_PAYLOAD = $carried
+try {
+    cargo build --release -p mcseedr-setup
+    if ($LASTEXITCODE -ne 0) { throw 'cargo build --release -p mcseedr-setup failed' }
+} finally {
+    $env:MCSEEDR_PAYLOAD = $null
+}
+$setup = "$upload/MCSEEDR-windows-x64-setup.exe"
+Copy-Item 'target/release/mcseedr-setup.exe' $setup
+if ((Get-Item $setup).Length -le (Get-Item $carried).Length) { throw 'the setup does not carry the program' }
+Remove-Item $carried
 $portable = "$upload/MCSEEDR-windows-x64-portable.zip"
 Move-Item "$releases/GrimTech.MCSEEDR-win-Portable.zip" $portable
 

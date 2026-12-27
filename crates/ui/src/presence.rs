@@ -24,29 +24,6 @@ const PACE: Pace = Pace {
     retry: Duration::from_secs(5),
 };
 const GOODBYE: Duration = Duration::from_millis(300);
-const OFF: &str = "Others see nothing, and MCSEEDR does not contact Discord.";
-const HIDE_SEED: &str = "Others see what you are doing (for example: Exploring a world), the dimension, whether it is the 3D view or the map, and how long this world has been open. They do not see the seed or the biome.";
-const SHOW_SEED: &str = "Others also see the number of the seed and the biome around you (for example: Exploring seed 2013921, Cherry Grove, Overworld).";
-pub(super) const NEVER_SHOWN: &str = "Never shown: your position, the text you typed as a seed, the seeds of worlds that you opened from a folder, names and files. MCSEEDR only talks to the Discord app on your own computer, and the status ends when you close MCSEEDR. It is separate from the usage statistics: neither switches the other on.";
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub enum PresenceMode {
-    #[default]
-    Off,
-    HideSeed,
-    ShowSeed,
-}
-
-impl PresenceMode {
-    pub(super) fn promise(self) -> &'static str {
-        match self {
-            Self::Off => OFF,
-            Self::HideSeed => HIDE_SEED,
-            Self::ShowSeed => SHOW_SEED,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct Pace {
     settle: Duration,
@@ -305,7 +282,7 @@ impl Line {
     fn open() -> Self {
         let (orders, queue) = mpsc::channel();
         let (leaving, gone) = mpsc::channel();
-        let turn = saved_seeds::default_user_dir().join("discord.lock");
+        let turn = default_user_dir().join("discord.lock");
         thread::spawn(move || {
             Profile::new(DiscordIpcClient::new(APPLICATION), turn, PACE).follow(&queue);
             let _ = leaving.send(());
@@ -657,7 +634,7 @@ mod tests {
             BUTTONS.map(|(_, url)| url),
             [format!("{SITE}download/"), SITE.to_string()]
         );
-        assert!(SITE.starts_with(telemetry::WEBSITE));
+        assert!(SITE.starts_with(WEBSITE));
         assert!(
             BUTTONS
                 .iter()

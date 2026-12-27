@@ -1,6 +1,5 @@
 use super::*;
 use mcseedr_core::{LINK_LIMIT, LINK_REACH, LINK_SCHEME, SeedLink, is_link};
-use saved_seeds::default_user_dir;
 use std::ffi::OsString;
 use std::fs::File;
 
