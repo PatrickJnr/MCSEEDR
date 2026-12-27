@@ -185,8 +185,9 @@ mod tests {
         for (cx, cz) in [(92, -105), (107, -131), (-44, -191), (117, -121)] {
             let far = generator.far_chunks(i64::from(cx), i64::from(cz)).unwrap();
             let near = generator.decorated_area(cx, cz, TILE);
+            let again = generator.far_chunks(i64::from(cx), i64::from(cz)).unwrap();
             let (mut seen, mut wrong) = (0, 0);
-            for (at, chunk) in far.iter().enumerate() {
+            for (at, chunk) in far.iter().enumerate().chain(again.iter().enumerate()) {
                 let [x, z] = [at as i32 % SIDE, at as i32 / SIDE];
                 if ![x, z].iter().all(|at| (1..=TILE).contains(at)) {
                     continue;

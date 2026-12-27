@@ -1294,8 +1294,8 @@ impl Java263Data {
             fluids: Arc::new(fluids),
             starts: StartCache::new(spec.min_y, spec.height),
             sights: StartCache::new(spec.min_y, spec.height).without(hidden),
-            terrain: TerrainCache::default(),
-            crusts: TerrainCache::default(),
+            terrain: TerrainCache::holding(TERRAIN_CACHE_CELLS),
+            crusts: TerrainCache::holding(CRUST_CACHE_CELLS),
             canopies: (0..self.biomes.len()).map(|_| OnceLock::new()).collect(),
             landmarks: OnceLock::new(),
             veins: OnceLock::new(),
@@ -1864,6 +1864,7 @@ pub struct SurfaceTile {
 }
 
 const TERRAIN_CACHE_CELLS: usize = 1024;
+const CRUST_CACHE_CELLS: usize = 3072;
 
 fn between_cells(density: &Df) -> Option<&Df> {
     match &**density {
@@ -1887,16 +1888,29 @@ struct TerrainCell {
     terrain: OnceLock<ProtoChunk>,
 }
 
-#[derive(Default)]
 struct TerrainCells {
+    limit: usize,
     by_chunk: HashMap<(i32, i32), Arc<TerrainCell>>,
     oldest_first: VecDeque<(i32, i32)>,
 }
 
-#[derive(Default)]
 struct TerrainCache(Mutex<TerrainCells>);
 
 impl TerrainCache {
+    fn holding(limit: usize) -> Self {
+        Self(Mutex::new(TerrainCells {
+            limit,
+            by_chunk: HashMap::new(),
+            oldest_first: VecDeque::new(),
+        }))
+    }
+
+    fn known(&self, cx0: i32, cz0: i32, side: i32) -> Vec<Option<Arc<TerrainCell>>> {
+        let cells = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let places = (cz0..cz0 + side).flat_map(|cz| (cx0..cx0 + side).map(move |cx| (cx, cz)));
+        places.map(|at| cells.by_chunk.get(&at).cloned()).collect()
+    }
+
     fn area(&self, cx0: i32, cz0: i32, side: i32) -> Vec<Arc<TerrainCell>> {
         let mut guard = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let cells = &mut *guard;
@@ -1910,7 +1924,7 @@ impl TerrainCache {
                 area.push(cell.clone());
             }
         }
-        while cells.oldest_first.len() > TERRAIN_CACHE_CELLS
+        while cells.oldest_first.len() > cells.limit
             && let Some(oldest) = cells.oldest_first.pop_front()
         {
             cells.by_chunk.remove(&oldest);
@@ -2407,30 +2421,42 @@ impl Java263Generator {
 
     fn built_area(&self, detail: Detail, cx0: i32, cz0: i32, size: i32) -> Vec<ProtoChunk> {
         let side = size + 6;
-        let cache = match detail {
-            Detail::Surface => &self.crusts,
-            _ => &self.terrain,
+        let (cache, other) = match detail {
+            Detail::Surface => (&self.crusts, &self.terrain),
+            _ => (&self.terrain, &self.crusts),
         };
         let cells = cache.area(cx0 - 3, cz0 - 3, side);
-        let cell = |x: i32, z: i32| &cells[((z + 3) * side + x + 3) as usize];
+        let others = other.known(cx0 - 3, cz0 - 3, side);
+        let place = |x: i32, z: i32| ((z + 3) * side + x + 3) as usize;
+        let cell = |x: i32, z: i32| &cells[place(x, z)];
+        let twin = |x: i32, z: i32| others[place(x, z)].as_deref();
+        let whole = |x: i32, z: i32| match detail {
+            Detail::Surface => twin(x, z).and_then(|twin| twin.terrain.get()),
+            _ => None,
+        };
         let terrain = |x: i32, z: i32| {
             cell(x, z).terrain.get_or_init(|| {
                 self.build_proto(detail, cx0 + x, cz0 + z, |dx, dz| {
                     let (x, z) = (x + dx, z + dz);
                     cell(x, z).biomes.get_or_init(|| {
-                        self.generator
-                            .resolve_biomes(cx0 + x, cz0 + z, self.min_y, self.height)
+                        let known = twin(x, z).and_then(|twin| twin.biomes.get()).cloned();
+                        known.unwrap_or_else(|| {
+                            self.generator
+                                .resolve_biomes(cx0 + x, cz0 + z, self.min_y, self.height)
+                        })
                     })
                 })
             })
         };
         let positions = || (-2..size + 2).flat_map(|z| (-2..size + 2).map(move |x| (x, z)));
         for (x, z) in positions() {
-            if !cell(x, z).claimed.swap(true, Ordering::Relaxed) {
+            if whole(x, z).is_none() && !cell(x, z).claimed.swap(true, Ordering::Relaxed) {
                 terrain(x, z);
             }
         }
-        positions().map(|(x, z)| terrain(x, z).clone()).collect()
+        positions()
+            .map(|(x, z)| whole(x, z).unwrap_or_else(|| terrain(x, z)).clone())
+            .collect()
     }
 
     fn deciding_chunks(&self, cx0: i32, cz0: i32, size: i32) -> BTreeSet<(i32, i32)> {

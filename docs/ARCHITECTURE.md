@@ -54,7 +54,7 @@ A stream can be longer than the ring of neighbours is wide. A tile therefore end
 | up to 4 km | 8 and 16 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | Real pieces in blocks of 2 and 4 |
 | up to 32 km | 32 to 256 | The same rules, sampled once per column | A patch of the biome's real trees, repeated | None |
 
-A surface chunk runs the terrain steps of the game only near the surface, which is cheaper than a whole chunk. The chunks are cached, because neighbouring tiles share them. `crust.rs` fills everything that no daylight reaches with stone, so that the mesher drops it.
+A surface chunk runs the terrain steps of the game only near the surface, which is cheaper than a whole chunk. The chunks are cached, because neighbouring tiles share them. Land that already exists as a whole chunk is taken from there, and biomes are shared both ways. `crust.rs` fills everything that no daylight reaches with stone, so that the mesher drops it.
 
 When tiles change, `gpu/swap.rs` fades the old ones into the new ones. Every pixel shows exactly one of the two during that time, so no holes appear. A tile only turns coarser a little farther out than it turned finer, which keeps it from flipping back and forth. Block-exact land stays until the chunks that take its place are meshed. Land that is already drawn never falls back to a coarser tile because a neighbour is missing: the gap at the far edge stays open, and its tile goes to the front of the queue. After a jump there is no land yet, so coarser tiles stand in first. Close to the camera they have cells of 8 blocks, farther out larger ones, and never cells so large for their distance that the land turns into slabs.
 
