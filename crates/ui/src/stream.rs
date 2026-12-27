@@ -32,6 +32,8 @@ const READY_CHUNKS: i32 = 2;
 const CHUNK_STEP: f64 = 20.0;
 const MESH_STEP: f64 = 40.0;
 const BARE_STEP: f64 = 8.0;
+const STAND_IN: u8 = 3;
+const COARSER: f64 = 4.0;
 const REPLAN_BLOCKS: f64 = 8.0;
 const STAY: f64 = 1.08;
 
@@ -525,13 +527,22 @@ impl<'a> FarPlan<'a> {
         if level <= NEAR_LEVEL && self.under_chunks(tile, middle) {
             return self.was_finer(tile) && !self.has_chunks(tile);
         }
-        let [x, z] = self.gaps(tile, [self.view.eye[0], self.view.eye[2]]);
-        let above = (self.view.eye[1] - 80.0).max(0.0) * 0.7;
         let split = children(tile)
             .iter()
             .any(|child| self.before.contains(child));
         let reach = self.view.far_detail * if split { STAY } else { 1.0 };
-        x.hypot(z).hypot(above) < reach * f64::from(1u32 << level)
+        self.distance(tile) < reach * f64::from(1u32 << level)
+    }
+
+    fn distance(&self, tile: Far) -> f64 {
+        let [x, z] = self.gaps(tile, [self.view.eye[0], self.view.eye[2]]);
+        let above = (self.view.eye[1] - 80.0).max(0.0) * 0.7;
+        x.hypot(z).hypot(above)
+    }
+
+    fn stands_in(&self, tile: Far) -> bool {
+        let reach = self.view.far_detail * f64::from(1u32 << tile.0) / COARSER;
+        tile.0 <= STAND_IN || self.distance(tile) >= reach || self.before.contains(&tile)
     }
 
     fn under_chunks(&self, tile: Far, middle: [f64; 2]) -> bool {
@@ -574,13 +585,18 @@ impl<'a> FarPlan<'a> {
             if whole || self.was_finer(tile) {
                 return true;
             }
+            if !self.stands_in(tile) {
+                return false;
+            }
             if self.loaded(tile) {
                 self.bare.truncate(bare);
                 self.draw.truncate(start);
                 self.draw.push(tile);
                 return true;
             }
-            if tile.0.is_multiple_of(2) {
+            if tile.0 >= STAND_IN && tile.0 % 2 == STAND_IN % 2 {
+                self.bare.truncate(bare);
+                self.bare.push(tile);
                 self.want.push(tile);
             }
             return false;
@@ -1182,9 +1198,11 @@ mod tests {
         let here = view(ChunkPos::new(0, 0), 4, Some(4000));
         let (drawn, wanted, total) = plan(&mut tiles, here);
         assert!(drawn.is_empty() && wanted.len() > total);
-        assert!(wanted.iter().any(|tile| tile.0 == FAR_TOP));
-
-        let coarse: Vec<Far> = wanted.iter().copied().filter(|tile| tile.0 == 6).collect();
+        let (none, meshes) = (FxHashSet::default(), FxHashMap::default());
+        let rules = FarPlan::new(&mut tiles, &none, &meshes, here, 1);
+        assert!(wanted.iter().all(|tile| rules.stands_in(*tile)));
+        assert!(!rules.stands_in((FAR_TOP, 0, 0)));
+        let coarse: Vec<Far> = wanted.iter().copied().filter(|tile| tile.0 == 5).collect();
         load(&mut tiles, &coarse);
         let (drawn, wanted, _) = plan(&mut tiles, here);
         assert!(drawn.iter().all(|tile| coarse.contains(tile)) && !drawn.is_empty());

@@ -20,7 +20,7 @@
 - The animals that the game adds to new chunks, from sheep to striders with their riders: the same kinds in the same places, with the young, colours and gear of each version.
 - Sheep, cats and other animals of villages in Java 1.18.2 to 1.21.1 have different colours, not all the same.
 - The landscape of the seed continues for up to 32 km. Around the loaded chunks its trees, villages and other buildings stand where the game puts them, also on the map. In the End so do chorus plants, small islands and the obsidian pillars. In the Nether it shows the real caves, lava seas, forests and fortresses for 768 blocks.
-- Land that already shows every block keeps doing so until the real chunks are ready, instead of turning into large blocks for a moment. The view also no longer drops to huge flat slabs when new land appears at its far edge during a flight. The nearest chunks load first, and the next ones are made ahead of time.
+- Land that already shows every block keeps doing so until the real chunks are ready, instead of turning into large blocks for a moment. The view also no longer drops to huge flat slabs when new land appears at its far edge during a flight, and after a jump to a new place a simple version of the land shows first. The nearest chunks load first, and the next ones are made ahead of time.
 - Chunks are cached on disk, up to 2 GB.
 
 ### Picture

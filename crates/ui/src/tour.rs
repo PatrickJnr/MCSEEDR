@@ -300,8 +300,9 @@ impl McseedrApp {
             .as_ref()
             .is_some_and(|textures| textures.clips_pending());
         let shown = shown && !baking && !self.gallery.busy() && !self.saves.busy();
-        let rush = tour.taken > 0 && shot.burst.as_ref().is_some_and(|burst| burst.rush);
-        let ready = rush || waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
+        let rush = shot.burst.as_ref().is_some_and(|burst| burst.rush);
+        let started = self.assets_ready() && !self.pending_load && self.world_active;
+        let ready = started && (rush || waited > 0.3 && shown);
         let late = waited > SETTLE_TIMEOUT_SECS;
         if !ready && !late || !tour.script.is_empty() {
             tour.settled_at = None;
