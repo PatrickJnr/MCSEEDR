@@ -329,7 +329,12 @@ impl<'a> Btn<'a> {
             state.fg_stroke = egui::Stroke::new(1.0, text);
         }
         let alone = self.text.is_empty();
-        ui.spacing_mut().button_padding = egui::vec2(if alone { 0.0 } else { 10.0 }, 0.0);
+        let padding = match alone {
+            true => 0.0,
+            false if self.width > 0.0 => 4.0,
+            false => 10.0,
+        };
+        ui.spacing_mut().button_padding = egui::vec2(padding, 0.0);
         ui.spacing_mut().interact_size.y = height;
         let icon = RichText::new(self.icon).size(glyph);
         let text = RichText::new(self.text).size(size);
