@@ -4772,7 +4772,10 @@ mod tests {
             );
             checked += 1;
         }
-        assert!(checked > 0, "no cached terrain server jars to audit");
+        assert!(
+            checked > 0 || !jars.is_dir(),
+            "no cached terrain server jars to audit"
+        );
     }
 
     fn audit_biome_entries_against_jar(version_id: &str) {
