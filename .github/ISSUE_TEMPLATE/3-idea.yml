@@ -1,0 +1,11 @@
+name: An idea
+description: Something MCSEEDR should be able to do.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to do?
+      description: Describe what you want to reach. How it could look is welcome too, but less important.
+    validations:
+      required: true

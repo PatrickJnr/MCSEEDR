@@ -1,0 +1,41 @@
+name: The world differs from the game
+description: Terrain, a structure, a plant or a mob is not where or how Minecraft has it.
+labels: [accuracy]
+body:
+  - type: markdown
+    attributes:
+      value: The [list of known differences](https://github.com/PatrickJnr/MCSEEDR/blob/main/docs/ACCURACY.md) may already name it.
+  - type: input
+    id: seed
+    attributes:
+      label: Seed
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Minecraft version
+      placeholder: Java 26.3
+    validations:
+      required: true
+  - type: input
+    id: place
+    attributes:
+      label: Coordinates and dimension
+      placeholder: 1734 76 -2072, Overworld
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: What is different?
+      description: A picture from the game next to one from MCSEEDR is ideal. Use a new world without mods or data packs.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Version of MCSEEDR
+      description: It is in Settings, under About.
+    validations:
+      required: true

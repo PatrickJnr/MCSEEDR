@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and answers
+    url: https://mcseedr.grimtech.co.uk/
+    about: What MCSEEDR can do, what it stores and what it sends.
+  - name: Security problem
+    url: https://github.com/PatrickJnr/MCSEEDR/security/policy
+    about: Please report these in private, not as an issue.

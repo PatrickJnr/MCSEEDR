@@ -125,6 +125,6 @@ When there is a new version, MCSEEDR says so and installs it after one click. It
 
 ## More
 
-[Website](https://mcseedr.grimtech.co.uk/) · [Architecture](docs/ARCHITECTURE.md) · [Accuracy](docs/ACCURACY.md) · [Development](docs/DEVELOPMENT.md) · [Changes](CHANGELOG.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[Website](https://mcseedr.grimtech.co.uk/) · [Architecture](docs/ARCHITECTURE.md) · [Accuracy](docs/ACCURACY.md) · [Development](docs/DEVELOPMENT.md) · [Changes](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
 
 MCSEEDR is made by Patrick Jr. and published under the [MIT licence](LICENSE). It contains no Minecraft files. Minecraft is a trademark of Mojang Synergies AB. This project is not affiliated with Mojang or Microsoft.

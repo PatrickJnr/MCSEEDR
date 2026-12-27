@@ -1,0 +1,32 @@
+name: Something does not work
+description: A crash, a freeze, a wrong picture or a button that does nothing.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you see, and what did you expect? Pictures help a lot.
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Version of MCSEEDR
+      description: It is in Settings, under About.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: computer
+    attributes:
+      label: System and graphics card
+      placeholder: Windows 11, GeForce RTX 3060
+    validations:
+      required: true
+  - type: input
+    id: world
+    attributes:
+      label: Seed, Minecraft version and coordinates
+      description: Only if it happens in one place. The button with the chain copies all of it as a link.
+      placeholder: dasboot, Java 26.3, 1734 76 -2072
