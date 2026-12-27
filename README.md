@@ -23,7 +23,7 @@ MCSEEDR shows what a Minecraft seed really looks like, without starting the game
   </tr>
   <tr>
     <td><img src="docs/images/night.jpg" alt="The mountain village at night, lit by torches and lava"></td>
-    <td><img src="docs/images/nether.jpg" alt="A lava lake in the Nether"></td>
+    <td><img src="docs/images/nether.jpg" alt="A warped forest beside a lava lake in the Nether"></td>
   </tr>
   <tr>
     <td><img src="docs/images/end.jpg" alt="An End city with its ship"></td>
