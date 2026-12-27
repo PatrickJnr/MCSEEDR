@@ -28,6 +28,9 @@ const NEAR_LEVEL: u8 = 2;
 const GROUP_LEVEL: u8 = 3;
 const ALL_SIDES: u8 = 0x3F;
 const KEEP_CHUNKS: i32 = 3;
+const READY_CHUNKS: i32 = 2;
+const CHUNK_STEP: f64 = 20.0;
+const MESH_STEP: f64 = 40.0;
 const REPLAN_BLOCKS: f64 = 8.0;
 const STAY: f64 = 1.08;
 
@@ -424,6 +427,7 @@ struct FarTile {
 struct FarPlan<'a> {
     tiles: &'a mut FxHashMap<Far, FarTile>,
     before: &'a FxHashSet<Far>,
+    meshes: &'a FxHashMap<At, ChunkMesh>,
     view: StreamView,
     range: f64,
     stamp: u64,
@@ -481,7 +485,7 @@ impl FarPlan<'_> {
             return true;
         }
         if level <= NEAR_LEVEL && self.under_chunks(tile, middle) {
-            return false;
+            return self.was_finer(tile) && !self.has_chunks(tile);
         }
         let [x, z] = self.gaps(tile, [self.view.eye[0], self.view.eye[2]]);
         let above = (self.view.eye[1] - 80.0).max(0.0) * 0.7;
@@ -499,6 +503,20 @@ impl FarPlan<'_> {
             from.abs().max((from + size).abs())
         });
         x.hypot(z) <= f64::from(self.view.radius) * 16.0
+    }
+
+    fn was_finer(&self, tile: Far) -> bool {
+        tile.0 > 0
+            && children(tile)
+                .into_iter()
+                .any(|child| self.before.contains(&child) || self.was_finer(child))
+    }
+
+    fn has_chunks(&self, (level, x, z): Far) -> bool {
+        let across = (FAR_CELLS / 16) << level;
+        let mut places =
+            (0..across * across).map(|at| (x * across + at % across, z * across + at / across));
+        places.all(|at| self.meshes.contains_key(&at))
     }
 
     fn loaded(&mut self, tile: Far) -> bool {
@@ -760,10 +778,33 @@ impl Streamer {
         self.drawn = Arc::new(near.chain(far).collect());
     }
 
+    fn ask(
+        &self,
+        at: At,
+        view: &StreamView,
+        look: Look,
+        asked: &mut FxHashSet<At>,
+        tasks: &mut Vec<Task>,
+    ) -> bool {
+        let tile = (at.0.div_euclid(2), at.1.div_euclid(2));
+        let job = Job::Chunks(tile.0, tile.1);
+        if self.failed.contains(&job) {
+            return false;
+        }
+        if asked.insert(tile) {
+            let corner = [tile.0 as f64 * 32.0, tile.1 as f64 * 32.0];
+            tasks.push(Task {
+                job,
+                rank: view.rank(CHUNK_STEP, corner, 32.0),
+                look,
+                near: None,
+            });
+        }
+        true
+    }
+
     fn plan_near(&mut self, view: &StreamView, look: Look, tasks: &mut Vec<Task>) {
-        const CHUNK_STEP: f64 = 3.0;
-        const MESH_STEP: f64 = 6.0;
-        let reach = i64::from(view.radius);
+        let reach = i64::from(view.radius + READY_CHUNKS);
         let mut asked = FxHashSet::default();
         (self.status.near_loaded, self.status.near_total) = (0, 0);
         for at in (-reach..=reach)
@@ -771,6 +812,9 @@ impl Streamer {
             .map(|(x, z)| (view.center.x + x, view.center.z + z))
         {
             if !view.holds(at, view.radius) {
+                if view.holds(at, view.radius + READY_CHUNKS) && !self.chunks.contains_key(&at) {
+                    self.ask(at, view, look, &mut asked, tasks);
+                }
                 continue;
             }
             self.status.near_total += 1;
@@ -792,19 +836,8 @@ impl Streamer {
                 let index = index as i64;
                 let at = (at.0 + index % 3 - 1, at.1 + index / 3 - 1);
                 let chunk = self.chunks.get(&at).cloned();
-                let tile = (at.0.div_euclid(2), at.1.div_euclid(2));
-                let job = Job::Chunks(tile.0, tile.1);
-                if chunk.is_none() && !self.failed.contains(&job) {
+                if chunk.is_none() && self.ask(at, view, look, &mut asked, tasks) {
                     ready = false;
-                    if asked.insert(tile) {
-                        let corner = [tile.0 as f64 * 32.0, tile.1 as f64 * 32.0];
-                        tasks.push(Task {
-                            job,
-                            rank: view.rank(CHUNK_STEP, corner, 32.0),
-                            look,
-                            near: None,
-                        });
-                    }
                 }
                 chunk
             });
@@ -825,6 +858,7 @@ impl Streamer {
         let mut plan = FarPlan {
             tiles: &mut self.far,
             before: &self.far_drawn,
+            meshes: &self.meshes,
             view: *view,
             range,
             stamp: self.stamp,
@@ -1049,6 +1083,7 @@ mod tests {
         let mut plan = FarPlan {
             tiles,
             before: &FxHashSet::default(),
+            meshes: &FxHashMap::default(),
             view,
             range: 4000.0,
             stamp: 1,
@@ -1148,6 +1183,50 @@ mod tests {
         assert!(!wanted.is_empty());
         let hole = area(&moved) / covered;
         assert!(hole > 0.97, "{hole}");
+    }
+
+    #[test]
+    fn exact_land_stays_until_the_chunks_in_its_place_are_ready() {
+        let tile = (NEAR_LEVEL, 0, 0);
+        let exact: FxHashSet<Far> = children(tile).into_iter().flat_map(children).collect();
+        let mut tiles = FxHashMap::default();
+        load(&mut tiles, &[tile]);
+        load(&mut tiles, &exact.iter().copied().collect::<Vec<_>>());
+        let mut drawn = |before: &FxHashSet<Far>, meshes: &FxHashMap<At, ChunkMesh>| {
+            let mut plan = FarPlan {
+                tiles: &mut tiles,
+                before,
+                meshes,
+                view: view(ChunkPos::new(0, 0), 16, Some(4000)),
+                range: 4000.0,
+                stamp: 1,
+                draw: Vec::new(),
+                want: Vec::new(),
+                loaded: 0,
+                total: 0,
+            };
+            assert!(plan.cover(tile));
+            plan.draw.into_iter().collect::<FxHashSet<Far>>()
+        };
+        let mut meshes = FxHashMap::default();
+        assert_eq!(
+            drawn(&FxHashSet::default(), &meshes),
+            [tile].into_iter().collect()
+        );
+        for at in (0..64).map(|at| (at % 8, at / 8)) {
+            assert_eq!(drawn(&exact, &meshes), exact);
+            let mesh = ChunkMesh {
+                mesh: Arc::default(),
+                look: Look {
+                    max_y: None,
+                    smooth_lighting: true,
+                    turn: 0,
+                },
+                roofs: Vec::new(),
+            };
+            meshes.insert(at, mesh);
+        }
+        assert_eq!(drawn(&exact, &meshes), [tile].into_iter().collect());
     }
 
     #[test]

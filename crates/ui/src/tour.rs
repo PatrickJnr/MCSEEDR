@@ -98,6 +98,7 @@ struct Burst {
     glide: [f64; 3],
     turn: [f64; 2],
     swaps: bool,
+    rush: bool,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -298,7 +299,8 @@ impl McseedrApp {
             .as_ref()
             .is_some_and(|textures| textures.clips_pending());
         let shown = shown && !baking && !self.gallery.busy() && !self.saves.busy();
-        let ready = waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
+        let rush = tour.taken > 0 && shot.burst.as_ref().is_some_and(|burst| burst.rush);
+        let ready = rush || waited > 0.3 && self.assets_ready() && !self.pending_load && shown;
         let late = waited > SETTLE_TIMEOUT_SECS;
         if !ready && !late || !tour.script.is_empty() {
             tour.settled_at = None;
