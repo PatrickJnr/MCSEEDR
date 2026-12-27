@@ -259,7 +259,7 @@ mod tests {
     #[test]
     fn structure_rows_for_seed_are_sorted_and_serializable() {
         let rows = structure_rows_for_saved_seed(
-            "1.21.4",
+            "1.17",
             "dasboot",
             Dimension::Overworld,
             [0.0, 0.0],
