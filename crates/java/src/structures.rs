@@ -1,10 +1,14 @@
 use crate::{Java263Generator, StructureLocation, structure_family_matches};
 use anyhow::{Result, bail};
+use chunker_worldgen::chunk::HeightmapKind;
 use chunker_worldgen::structure::StructureGenerator;
 use chunker_worldgen::structure::placement::PlacementKind;
 use mcseedr_core::StructureKind;
 use std::collections::HashSet;
 
+const CLEAR: i32 = 9;
+const SITE_REACH: i32 = 8;
+const GROUND_STEP: usize = 3;
 const REACH: f64 = 100_000_000.0;
 const MAX_RADIUS: f64 = 2_000_000.0;
 const MAX_CELLS: i64 = 2_500_000;
@@ -167,6 +171,77 @@ impl Java263Generator {
         self.search(kind, [center_x, center_z], ring, limit, true)
     }
 
+    pub fn structure_box(&self, kind: StructureKind, x: i64, z: i64) -> Option<[[i32; 3]; 2]> {
+        let structures = self.structures.as_ref()?;
+        let wanted = self.structures_of(structures, |path| structure_family_matches(kind, path));
+        let [cx, cz] = [x, z].map(|side| i32::try_from(side >> 4).ok());
+        let (cx, cz) = (cx?, cz?);
+        (0..=SITE_REACH).find_map(|ring| {
+            let side = -ring..=ring;
+            let spots = side
+                .clone()
+                .flat_map(|dz| side.clone().map(move |dx| (dx, dz)));
+            spots
+                .filter(|(dx, dz)| dx.abs().max(dz.abs()) == ring)
+                .find_map(|(dx, dz)| {
+                    let starts = self
+                        .starts
+                        .starts(structures, &self.generator, cx + dx, cz + dz);
+                    let start = starts.iter().find(|start| {
+                        let center = start.bbox.center();
+                        wanted.contains(&start.structure)
+                            && (i64::from(center.x), i64::from(center.z)) == (x, z)
+                    })?;
+                    let mut boxes = start.pieces.iter().map(|piece| *piece.bbox());
+                    let first = boxes.next()?;
+                    let all = boxes.fold(first, |mut all, piece| {
+                        all.encapsulate(&piece);
+                        all
+                    });
+                    Some([
+                        [all.min_x, all.min_y, all.min_z],
+                        [all.max_x, all.max_y, all.max_z],
+                    ])
+                })
+        })
+    }
+
+    pub fn stands_clear(&self, kind: StructureKind, [min, max]: [[i32; 3]; 2]) -> bool {
+        let settles = matches!(
+            kind,
+            StructureKind::DesertPyramid | StructureKind::JungleTemple
+        );
+        if !settles && kind != StructureKind::RuinedPortal {
+            return true;
+        }
+        let settings = &self.generator.settings.noise;
+        let line = |axis: usize| {
+            (min[axis]..max[axis])
+                .step_by(GROUND_STEP)
+                .chain([max[axis]])
+        };
+        let ground: Vec<i32> = line(2)
+            .flat_map(|z| line(0).map(move |x| (x, z)))
+            .filter_map(|(x, z)| {
+                let kind = Some(HeightmapKind::OceanFloorWg);
+                let noise = &self.generator.noise;
+                noise
+                    .iterate_column(x, z, settings.min_y, settings.height, kind, None)
+                    .0
+            })
+            .collect();
+        let Some(lowest) = ground.iter().min() else {
+            return true;
+        };
+        let top = if settles {
+            lowest + max[1] - min[1]
+        } else {
+            max[1]
+        };
+        let shown = ground.iter().filter(|ground| top - **ground >= CLEAR);
+        shown.count() * 3 >= ground.len() * 2
+    }
+
     pub fn find_structure_attempts(
         &self,
         kind: StructureKind,
@@ -284,6 +359,9 @@ mod tests {
                 .filter(|site| site.x.abs() < 900 && site.z.abs() < 900)
             {
                 compared += 1;
+                let [min, max] = generator.structure_box(kind, site.x, site.z).unwrap();
+                assert!(min[0] <= max[0] && min[2] <= max[2]);
+                assert!((i64::from(min[0]) - site.x).abs() < 200, "{site:?} {min:?}");
                 let same = listed
                     .iter()
                     .any(|other| (&other.id, other.x, other.z) == (&site.id, site.x, site.z));
