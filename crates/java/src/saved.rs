@@ -99,14 +99,16 @@ fn numbers(data: &[i64], kinds: usize, count: usize, least: u32) -> impl Fn(usiz
     }
 }
 
+const MOST_WORDS: usize = 8;
+
 fn stand_in(registry: &BlockRegistry, name: &str) -> BlockState {
     let path = name.rsplit([':', '/']).next().unwrap_or(name);
-    let find = |path: &str| registry.default_state(&Identifier::vanilla(path));
+    let find = |path: &str| registry.default_state(&Identifier::parse(path)?);
     if let Some((_, now)) = RENAMED.iter().find(|(old, _)| *old == path) {
         return find(now).unwrap_or_default();
     }
     let words: Vec<&str> = path.split('_').collect();
-    for from in 0..words.len() {
+    for from in words.len().saturating_sub(MOST_WORDS)..words.len() {
         let tail = match words[from..].join("_") {
             tail if from > 0 && tail == "bricks" => "stone_bricks".to_owned(),
             tail => tail,
@@ -928,5 +930,112 @@ mod tests {
         assert!(grounds(0).0 > 240);
         assert_eq!(grounds(4096), (0, 0));
         let _ = std::fs::remove_dir_all(&world);
+    }
+
+    #[test]
+    fn damaged_chunks_never_stop_the_app_when_data_is_present() {
+        let cache = default_cache_dir();
+        let jar = cache.join("26.3").join("server-26.3.jar");
+        if !jar.exists() {
+            return;
+        }
+        let version = McVersion::V26_3;
+        let data = Java263Data::open_version(&cache, version, Some(&jar), false, None).unwrap();
+        let seed = Seed::parse(Edition::Java, "dasboot").unwrap();
+        let maker = data.generator(seed, Dimension::Overworld).unwrap();
+        let mut chunk = maker.decorated_area(0, 0, 0).swap_remove(0);
+        chunk.status = ChunkStatus::Full;
+        let registry = &data.registries.blocks;
+        let floor = chunk.height_at(HeightmapKind::WorldSurface, 6, 6) + 1;
+        let kinds = [
+            ("oak_sign", "sign"),
+            ("white_banner", "banner"),
+            ("player_head", "skull"),
+            ("chest", "chest"),
+            ("red_bed", "bed"),
+            ("decorated_pot", "decorated_pot"),
+            ("lectern", "lectern"),
+        ];
+        let map = |entries: Vec<(&str, Tag)>| {
+            let mut map = Compound::new();
+            for (name, value) in entries {
+                map.insert(name, value);
+            }
+            map
+        };
+        let list = |items: Vec<Compound>| {
+            let mut list = List::new();
+            for item in items {
+                list.push(Tag::Compound(item));
+            }
+            Tag::List(list)
+        };
+        let text = |words: &str| Tag::String(words.into());
+        let mut parts = Vec::new();
+        for (at, (block, kind)) in (0..).zip(kinds) {
+            let state = registry.default_state(&Identifier::vanilla(block)).unwrap();
+            chunk.set_block(at * 2, floor, 6, state);
+            let words = map(vec![("text", text("Home")), ("color", text("red"))]);
+            let lines = map(vec![
+                ("messages", list(vec![words.clone(), words])),
+                ("color", text("lime")),
+            ]);
+            let pattern = map(vec![
+                ("pattern", text("minecraft:creeper")),
+                ("color", text("blue")),
+            ]);
+            parts.push(map(vec![
+                ("id", text(&format!("minecraft:{kind}"))),
+                ("x", Tag::Int(at * 2)),
+                ("y", Tag::Int(floor)),
+                ("z", Tag::Int(6)),
+                ("front_text", Tag::Compound(lines)),
+                ("patterns", list(vec![pattern])),
+                ("Text1", text("{\"text\":\"Old\"}")),
+            ]));
+        }
+        let mut tag = write_chunk(&chunk, &data.biomes, version.data_version(), 0);
+        tag.insert("block_entities", list(parts));
+        let whole = write_named("", &tag);
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut roll = |most: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % most as u64) as usize
+        };
+        let names: Vec<usize> = (0..whole.len() - 3)
+            .filter(|at| whole[*at..].starts_with(b"front_text"))
+            .collect();
+        let start = names[0].saturating_sub(200);
+        let chunks: Vec<_> = (0..1024)
+            .map(|index| {
+                let mut bytes = whole.clone();
+                for _ in 0..index % 7 {
+                    let from = if index % 2 == 0 { start } else { 0 };
+                    let at = from + roll(bytes.len() - from);
+                    bytes[at] = roll(256) as u8;
+                }
+                (index, 3, bytes)
+            })
+            .collect();
+        let world = fresh("mcseedr-damaged");
+        let folder = world.join("dimensions/minecraft/overworld/region");
+        write_region(&folder, [0, 0], &chunks);
+        let reader = data.generator(seed, Dimension::Overworld).unwrap();
+        let reader = reader.with_saved(&world, false);
+        let mut opened = 0;
+        for tile in 0..256 {
+            let tile = reader.saved_tile(tile % 16, tile / 16);
+            opened += tile.iter().flatten().count();
+        }
+        println!("{opened} of 1024 opened");
+        assert!((300..1024).contains(&opened), "{opened}");
+        reader.far_chunks(0, 0).unwrap();
+        for step in [2, 4, 8] {
+            reader.far_tile(0, 0, 32, step).unwrap();
+        }
+        std::fs::remove_dir_all(&world).unwrap();
     }
 }

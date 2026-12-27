@@ -768,6 +768,16 @@ fn hostile_files_end_in_an_error() {
     assert_eq!(parse(&named(77, &[])), Err(Fault::Kind(77)));
 }
 
+fn dice() -> impl FnMut(usize) -> usize {
+    let mut dice = 0x2545_f491_4f6c_dd1d_u64;
+    move |most| {
+        dice ^= dice << 13;
+        dice ^= dice >> 7;
+        dice ^= dice << 17;
+        (dice % most as u64) as usize
+    }
+}
+
 #[test]
 fn changed_bytes_never_cause_a_panic() {
     let files = [
@@ -779,13 +789,7 @@ fn changed_bytes_never_cause_a_panic() {
         plain(Order::Java, &settings(usual())),
         bedrock(bedrock_level([1, 21, 120])),
     ];
-    let mut dice = 0x2545_f491_4f6c_dd1d_u64;
-    let mut roll = |most: usize| {
-        dice ^= dice << 13;
-        dice ^= dice >> 7;
-        dice ^= dice << 17;
-        (dice % most as u64) as usize
-    };
+    let mut roll = dice();
     let mut opened = 0;
     for turn in 0..40_000 {
         let mut file = files[turn % files.len()].clone();
@@ -1103,6 +1107,24 @@ fn found_in(world: &Path) -> Vec<(places::Kind, String, String, Dimension, [i32;
     spots.into_iter().map(parts).collect()
 }
 
+fn damage_does_no_harm(world: &Path, region: &str) {
+    let path = world.join(region).join("r.0.0.mca");
+    let whole = fs::read(&path).unwrap();
+    let start = 2 * region::SECTOR as usize;
+    let used = whole.iter().rposition(|byte| *byte != 0).unwrap() + 1;
+    let mut roll = dice();
+    let mut found = 0;
+    for turn in 0..400 {
+        let mut file = whole.clone();
+        for _ in 0..=turn % 4 {
+            file[start + roll(used - start)] = roll(256) as u8;
+        }
+        fs::write(&path, file).unwrap();
+        found += found_in(world).len();
+    }
+    assert!(found > 400, "{found}");
+}
+
 #[test]
 fn places_that_players_made_are_found_in_a_new_world() {
     use places::Kind::{Bed, Build, Label, Named, Player, Portal};
@@ -1252,6 +1274,7 @@ fn places_that_players_made_are_found_in_a_new_world() {
     fs::write(home.join("region/r.0.0.mca"), vec![255; 20_000]).unwrap();
     fs::write(players.join("a.dat"), b"nothing").unwrap();
     assert_eq!(found_in(&world.0).len(), 6);
+    damage_does_no_harm(&world.0, "dimensions/minecraft/overworld/region");
 }
 
 #[test]
@@ -1309,4 +1332,5 @@ fn places_that_players_made_are_found_in_an_old_world() {
             (Bed, "Bed".to_string(), over, [20, 70, 20]),
         ]
     );
+    damage_does_no_harm(&world.0, "region");
 }
