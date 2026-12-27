@@ -632,6 +632,10 @@ impl McseedrApp {
         let width = ui.available_width();
         segments(ui, &DISCORD, &mut self.prefs.discord, Some(width));
         note(ui, self.prefs.discord.promise());
+        if let Some(answer) = self.presence.answer() {
+            note(ui, &answer);
+            ui.ctx().request_repaint_after(Duration::from_secs(1));
+        }
         note(ui, NEVER_SHOWN);
         note(
             ui,

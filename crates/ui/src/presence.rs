@@ -2,10 +2,11 @@ use super::*;
 use discord_rich_presence::activity::{
     Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps,
 };
-use discord_rich_presence::error::Error;
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use mpsc::RecvTimeoutError;
+use serde_json::Value;
 use std::fs::File;
+use std::sync::{Mutex, PoisonError};
 
 const APPLICATION: &str = "1586152807533256757";
 const WORLD_ART: &str = "island";
@@ -17,6 +18,7 @@ const BUTTONS: [(&str, &str); 2] = [
     ("Get MCSEEDR", "https://mcseedr.grimtech.co.uk/download/"),
     ("Website", SITE),
 ];
+const CLOSED: u32 = 2;
 const PACE: Pace = Pace {
     settle: Duration::from_secs(2),
     change: Duration::from_secs(15),
@@ -162,6 +164,49 @@ impl Status {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Answer {
+    #[default]
+    Waiting,
+    OtherWindow,
+    NoDiscord,
+    Refused(String),
+    Shown,
+}
+
+impl Answer {
+    fn read(opcode: u32, said: &Value) -> Self {
+        let closed = opcode == CLOSED;
+        if !closed && said["evt"] != "ERROR" {
+            return Self::Shown;
+        }
+        let reason = said["data"]["message"].as_str();
+        let reason = reason.or(said["message"].as_str());
+        Self::Refused(
+            reason
+                .unwrap_or("no reason given")
+                .chars()
+                .take(200)
+                .collect(),
+        )
+    }
+
+    fn words(&self) -> String {
+        match self {
+            Self::Waiting => "Asking Discord.".to_string(),
+            Self::OtherWindow => "Another MCSEEDR window is showing its status.".to_string(),
+            Self::NoDiscord => {
+                "Discord was not found. MCSEEDR keeps trying while Discord starts.".to_string()
+            }
+            Self::Refused(reason) => format!("Discord refused the status: {reason}"),
+            Self::Shown => "Discord has accepted the status. If your profile does not show it, \
+                            turn on activity sharing in Discord's settings, under Activity \
+                            Privacy, and check that you are not set to invisible."
+                .to_string(),
+        }
+    }
+}
+
 struct Order {
     status: Option<Status>,
     at_once: bool,
@@ -176,6 +221,7 @@ struct Profile<D> {
     shown: Option<Status>,
     change_at: Instant,
     refresh_at: Instant,
+    answer: Arc<Mutex<Answer>>,
 }
 
 impl<D: DiscordIpc> Profile<D> {
@@ -190,6 +236,7 @@ impl<D: DiscordIpc> Profile<D> {
             shown: None,
             change_at: now,
             refresh_at: now,
+            answer: Arc::default(),
         }
     }
 
@@ -208,21 +255,31 @@ impl<D: DiscordIpc> Profile<D> {
         at.saturating_duration_since(Instant::now())
     }
 
-    fn tell(&mut self, status: &Status) -> Result<(), Error> {
+    fn tell(&mut self, status: &Status) -> Answer {
         if self.held.is_none() {
-            let turn = self.take_turn().ok_or(Error::NotConnected)?;
-            self.discord.connect()?;
+            let Some(turn) = self.take_turn() else {
+                return Answer::OtherWindow;
+            };
+            if self.discord.connect().is_err() {
+                return Answer::NoDiscord;
+            }
             self.held = Some(turn);
         }
-        self.discord.set_activity(status.activity())?;
-        self.discord.recv()?;
-        Ok(())
+        let sent = self.discord.set_activity(status.activity());
+        sent.and_then(|()| self.discord.recv())
+            .map_or(Answer::NoDiscord, |(opcode, said)| {
+                Answer::read(opcode, &said)
+            })
+    }
+
+    fn note(&self, answer: Answer) {
+        *self.answer.lock().unwrap_or_else(PoisonError::into_inner) = answer;
     }
 
     fn show(&mut self, status: &Status) {
-        let told = self.tell(status).is_ok();
+        let answer = self.tell(status);
         let now = Instant::now();
-        if told {
+        if answer == Answer::Shown {
             self.wait = self.pace.retry;
             self.change_at = now + self.pace.change;
             self.refresh_at = now + self.pace.refresh;
@@ -232,6 +289,7 @@ impl<D: DiscordIpc> Profile<D> {
             self.change_at = now + self.wait;
             self.wait = (self.wait * 2).min(self.pace.refresh);
         }
+        self.note(answer);
     }
 
     fn hide(&mut self) {
@@ -266,7 +324,10 @@ impl<D: DiscordIpc> Profile<D> {
             match &wanted {
                 Some(status) if self.due(status).is_zero() => self.show(status),
                 Some(_) => {}
-                None => self.hide(),
+                None => {
+                    self.hide();
+                    self.note(Answer::Waiting);
+                }
             }
         }
         self.hide();
@@ -276,6 +337,7 @@ impl<D: DiscordIpc> Profile<D> {
 struct Line {
     orders: mpsc::Sender<Order>,
     gone: mpsc::Receiver<()>,
+    answer: Arc<Mutex<Answer>>,
 }
 
 impl Line {
@@ -283,11 +345,17 @@ impl Line {
         let (orders, queue) = mpsc::channel();
         let (leaving, gone) = mpsc::channel();
         let turn = default_user_dir().join("discord.lock");
+        let profile = Profile::new(DiscordIpcClient::new(APPLICATION), turn, PACE);
+        let answer = profile.answer.clone();
         thread::spawn(move || {
-            Profile::new(DiscordIpcClient::new(APPLICATION), turn, PACE).follow(&queue);
+            profile.follow(&queue);
             let _ = leaving.send(());
         });
-        Self { orders, gone }
+        Self {
+            orders,
+            gone,
+            answer,
+        }
     }
 }
 
@@ -339,6 +407,12 @@ impl Presence {
         }
     }
 
+    pub(super) fn answer(&self) -> Option<String> {
+        let line = self.line.as_ref()?;
+        let answer = line.answer.lock().unwrap_or_else(PoisonError::into_inner);
+        (self.mode != PresenceMode::Off).then(|| answer.words())
+    }
+
     fn ask(&mut self, mode: PresenceMode, status: Option<Status>) {
         let at_once = self.mode != mode;
         if !at_once && self.asked == status {
@@ -351,7 +425,7 @@ impl Presence {
     }
 
     pub(super) fn leave(&mut self) {
-        if let Some(Line { orders, gone }) = self.line.take() {
+        if let Some(Line { orders, gone, .. }) = self.line.take() {
             drop(orders);
             let _ = gone.recv_timeout(GOODBYE);
         }
@@ -403,7 +477,7 @@ impl McseedrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Value;
+    use discord_rich_presence::error::Error;
 
     const ALL: [(Doing, &str, bool); 13] = [
         (Doing::ChoosingSeed, "Choosing a seed", false),
@@ -450,7 +524,8 @@ mod tests {
     #[derive(Clone, Default)]
     struct FakeDiscord {
         running: Arc<AtomicBool>,
-        heard: Arc<std::sync::Mutex<Vec<(Instant, String)>>>,
+        said: Arc<Mutex<Value>>,
+        heard: Arc<Mutex<Vec<(Instant, String)>>>,
     }
 
     impl FakeDiscord {
@@ -509,7 +584,7 @@ mod tests {
         }
 
         fn recv(&mut self) -> Result<(u32, Value), Error> {
-            Ok((1, Value::Null))
+            Ok((1, self.said.lock().unwrap().clone()))
         }
 
         fn close(&mut self) -> Result<(), Error> {
@@ -734,6 +809,34 @@ mod tests {
         assert_eq!(profile.shown, Some(exploring(1)));
         profile.hide();
         std::fs::remove_file(turn("missing")).unwrap();
+    }
+
+    #[test]
+    fn the_answer_of_discord_is_kept_for_the_settings() {
+        let discord = FakeDiscord::default();
+        let mut profile = Profile::new(discord.clone(), turn("answer"), FAST);
+        let answer = profile.answer.clone();
+        let mut show = || {
+            profile.show(&exploring(1));
+            answer.lock().unwrap().clone()
+        };
+        assert_eq!(show(), Answer::NoDiscord);
+        discord.running.store(true, Ordering::Relaxed);
+        assert_eq!(show(), Answer::Shown);
+        *discord.said.lock().unwrap() = serde_json::json!({
+            "evt": "ERROR", "data": { "code": 4000, "message": "too long" }
+        });
+        assert_eq!(show(), Answer::Refused("too long".to_string()));
+        *discord.said.lock().unwrap() = Value::Null;
+        assert_eq!(show(), Answer::Shown);
+        let mut second = Profile::new(discord.clone(), turn("answer"), FAST);
+        second.show(&exploring(2));
+        assert_eq!(*second.answer.lock().unwrap(), Answer::OtherWindow);
+        let closed = serde_json::json!({ "code": 4000, "message": "Invalid Client ID" });
+        let refused = Answer::Refused("Invalid Client ID".to_string());
+        assert_eq!(Answer::read(CLOSED, &closed), refused);
+        profile.hide();
+        std::fs::remove_file(turn("answer")).unwrap();
     }
 
     #[test]

@@ -57,7 +57,7 @@
 - MCSEEDR updates itself. A notice shows the new version, the size of the download and what is new. One button downloads it, checks it, installs it and starts MCSEEDR again. Nothing is downloaded before that, a version can be skipped, and the check at the start can be switched off.
 - Usage statistics under a random ID and a status on your Discord profile, both off until you switch them on. The new page Privacy in the settings lists everything that would be sent.
 - Links to seeds. A click on `mcseedr://seed/…` opens that world in the window that is already there. The button with the chain copies such a link wherever a seed is shown. The setup registers the links, a portable copy does so with a switch in the settings, and `--seed`, `--x`, `--z`, `--dim` and `--v` do the same on the command line.
-- The Discord status says what you are doing, for how long this world has been open, and the dimension. The seed and the biome appear only if you choose to show the seed.
+- The Discord status says what you are doing, for how long this world has been open, and the dimension. The seed and the biome appear only if you choose to show the seed. The settings say whether Discord accepted the status, and where to look if your profile does not show it.
 - A stored game file that is damaged or belongs to another version is downloaded again.
 - After a crash the app writes a log and says where it is.
 - Zooming in narrow caves no longer loses the camera, and a warning that was closed stays closed.
