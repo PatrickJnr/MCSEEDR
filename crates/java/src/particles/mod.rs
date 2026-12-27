@@ -2,10 +2,10 @@ mod emit;
 mod flier;
 
 use crate::fluids::Spot;
-use crate::{BlockEntry, BlockTextures};
+use crate::{BlockEntry, BlockTextures, FluidKind};
 use chunker_data::McVersion;
 use chunker_worldgen::random::{LegacyRandom, RandomSource};
-use flier::{Flier, Kind, Maker, cell};
+use flier::{Flier, Kind, Maker, beside, cell, fluid, unit};
 use mcseedr_core::{Particle, Seed, Spray};
 
 const TICKS_PER_SECOND: f64 = 20.0;
@@ -104,6 +104,53 @@ impl Particles {
         self.all.retain_mut(|flier| flier.tick(&mut air));
         self.admit(fresh);
         self.clock += 1;
+    }
+
+    pub fn burst(
+        &mut self,
+        [at, struck]: [Point; 2],
+        might: f64,
+        moment: &Moment,
+        world: &dyn Surroundings,
+    ) {
+        let mut fresh = Vec::new();
+        let mut air = Maker {
+            world,
+            moment,
+            tiles: &self.tiles,
+            fizzes: self.fizzes,
+            dice: &mut self.dice,
+            fresh: &mut fresh,
+        };
+        let spot = cell(struck);
+        let struck = [spot, beside(spot, [0, -1, 0])];
+        let struck = struck.into_iter().find_map(|at| {
+            let entry = world.block(at)?;
+            (!entry.air).then_some((fluid(entry), entry.color))
+        });
+        let Some((liquid, color)) = struck.filter(|(liquid, _)| *liquid != FluidKind::Lava) else {
+            return;
+        };
+        for _ in 0..(might * 60.0) as usize {
+            let turn = air.roll() * std::f64::consts::TAU;
+            let (east, south) = turn.sin_cos();
+            let ring = |far: f64, up: f64| [at[0] + east * far, at[1] + up, at[2] + south * far];
+            let out = (0.04 + air.roll() * 0.2) * (0.5 + might * 0.5);
+            let up = (0.1 + air.roll() * 0.4) * (0.4 + might * 0.6);
+            if liquid == FluidKind::Water {
+                air.droplet(ring(0.6, 0.1), [east * out, up, south * out]);
+                let (far, deep) = (0.3 + air.roll() * 1.1, air.roll() * 2.2);
+                air.bubble([at[0] + east * far, at[1] - deep, at[2] + south * far]);
+                continue;
+            }
+            let color = unit(color);
+            air.crumb(ring(0.4, 0.1), [east * out, up * 0.6, south * out], color);
+            if air.one_in(2) {
+                let push = [east * out * 1.6, 0.02, south * out * 1.6];
+                air.cloud_of_dust(ring(0.5, 0.15), push, color);
+            }
+        }
+        self.admit(fresh);
     }
 
     fn admit(&mut self, fresh: Vec<Flier>) {
@@ -236,6 +283,22 @@ mod tests {
         let mut made = particles();
         (0..ticks).for_each(|_| made.tick(moment, world));
         made
+    }
+
+    #[test]
+    fn what_was_struck_decides_what_flies_up() {
+        let thrown = |name: &'static str| {
+            let world = room(sheet(0, name));
+            let mut made = particles();
+            made.burst([MIDDLE; 2], 1.0, &moment(), &world);
+            sets(&made)
+        };
+        assert_eq!(thrown("stone"), BTreeSet::from([Speck::Smoke as u8]));
+        assert!(thrown("water").contains(&(Speck::Bubble as u8)));
+        assert!(thrown("lava").is_empty());
+        let mut made = particles();
+        made.burst([MIDDLE; 2], 1.0, &moment(), &Room::default());
+        assert!(made.all.is_empty());
     }
 
     #[test]

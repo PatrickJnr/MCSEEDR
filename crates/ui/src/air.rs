@@ -1,4 +1,5 @@
 use super::*;
+use crate::camera::{EYE_HEIGHT, Feel};
 use mcseedr_core::{Particle, Spray};
 use mcseedr_java::{BlockEntry, Moment, Particles, Surroundings};
 
@@ -87,16 +88,13 @@ impl McseedrApp {
         }
     }
 
-    pub(super) fn advance_particles(&mut self, dt: f64) {
-        let Some(mut air) = self.air.take_if(|_| self.prefs.particles) else {
-            return;
-        };
+    fn moment(&self) -> Moment {
         let center = if self.rig.mode().at_eye() {
             self.rig.camera().eye
         } else {
             self.rig.now().at
         };
-        let moment = Moment {
+        Moment {
             center,
             rain: self.rain,
             darkness: self
@@ -104,7 +102,40 @@ impl McseedrApp {
                 .sky_darkness(self.prefs.time_of_day, self.rain),
             nether: self.dimension == Dimension::Nether,
             foam: self.prefs.visual_effects,
+        }
+    }
+
+    pub(super) fn kick_up(&mut self) {
+        let Some(mut air) = self.air.take_if(|_| self.prefs.particles) else {
+            return;
         };
+        let (moment, world) = (self.moment(), self.around());
+        let pose = self.rig.goal();
+        let [x, y, z] = pose.at;
+        for feel in &self.rig.feels {
+            let below = |lift: f64| [[x, y - EYE_HEIGHT + lift, z]; 2];
+            let (at, might) = match feel {
+                Feel::Land(fallen) => (below(0.0), (fallen - 1.0) / 8.0),
+                Feel::Splash(speed) => (below(0.3), speed / 14.0),
+                Feel::Crash(lost) => {
+                    let look = pose.ahead();
+                    let front = |far: f64| [x + look[0] * far, y - 0.3, z + look[2] * far];
+                    ([front(0.1), front(1.0)], lost / 16.0)
+                }
+                _ => continue,
+            };
+            air.particles
+                .burst(at, might.clamp(0.0, 1.5), &moment, &world);
+        }
+        self.air = Some(air);
+    }
+
+    pub(super) fn advance_particles(&mut self, dt: f64) {
+        let Some(mut air) = self.air.take_if(|_| self.prefs.particles) else {
+            return;
+        };
+        let moment = self.moment();
+        let center = moment.center;
         let world = self.around();
         if self.scene_clock.is_none() {
             air.particles.advance(dt, &moment, &world);

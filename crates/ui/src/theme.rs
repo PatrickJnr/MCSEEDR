@@ -342,6 +342,8 @@ pub struct UiSettings {
     pub sound_volume: f32,
     pub music_volume: f32,
     pub bobbing: bool,
+    pub mouse_speed: f64,
+    pub mouse_flip: bool,
     pub turntable: bool,
     pub player_slim: bool,
     pub player_idle: bool,
@@ -407,6 +409,8 @@ impl Default for UiSettings {
             sound_volume: 0.7,
             music_volume: 0.5,
             bobbing: true,
+            mouse_speed: 1.0,
+            mouse_flip: false,
             turntable: true,
             player_slim: false,
             player_idle: true,
@@ -480,6 +484,10 @@ impl UiSettings {
             self.time_of_day = 0.25;
         }
         self.time_of_day = self.time_of_day.clamp(0.0, 1.0);
+        if !self.mouse_speed.is_finite() {
+            self.mouse_speed = 1.0;
+        }
+        self.mouse_speed = self.mouse_speed.clamp(0.2, 3.0);
         if !self.fov.is_finite() {
             self.fov = 70.0;
         }

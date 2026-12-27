@@ -159,6 +159,7 @@ pub(super) struct Tour {
     reported: u32,
     taken: u32,
     advance: bool,
+    step: f64,
     done: bool,
     saving: Arc<AtomicBool>,
 }
@@ -176,6 +177,7 @@ impl TourFile {
             reported: 0,
             taken: 0,
             advance: false,
+            step: 0.0,
             done: false,
             saving: Arc::new(AtomicBool::new(false)),
         }
@@ -202,6 +204,19 @@ impl Tour {
                 eprintln!("TOUR FAILED {}: {err}", Path::new(&path).display());
                 std::process::exit(2);
             }
+        }
+    }
+
+    pub(super) fn pace(&mut self) -> f64 {
+        let frozen = self
+            .current
+            .as_ref()
+            .is_some_and(|shot| shot.burst.is_some())
+            && self.script.is_empty();
+        if frozen {
+            std::mem::take(&mut self.step)
+        } else {
+            1.0 / 60.0
         }
     }
 
@@ -256,7 +271,11 @@ impl McseedrApp {
         if std::mem::take(&mut tour.advance)
             && let Some(burst) = &shot.burst
         {
-            self.advance_burst(burst);
+            if self.expedition.active() {
+                tour.step = burst.seconds;
+            } else {
+                self.advance_burst(burst);
+            }
             shot.settle = Some(0.0);
             tour.applied_at = Instant::now() - Duration::from_secs(1);
             tour.settled_at = None;
@@ -316,9 +335,10 @@ impl McseedrApp {
             .map(|(name, millis)| format!("{name} {millis:.2}"))
             .collect();
         eprintln!(
-            "TOUR {} {} ready={ready} wait={waited:.1}s frame_ms={:.2} gpu_ms={:.2} tris={} near={}/{} far={}/{} err={:?} [{}]",
+            "TOUR {} {} at={:.0?} ready={ready} wait={waited:.1}s frame_ms={:.2} gpu_ms={:.2} tris={} near={}/{} far={}/{} err={:?} [{}]",
             shot.name,
             self.expedition.report(),
+            self.rig.goal().at,
             median_ms(std::mem::take(&mut tour.frames)),
             gpu.passes.iter().map(|(_, millis)| millis).sum::<f32>(),
             gpu.triangles,
@@ -354,9 +374,12 @@ impl McseedrApp {
             if shot.landmark {
                 self.stand_near_landmark();
             }
-            if shot.lift > 0.0 {
+            if shot.lift > 0.0 || shot.eye.is_some() {
                 let mut pose = self.rig.goal();
+                pose.at = shot.eye.unwrap_or(pose.at);
                 pose.at[1] += shot.lift;
+                pose.yaw = shot.yaw.unwrap_or(pose.yaw);
+                pose.pitch = shot.pitch.unwrap_or(pose.pitch);
                 self.rig.place(CameraMode::Walk, pose);
             }
             return;

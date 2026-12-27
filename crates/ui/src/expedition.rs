@@ -1,5 +1,5 @@
 use super::*;
-use crate::camera::{Feel, clear_view};
+use crate::camera::{EYE_HEIGHT, Feel, clear_view};
 use crate::sound::{Cue, Ground, Scene};
 use egui::{Align2, Color32, FontId, Painter, Rect, Shape, Stroke, pos2, vec2};
 use mcseedr_core::VoxelFluid;
@@ -12,7 +12,6 @@ const LEGS: [f64; STOPS] = [250.0, 420.0, 600.0, 750.0, 900.0];
 const NEAREST_LEG: f64 = 90.0;
 const SEARCHED: f64 = 3200.0;
 const REACHED: f64 = 26.0;
-const EYES: f64 = 1.62;
 const FULL: f64 = 100.0;
 const BREATH: f64 = 18.0;
 const SHOWN: f64 = 6.0;
@@ -31,6 +30,15 @@ const KINDS: [StructureKind; 9] = [
     StructureKind::Mansion,
     StructureKind::Outpost,
     StructureKind::RuinedPortal,
+];
+const PLAY_KEYS: [(&str, &str); 7] = [
+    ("W A S D", "Walk, or steer the glider"),
+    ("Shift", "Run"),
+    ("Space", "Jump, or open and fold the glider"),
+    ("F", "Fire a flare"),
+    ("C Ctrl", "Dive"),
+    ("F2", "Take a picture"),
+    ("F11", "Full screen"),
 ];
 const LIGHT: Color32 = Color32::from_rgb(244, 238, 222);
 const AMBER: Color32 = Color32::from_rgb(242, 176, 76);
@@ -100,7 +108,10 @@ impl Expedition {
     }
 
     pub(super) fn report(&self) -> String {
-        format!("{:?} found={}", self.phase, self.found)
+        format!(
+            "{:?} found={} health={:.0}",
+            self.phase, self.found, self.health
+        )
     }
 
     fn target(&self) -> Option<Stop> {
@@ -125,7 +136,7 @@ impl Expedition {
         }
         self.health = (self.health - amount).max(0.0);
         self.unhurt = 0.0;
-        self.flash = 1.0;
+        self.flash = self.flash.max((0.4 + amount / 40.0).min(1.0) as f32);
         true
     }
 }
@@ -245,6 +256,29 @@ fn words(
         }
     }
     painter.text(at, align, text, font, shade);
+}
+
+fn press_in(painter: &Painter, rect: Rect, strength: f32) {
+    if strength <= 0.01 {
+        return;
+    }
+    let mut mesh = egui::Mesh::default();
+    let shades = [0.0, 0.25, 1.0].map(|part| CORAL.gamma_multiply(part * strength));
+    for spot in 0..=48 {
+        let turn = spot as f32 / 48.0 * std::f32::consts::TAU;
+        let way = vec2(turn.cos(), turn.sin()) * rect.size();
+        for (far, shade) in [0.3, 0.5, 0.78].into_iter().zip(shades) {
+            mesh.colored_vertex(rect.center() + way * far, shade);
+        }
+    }
+    for spot in 0..48 {
+        for ring in [0, 1] {
+            let near = spot * 3 + ring;
+            mesh.add_triangle(near, near + 1, near + 3);
+            mesh.add_triangle(near + 1, near + 3, near + 4);
+        }
+    }
+    painter.add(mesh);
 }
 
 fn gauge(painter: &Painter, at: egui::Pos2, part: f32, shade: Color32, label: &str) {
@@ -464,7 +498,7 @@ impl McseedrApp {
             (pose.at[0], pose.at[2]) = (x, z);
         }
         if self.streamer.surface(pose.at[0], pose.at[2]).is_some() {
-            pose.at[1] = self.water_top(pose.at[0], pose.at[2]) + 0.1 + EYES;
+            pose.at[1] = self.water_top(pose.at[0], pose.at[2]) + 0.1 + EYE_HEIGHT;
             self.expedition.face_target(&mut pose);
             self.stand_at(pose);
             self.expedition.enter(Phase::Playing);
@@ -696,7 +730,7 @@ impl McseedrApp {
         };
         let at = self.rig.goal().at;
         let [x, y, z] = at.map(|side| side.floor() as i32);
-        let feet = (at[1] - EYES - 0.1).floor() as i32;
+        let feet = (at[1] - EYE_HEIGHT - 0.1).floor() as i32;
         let below = self.streamer.inside(x, z).and_then(|(chunk, x, z)| {
             let named = |y| chunk.block_at(x, y, z).filter(|block| !block.air);
             named(feet).or_else(|| named(feet - 1))
@@ -795,7 +829,10 @@ impl McseedrApp {
                     bold_font(34.0),
                     shade,
                 );
-                let text = "Back to the last landmark. 30 seconds lost.";
+                let text = match self.expedition.found {
+                    0 => "Back to the start. 30 seconds lost.",
+                    _ => "Back to the last landmark. 30 seconds lost.",
+                };
                 let font = FontId::proportional(16.0);
                 words(
                     &painter,
@@ -845,10 +882,9 @@ impl McseedrApp {
 
     fn draw_hud(&self, painter: &Painter, rect: Rect) {
         let game = &self.expedition;
-        if game.flash > 0.0 {
-            let shade = CORAL.gamma_multiply(game.flash * 0.35);
-            painter.rect_filled(rect, 0, shade);
-        }
+        let weak = (1.0 - game.health / (FULL * 0.35)).max(0.0) as f32;
+        let pulse = 0.75 + 0.25 * (game.in_phase as f32 * 5.0).sin();
+        press_in(painter, rect, (game.flash * 0.8).max(weak * 0.6 * pulse));
         let opening = 1.0 - eased(game.in_phase / 0.8);
         if opening > 0.0 && game.found == 0 {
             painter.rect_filled(rect, 0, Color32::from_black_alpha((opening * 255.0) as u8));
@@ -940,7 +976,8 @@ impl McseedrApp {
             band.bottom() - 1.0,
         );
         let mark = vec![tip, tip + vec2(7.0, 10.0), tip + vec2(-7.0, 10.0)];
-        painter.add(Shape::convex_polygon(mark, AMBER, Stroke::NONE));
+        let rim = Color32::from_black_alpha(130);
+        painter.add(Shape::convex_polygon(mark, AMBER, Stroke::new(1.0, rim)));
         let text = clue(stop.kind, apart(here, stop.at), to);
         let at = band.center_bottom() + vec2(0.0, 16.0);
         words(
@@ -951,12 +988,15 @@ impl McseedrApp {
             bold_font(16.0),
             LIGHT,
         );
-        for spot in 0..STOPS {
-            let at = band.center_bottom() + vec2((spot as f32 - 2.0) * 16.0, 48.0);
+        let stops = self.expedition.pictures.len();
+        for spot in 0..stops {
+            let along = spot as f32 - (stops as f32 - 1.0) * 0.5;
+            let at = band.center_bottom() + vec2(along * 18.0, 48.0);
+            painter.circle_filled(at, 7.0, Color32::from_black_alpha(120));
             if spot < self.expedition.found {
                 painter.circle_filled(at, 4.0, AMBER);
             } else {
-                painter.circle_stroke(at, 4.0, Stroke::new(1.5, LIGHT.gamma_multiply(0.7)));
+                painter.circle_stroke(at, 4.0, Stroke::new(1.5, LIGHT));
             }
         }
     }
@@ -1001,7 +1041,7 @@ impl McseedrApp {
         );
         let count = format!("Landmark {} of {STOPS}", self.expedition.found + 1);
         let gift = match self.expedition.found {
-            0 => "You can glide now. Press Space in the air.",
+            0 => "You can glide now. Press Space in the air, steer with A and D.",
             4 => "The last one",
             _ => "Two flares for the glider. Press F while you glide.",
         };
@@ -1033,21 +1073,16 @@ impl McseedrApp {
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .show(ctx, |ui| {
                 float_frame(24).show(ui, |ui| {
-                    ui.set_width(260.0);
+                    ui.set_width(320.0);
                     ui.label(bold("Paused", 24.0));
-                    ui.add_space(10.0);
-                    toggle(
-                        ui,
-                        &mut self.prefs.sound,
-                        "Sound",
-                        "Steps, wind, water and music",
-                    );
-                    toggle(
-                        ui,
-                        &mut self.prefs.bobbing,
-                        "View bobbing",
-                        "Moves the view with each step",
-                    );
+                    ui.add_space(6.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(rect.height() - 190.0)
+                        .show(ui, |ui| {
+                            shell::key_rows(ui, &PLAY_KEYS);
+                            ui.add_space(8.0);
+                            settings::feel_controls(ui, &mut self.prefs);
+                        });
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         if btn("Continue").primary().clicked(ui) {

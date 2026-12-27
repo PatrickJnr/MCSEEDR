@@ -142,6 +142,17 @@ pub(super) struct Trouble {
     dismissed: Vec<String>,
 }
 
+pub(super) fn key_rows(ui: &mut egui::Ui, keys: &[(&str, &str)]) {
+    for (key, action) in keys {
+        ui.horizontal(|ui| {
+            let left = ui.cursor().left();
+            key_cap(ui, key);
+            ui.add_space((left + 102.0 - ui.cursor().left()).max(2.0));
+            ui.label(*action);
+        });
+    }
+}
+
 impl Trouble {
     pub(super) fn report(&mut self, text: &str) {
         if !self.dismissed.iter().any(|old| old == text) {
@@ -1159,14 +1170,7 @@ impl McseedrApp {
                         ui.vertical(|ui| {
                             ui.set_width(268.0);
                             section(ui, title);
-                            for (key, action) in keys {
-                                ui.horizontal(|ui| {
-                                    let left = ui.cursor().left();
-                                    key_cap(ui, key);
-                                    ui.add_space((left + 102.0 - ui.cursor().left()).max(2.0));
-                                    ui.label(*action);
-                                });
-                            }
+                            key_rows(ui, keys);
                         });
                     }
                 };

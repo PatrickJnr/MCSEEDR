@@ -109,7 +109,7 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 
 ## The app
 
-`crates/ui/src/expedition.rs` is the expedition: it asks the generator for landmarks, places the player, keeps health, breath and time, and draws its own display. `structure_box` and `stands_clear` in `crates/java/src/structures.rs` tell it how big a landmark is and whether it rises above the ground. A link never starts an expedition.
+`crates/ui/src/expedition.rs` is the expedition: it asks the generator for landmarks, places the player, keeps health, breath and time, and draws its own display. `structure_box` and `stands_clear` in `crates/java/src/structures.rs` tell it how big a landmark is and whether it rises above the ground. The player's movement, the glider and the dip and lean of the view are in `camera.rs`, which reports landings, splashes and crashes as `Feel`. Sound and particles both read that list, so a hit is seen and heard in the same frame. A link never starts an expedition.
 
 `crates/ui/src/sound.rs` calculates every sound at start-up from noise and tones, so there are no sound files. The app sets the loudness of each layer once per frame, and `rodio` plays them. Without a sound device the app stays silent and tries again later.
 

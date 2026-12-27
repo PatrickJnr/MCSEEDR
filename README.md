@@ -39,7 +39,7 @@ MCSEEDR shows what a Minecraft seed really looks like, without starting the game
 
 **Find.** Press Ctrl+K and type "village", "cherry grove", "fox" or coordinates. Search for structures and biomes, compare two seeds, or let MCSEEDR look for a seed that has what you want. The map adds slime chunks and height lines.
 
-**Go on an expedition.** Press Ctrl+K and type "expedition". You start at the spawn of the seed at dawn, on foot, and a compass leads you to five real landmarks. The first one gives you a glider, the later ones flares that push it upwards. Falls, water and lava can hurt you. At the end you get a card with your route, your time and a picture of every landmark.
+**Go on an expedition.** Press Ctrl+K and type "expedition". You start at the spawn of the seed at dawn, on foot, and a compass leads you to five real landmarks. The first one gives you a glider, the later ones flares that push it upwards. Steer it with A and D and it leans into the turn. Falls, walls, water and lava can hurt you. Escape pauses and shows all keys. At the end you get a card with your route, your time and a picture of every landmark.
 
 **Open your own worlds.** Drop the folder of a Minecraft world or its `level.dat` on the window, or let MCSEEDR look for worlds in the folders of Minecraft and the usual launchers. It takes the seed, the version and the spawn from the save and makes the terrain new. It does not show what you built, and it never changes anything in the folder.
 

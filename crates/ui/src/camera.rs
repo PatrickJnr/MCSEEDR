@@ -8,7 +8,7 @@ pub const FARTHEST: f64 = 12_000.0;
 pub const EDGE: f64 = 30_000_000.0;
 pub const SPEED_RANGE: std::ops::RangeInclusive<f64> = 2.0..=1000.0;
 
-const EYE_HEIGHT: f64 = 1.62;
+pub const EYE_HEIGHT: f64 = 1.62;
 const BODY_HEIGHT: f64 = 1.8;
 const BODY_RADIUS: f64 = 0.3;
 const GRAVITY: f64 = 28.0;
@@ -224,6 +224,9 @@ pub struct Rig {
     walked: f64,
     sway: f64,
     kick: f64,
+    jolt: [f64; 2],
+    bank: f64,
+    steer: f64,
     wet: bool,
     jump_held: bool,
 }
@@ -336,6 +339,9 @@ impl Rig {
             walked: 0.0,
             sway: 0.0,
             kick: 1.0,
+            jolt: [0.0; 2],
+            bank: 0.0,
+            steer: 0.0,
             airspeed: 0.0,
             wet: false,
             jump_held: false,
@@ -410,6 +416,9 @@ impl Rig {
         self.fallen = 0.0;
         self.sway = 0.0;
         self.kick = 1.0;
+        self.jolt = [0.0; 2];
+        self.bank = 0.0;
+        self.steer = 0.0;
         self.wet = false;
     }
 
@@ -462,7 +471,12 @@ impl Rig {
         };
         let eye = pose.along(-back);
         let target = pose.along(if back == 0.0 { 1.0 } else { 0.0 });
-        Camera::look_at(eye, target, (self.fov * self.kick).min(120.0))
+        let (lean, yaw) = (self.bank.to_radians(), pose.yaw.to_radians());
+        let side = lean.sin() * pose.pitch.to_radians().cos();
+        Camera {
+            up: [-yaw.cos() * side, lean.cos(), yaw.sin() * side],
+            ..Camera::look_at(eye, target, (self.fov * self.kick).min(120.0))
+        }
     }
 
     pub fn camera(&self) -> Camera {
@@ -545,6 +559,9 @@ impl Rig {
             && self.now.near(&self.goal)
             && self.drift.iter().all(|value| value.abs() < 0.01)
             && (self.mode != CameraMode::Walk || self.grounded && self.sway < 0.001)
+            && self.jolt.iter().all(|value| value.abs() < 0.001)
+            && self.bank.abs() < 0.01
+            && self.steer.abs() < 0.01
     }
 
     pub fn tick(&mut self, keys: &Keys, dt: f64, world: World) {
@@ -669,6 +686,7 @@ impl Rig {
         let (Some(feet), chest) = (inside(EYE_HEIGHT - 0.1), inside(0.6)) else {
             return;
         };
+        let felt = self.feels.len();
         let wet = |cell: Cell| cell.fluid != VoxelFluid::None;
         let swims = chest.is_some_and(wet);
         let wading = wet(feet);
@@ -692,6 +710,13 @@ impl Rig {
                 self.feels.push(Feel::Spread);
             }
         }
+        let steer = if self.gliding {
+            (keys.turn + keys.right).clamp(-1.0, 1.0) * 80.0
+        } else {
+            keys.turn * 120.0
+        };
+        self.steer += (steer - self.steer) * (1.0 - (-dt * 7.0).exp());
+        self.goal.yaw -= self.steer * dt;
         let before = self.goal.at;
         if self.gliding {
             self.soar(dt, world);
@@ -709,8 +734,15 @@ impl Rig {
             let fallen = std::mem::take(&mut self.fallen);
             if fallen > 0.6 {
                 self.feels.push(Feel::Land(fallen));
-                self.lag[1] += (fallen * 0.04).min(0.35);
             }
+        }
+        for feel in &self.feels[felt..] {
+            self.jolt[1] -= match feel {
+                Feel::Land(fallen) => (fallen * 0.9).min(7.0),
+                Feel::Crash(lost) => (lost * 0.35).min(7.0),
+                Feel::Splash(speed) => (speed * 0.12).min(2.0),
+                _ => 0.0,
+            };
         }
         let moved = (self.goal.at[0] - before[0]).hypot(self.goal.at[2] - before[2]);
         let paces = self.grounded || swims;
@@ -741,6 +773,23 @@ impl Rig {
         for (axis, lag) in self.lag.iter_mut().enumerate() {
             *lag *= (-dt * 9.0).exp();
             self.now.at[axis] += *lag;
+        }
+        let [dip, speed] = &mut self.jolt;
+        let step = dt.min(0.05);
+        *speed -= (*dip * 190.0 + *speed * 14.0) * step;
+        *dip += *speed * step;
+        let lean = if self.gliding {
+            let heading = self.drift[0].atan2(self.drift[2]).to_degrees();
+            (turned(self.goal.yaw, heading) * 0.7).clamp(-32.0, 32.0)
+        } else {
+            0.0
+        };
+        self.bank += (lean - self.bank) * (1.0 - (-dt * 5.0).exp());
+        if self.bobbing {
+            self.now.at[1] += self.jolt[0];
+            self.now.pitch = (self.now.pitch + self.jolt[0] * 14.0).max(-89.0);
+        } else {
+            self.bank = 0.0;
         }
         let swing = self.walked * std::f64::consts::PI;
         let yaw = self.goal.yaw.to_radians();
@@ -819,7 +868,8 @@ impl Rig {
         self.drift[0] += (wanted[0] - self.drift[0]) * share;
         self.drift[2] += (wanted[2] - self.drift[2]) * share;
         self.fall += (wanted[1] - sag - self.fall) * share;
-        let fast = self.drift[0].hypot(self.drift[2]);
+        let [east, _, south] = self.drift;
+        let fast = east.hypot(south);
         for axis in [0, 2] {
             if march(&mut self.goal.at, axis, self.drift[axis] * dt, 0.1, |at| {
                 body_hits(world, at)
@@ -833,6 +883,9 @@ impl Rig {
         }
         if lost > 4.0 {
             self.feels.push(Feel::Crash(lost));
+            self.gliding = false;
+            self.drift = [east * -0.45, 0.0, south * -0.45];
+            self.fall = self.fall.max(2.5);
         }
         self.drop(dt, world);
     }
@@ -973,6 +1026,39 @@ mod tests {
     }
 
     #[test]
+    fn a_glide_turns_with_the_side_keys_and_leans_into_the_turn() {
+        let lean = |right: f64, bobbing: bool| {
+            let mut rig = glider(-8.0);
+            rig.bobbing = bobbing;
+            let start = rig.goal.yaw;
+            let keys = Keys {
+                right,
+                ..Keys::default()
+            };
+            run(&mut rig, keys, 1.0, &sky);
+            (turned(start, rig.goal.yaw), rig.bank)
+        };
+        let (right, left) = (lean(1.0, true), lean(-1.0, true));
+        assert!(right.0 * left.0 < 0.0 && right.0.abs() > 40.0, "{right:?}");
+        assert!(right.1 * left.1 < 0.0 && right.1.abs() > 5.0, "{right:?}");
+        assert_eq!(lean(1.0, false).1, 0.0);
+    }
+
+    #[test]
+    fn a_hard_landing_dips_the_view_and_settles() {
+        let mut rig = walker([0.5, 71.0 + EYE_HEIGHT, 0.5], 0.0);
+        rig.bobbing = true;
+        let mut lowest = f64::MAX;
+        for _ in 0..180 {
+            run(&mut rig, Keys::default(), 0.017, &floor);
+            lowest = lowest.min(rig.now().at[1]);
+        }
+        let level = 64.0 + EYE_HEIGHT;
+        assert!(lowest < level - 0.1 && lowest > level - 0.8, "{lowest}");
+        assert!((rig.now().at[1] - level).abs() < 0.02);
+    }
+
+    #[test]
     fn a_launch_climbs_and_a_wall_is_felt() {
         let mut rig = glider(30.0);
         let start = rig.goal.at[1];
@@ -984,6 +1070,7 @@ mod tests {
         rig.launch(2.0);
         run(&mut rig, Keys::default(), 6.0, &wall);
         assert!(rig.feels.iter().any(|feel| matches!(feel, Feel::Crash(_))));
+        assert!(!rig.gliding() && rig.goal.at[2] < 60.0);
     }
 
     #[test]

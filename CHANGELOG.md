@@ -58,6 +58,8 @@
 ### Expedition
 
 - A game inside the viewer: walk and glide from the spawn of the seed to five of its landmarks, with a compass, health, breath, flares and a card with your route at the end. Open it from the search with "expedition".
+- The glider turns with A and D and leans into the turn. A crash folds it and throws you back. Landings, crashes and dives throw up dust in the colour of the ground, or drops and bubbles.
+- Escape pauses the expedition and shows the keys, volume and mouse speed. Mouse speed and direction are also in the view settings.
 - Sound for steps, water, wind, rain, birds and the interface, with quiet music. All of it is made by the app itself, none comes from Minecraft. The volume is in the settings.
 - Walking feels softer: steps sway, landings give way, and in water you float unless you dive.
 

@@ -849,6 +849,48 @@ impl Maker<'_> {
         self.add(flier, true);
     }
 
+    pub(super) fn crumb(&mut self, at: Point, push: Point, color: [f32; 3]) {
+        let mut flier = self.still(Speck::Smoke, Kind::Splash, at);
+        flier.speed = push;
+        flier.span = 0.05;
+        flier.pull = 0.04;
+        flier.life = self.life(14.0);
+        let shade = self.dice.next_float() * 0.45 + 0.4;
+        flier.color = color.map(|part| (part * 0.7 + 0.2) * shade);
+        flier.tile = Some(self.grain(flier.set));
+        self.add(flier, false);
+    }
+
+    fn grain(&self, set: Speck) -> u16 {
+        let tiles = self.tiles.get(set as usize).map_or(0, Vec::len);
+        tiles.saturating_sub(2) as u16
+    }
+
+    pub(super) fn cloud_of_dust(&mut self, at: Point, push: Point, color: [f32; 3]) {
+        let mut flier = self.still(Speck::Smoke, Kind::Smoke, at);
+        flier.speed = push;
+        flier.size *= 1.8;
+        flier.alpha = 0.45;
+        flier.drag = 0.86;
+        flier.pull = -0.02;
+        flier.life = self.life(12.0);
+        flier.color = color.map(|part| part * 0.5 + 0.35);
+        self.add(flier, false);
+    }
+
+    pub(super) fn droplet(&mut self, at: Point, push: Point) {
+        let mut flier = self.still(Speck::Smoke, Kind::Splash, at);
+        flier.speed = push;
+        flier.span = 0.01;
+        flier.pull = 0.04;
+        flier.life = self.life(16.0);
+        flier.size *= 0.7;
+        flier.alpha = 0.7;
+        flier.color = [0.86, 0.94, 1.0];
+        flier.tile = Some(self.grain(flier.set));
+        self.add(flier, false);
+    }
+
     pub(super) fn leaf(&mut self, set: Speck, at: Point, color: [f32; 3]) {
         let flows = set == Speck::CherryLeaf;
         let (fall, wind, scale, start) = if flows {

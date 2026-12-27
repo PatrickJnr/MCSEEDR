@@ -51,7 +51,7 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 
 ## Looking at pictures
 
-`python tools/tour.py [shots.json] [folder] [size]` starts the release build, visits a list of views and saves a picture of each, together with loading and frame times. `tools/tour.json` is an example. A shot can set the seed, version, camera, time, weather and panels, and can press keys and click. With `burst` it saves a series of pictures with a gliding or turning camera, to look for flicker.
+`python tools/tour.py [shots.json] [folder] [size]` starts the release build, visits a list of views and saves a picture of each, together with loading and frame times. `tools/tour.json` is an example. A shot can set the seed, version, camera, time, weather and panels, and can press keys and click. With `burst` it saves a series of pictures with a gliding or turning camera, to look for flicker. During an expedition every frame of a tour lasts 1/60 of a second, `eye` puts the player at that place, `landmark` puts them near the next landmark, and `burst` moves the game on by exactly `seconds` between two pictures.
 
 ## New game versions
 

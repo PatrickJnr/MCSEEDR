@@ -608,7 +608,14 @@ impl McseedrApp {
                 Some(motion) if at_eye => motion,
                 _ => response.drag_delta(),
             };
-            self.rig.turn(f64::from(delta.x), f64::from(delta.y));
+            let speed = if at_eye { self.prefs.mouse_speed } else { 1.0 };
+            let flip = if at_eye && self.prefs.mouse_flip {
+                -speed
+            } else {
+                speed
+            };
+            self.rig
+                .turn(f64::from(delta.x) * speed, f64::from(delta.y) * flip);
         }
         self.hold_mouse(ui.ctx(), at_eye && looks);
 
@@ -725,10 +732,10 @@ impl McseedrApp {
     }
 
     pub(super) fn show_stage(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let dt = if self.tour.is_some() && self.expedition.active() {
-            1.0 / 60.0
-        } else {
-            f64::from(ctx.input(|input| input.stable_dt)).clamp(0.0005, 0.1)
+        let playing = self.expedition.active();
+        let dt = match self.tour.as_mut().filter(|_| playing) {
+            Some(tour) => tour.pace(),
+            None => f64::from(ctx.input(|input| input.stable_dt)).clamp(0.0005, 0.1),
         };
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -779,6 +786,7 @@ impl McseedrApp {
         if game {
             self.advance_expedition(ctx, dt);
         }
+        self.kick_up();
         self.hear(dt);
         let lens = self.lens(rect);
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(

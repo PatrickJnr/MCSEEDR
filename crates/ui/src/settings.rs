@@ -171,6 +171,42 @@ fn facts(ui: &mut egui::Ui, facts: &[&str]) {
     }
 }
 
+pub(super) fn feel_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
+    let percent = |part: f64| format!("{:.0}%", part * 100.0);
+    toggle(
+        ui,
+        &mut prefs.sound,
+        "Sound",
+        "Steps, wind, water, rain and animals while you walk or fly",
+    );
+    for (value, label) in [
+        (&mut prefs.sound_volume, "Volume"),
+        (&mut prefs.music_volume, "Expedition music"),
+    ] {
+        slider(ui, label, value, 0.0..=1.0, 0.01, percent);
+    }
+    slider(
+        ui,
+        "Mouse speed",
+        &mut prefs.mouse_speed,
+        0.2..=3.0,
+        0.05,
+        percent,
+    );
+    toggle(
+        ui,
+        &mut prefs.mouse_flip,
+        "Turn up and down around",
+        "Pushing the mouse forward looks down when you walk or fly",
+    );
+    toggle(
+        ui,
+        &mut prefs.bobbing,
+        "View bobbing",
+        "Moves the view with steps, landings and turns in the air",
+    );
+}
+
 pub(super) fn light_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
     toggle(
         ui,
@@ -408,36 +444,8 @@ impl McseedrApp {
         for (value, label, tip) in choices {
             toggle(ui, value, label, tip);
         }
-        section(ui, "Sound");
-        toggle(
-            ui,
-            &mut prefs.sound,
-            "Sound",
-            "Steps, wind, water, rain and animals while you walk or fly",
-        );
-        let percent = |part: f64| format!("{:.0}%", part * 100.0);
-        slider(
-            ui,
-            "Volume",
-            &mut prefs.sound_volume,
-            0.0..=1.0,
-            0.01,
-            percent,
-        );
-        slider(
-            ui,
-            "Expedition music",
-            &mut prefs.music_volume,
-            0.0..=1.0,
-            0.01,
-            percent,
-        );
-        toggle(
-            ui,
-            &mut prefs.bobbing,
-            "View bobbing",
-            "Moves the view a little with each step",
-        );
+        section(ui, "Sound and controls");
+        feel_controls(ui, prefs);
         section(ui, "Application");
         toggle(
             ui,
