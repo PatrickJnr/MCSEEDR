@@ -119,7 +119,7 @@ impl TargetPoint {
         }
     }
 
-    fn to_array(self) -> [i64; 7] {
+    fn to_array(self) -> [i32; 8] {
         [
             self.temperature,
             self.humidity,
@@ -128,7 +128,9 @@ impl TargetPoint {
             self.depth,
             self.weirdness,
             0,
+            0,
         ]
+        .map(narrow)
     }
 }
 
@@ -140,17 +142,30 @@ struct Node {
     children: Vec<usize>,
 }
 
-impl Node {
-    /// `end_gap` is 1 since 26.4, where the end of a range no longer belongs to it.
+/// The bounds of a node, next to those of its siblings. The eighth lane is always 0.
+#[derive(Debug)]
+struct Bounds {
+    min: [i32; 8],
+    /// Less `end_gap`, which is 1 since 26.4, where the end of a range no longer belongs to it.
+    max: [i32; 8],
+    node: usize,
+}
+
+impl Bounds {
     #[inline(always)]
-    fn distance(&self, target: &[i64; 7], end_gap: i64) -> i64 {
-        let mut d = 0i64;
-        for i in 0..7 {
-            let x = self.space[i].distance(target[i], end_gap);
-            d = d.wrapping_add(x.wrapping_mul(x));
+    fn distance(&self, target: &[i32; 8]) -> i64 {
+        let mut sum = 0u64;
+        for i in 0..8 {
+            let gap = (target[i] - self.max[i]).max(self.min[i] - target[i]).max(0) as u32;
+            sum += u64::from(gap) * u64::from(gap);
         }
-        d
+        sum as i64
     }
+}
+
+/// Far beyond every parameter, and near enough that a sum of squares fits.
+fn narrow(value: i64) -> i32 {
+    value.clamp(-500_000_000, 500_000_000) as i32
 }
 
 /// `RTree.lastResult`: a search starts from the previous result, which wins when two biomes are
@@ -163,7 +178,11 @@ pub struct LastResult(Option<usize>);
 #[derive(Debug)]
 pub struct ParameterList<T> {
     pub values: Vec<(ParameterPoint, T)>,
-    nodes: Vec<Node>,
+    /// The value each node of the tree stands for, or `None` for sub trees.
+    leaves: Vec<Option<usize>>,
+    bounds: Vec<Bounds>,
+    /// The children of each node in `bounds`; a leaf has itself there.
+    children: Vec<std::ops::Range<usize>>,
     root: usize,
     end_gap: i64,
 }
@@ -202,19 +221,42 @@ impl<T: Clone> ParameterList<T> {
             })
             .collect();
         let root = build(&mut nodes, leaves, per_node);
+        let end_gap = (version >= McVersion::V26_4) as i64;
+        let mut bounds = Vec::new();
+        let mut children = Vec::new();
+        for (index, node) in nodes.iter().enumerate() {
+            let own = if node.leaf.is_some() { &vec![index] } else { &node.children };
+            children.push(bounds.len()..bounds.len() + own.len());
+            bounds.extend(own.iter().map(|&node| {
+                let side = |value: fn(&Parameter) -> i64, gap: i64| {
+                    let space = &nodes[node].space;
+                    std::array::from_fn(|i| space.get(i).map_or(0, |range| narrow(value(range) - gap)))
+                };
+                Bounds {
+                    min: side(|range| range.min, 0),
+                    max: side(|range| range.max, end_gap),
+                    node,
+                }
+            }));
+        }
         Self {
             values,
-            nodes,
+            leaves: nodes.iter().map(|node| node.leaf).collect(),
+            bounds,
+            children,
             root,
-            end_gap: (version >= McVersion::V26_4) as i64,
+            end_gap,
         }
     }
 
     /// `findValue` (R-tree search warm-started with the previous result).
     pub fn find_value(&self, target: &TargetPoint, last: &mut LastResult) -> &T {
-        let leaf = self.search(self.root, &target.to_array(), last.0);
-        last.0 = Some(leaf);
-        &self.values[self.nodes[leaf].leaf.unwrap()].1
+        let target = target.to_array();
+        let distance = |leaf: usize| self.bounds[self.children[leaf].start].distance(&target);
+        let nearest = (last.0, last.0.map_or(i64::MAX, distance));
+        last.0 = self.search(self.root, &target, nearest).0;
+        let leaf = last.0.expect("R-tree search found no leaf");
+        &self.values[self.leaves[leaf].unwrap()].1
     }
 
     /// `findValue` without a previous result.
@@ -249,29 +291,24 @@ impl<T: Clone> ParameterList<T> {
         &best.1
     }
 
-    fn search(&self, node: usize, target: &[i64; 7], candidate: Option<usize>) -> usize {
-        let n = &self.nodes[node];
-        if n.leaf.is_some() {
-            return node;
-        }
-        let mut min_distance = candidate.map_or(i64::MAX, |c| self.nodes[c].distance(target, self.end_gap));
-        let mut closest = candidate;
-        for &child in &n.children {
-            let child_distance = self.nodes[child].distance(target, self.end_gap);
-            if min_distance > child_distance {
-                let leaf = self.search(child, target, closest);
-                let leaf_distance = if child == leaf {
-                    child_distance
+    /// The nearest leaf and its distance. An equally near one does not replace `nearest`.
+    fn search(
+        &self,
+        node: usize,
+        target: &[i32; 8],
+        mut nearest: (Option<usize>, i64),
+    ) -> (Option<usize>, i64) {
+        for child in &self.bounds[self.children[node].clone()] {
+            let distance = child.distance(target);
+            if distance < nearest.1 {
+                nearest = if self.leaves[child.node].is_some() {
+                    (Some(child.node), distance)
                 } else {
-                    self.nodes[leaf].distance(target, self.end_gap)
+                    self.search(child.node, target, nearest)
                 };
-                if min_distance > leaf_distance {
-                    min_distance = leaf_distance;
-                    closest = Some(leaf);
-                }
             }
         }
-        closest.expect("R-tree search found no leaf")
+        nearest
     }
 }
 
@@ -367,4 +404,60 @@ fn subtree(nodes: &mut Vec<Node>, children: Vec<usize>) -> usize {
         children,
     });
     nodes.len() - 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_tree_finds_a_nearest_value() {
+        let mut state = 1u64;
+        let mut coord = || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((state >> 40) % 21) as f32 / 10.0 - 1.0
+        };
+        let mut range = || {
+            let (a, b) = (coord(), coord());
+            Parameter::span(a.min(b), a.max(b))
+        };
+        let values: Vec<_> = (0..500)
+            .map(|_| {
+                let point = ParameterPoint {
+                    temperature: range(),
+                    humidity: range(),
+                    continentalness: range(),
+                    erosion: range(),
+                    depth: range(),
+                    weirdness: range(),
+                    offset: 0,
+                };
+                (point, point)
+            })
+            .collect();
+        for version in [McVersion::V1_18_2, McVersion::V26_4] {
+            let list = ParameterList::new(version, values.clone());
+            let mut last = LastResult::default();
+            for _ in 0..2000 {
+                let [t, h, c, e, d, w] = std::array::from_fn(|_| range().min);
+                let target =
+                    TargetPoint { temperature: t, humidity: h, continentalness: c, erosion: e, depth: d, weirdness: w };
+                let gap = |point: &ParameterPoint| -> i64 {
+                    let axes = [
+                        (point.temperature, t),
+                        (point.humidity, h),
+                        (point.continentalness, c),
+                        (point.erosion, e),
+                        (point.depth, d),
+                        (point.weirdness, w),
+                    ];
+                    let gaps = axes.map(|(range, at)| range.distance(at, list.end_gap).pow(2));
+                    gaps.iter().sum::<i64>()
+                };
+                let nearest = gap(list.find_value_brute_force(&target));
+                assert_eq!(gap(list.find_value(&target, &mut last)), nearest);
+                assert_eq!(gap(list.find_value_afresh(&target)), nearest);
+            }
+        }
+    }
 }
