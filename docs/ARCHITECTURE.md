@@ -193,4 +193,3 @@ A change in `vendor` is the last choice, and only when the generator itself is w
 | `tools/verify-structures.py` | Checks for every version that each kind of structure is found |
 | `tools/verify-26.3.sh` | Builds the command line on Linux and tries it with 26.3: terrain, a picture and the generator tests |
 | `tools/package/README.txt` | Becomes the read-me file in the portable zip |
-| `tools/make_branding.py` | Draws every logo, icon and banner in `assets/branding`, `--check` compares them with the drawings |

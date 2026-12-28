@@ -1,6 +1,6 @@
 # Updates
 
-MCSEEDR tells its users about a new version and installs it after one click. This page explains what happens, what is checked and why it is built this way. Nothing has been released yet, so it describes what the finished app does once there is a release. The steps for publishing a version are in [RELEASING.md](RELEASING.md).
+MCSEEDR tells its users about a new version and installs it after one click. This page explains what happens, what is checked and why it is built this way. Nothing has been released yet, so it describes what the finished app does once there is a release.
 
 ## What a user sees
 
@@ -86,7 +86,7 @@ The programs are not signed. Somebody who downloads the setup or the portable zi
 
 Updates inside the app do not go through the browser. On computers with Smart App Control switched on, Windows can block unsigned programs without a way on.
 
-A signature would carry the reputation of a file from version to version. [RELEASING.md](RELEASING.md#signing) says what it needs.
+A signature would carry the reputation of a file from version to version.
 
 ## Channels
 

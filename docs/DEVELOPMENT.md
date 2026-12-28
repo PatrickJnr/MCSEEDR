@@ -6,7 +6,7 @@
 
 - Rust: `rust-toolchain.toml` pins the version, rustup installs it by itself.
 - A C compiler for the Cubiomes library. On Windows the Visual Studio C++ build tools are enough.
-- Python 3 for the scripts in `tools`. `make_branding.py` also needs Pillow.
+- Python 3 for the scripts in `tools`.
 - On Linux the usual X11 or Wayland and Vulkan packages. Java is not needed, except by `tools/block_tables.py`, which asks for a JDK 25.
 
 ## Everyday commands
@@ -27,7 +27,7 @@ Use release builds, also for tests: the world generator is painfully slow withou
 build.bat
 ```
 
-It empties `target`, builds the app and the command line tool, and packs the setup, the portable zip and the update files into `dist\v<version>`. That needs the .NET SDK 8 or newer. `/nopause` skips the final key press, and `tools\package-windows.ps1 -SkipBuild` only packs. [RELEASING.md](RELEASING.md) has the steps from there to a published release.
+It empties `target`, builds the app and the command line tool, and packs the setup, the portable zip and the update files into `dist\v<version>`. That needs the .NET SDK 8 or newer. `/nopause` skips the final key press, and `tools\package-windows.ps1 -SkipBuild` only packs.
 
 ## Tests and game files
 
@@ -101,6 +101,6 @@ cargo build --release -p mcseedr-ui --config profile.release.debug=true
 
 - No comments in code: no line, block or doc comments, no TODOs, no section headers, no commented-out code. The vendored crates keep the style of their authors.
 - Commit messages are plain sentences in the imperative, without trailers such as `Signed-off-by`.
-- A push to `main` can publish a release, see [RELEASING.md](RELEASING.md). Work on a branch.
+- A push to `main` can publish a release, so work on a branch.
 - Keep generated or downloaded data out of the repository: no jars, worlds, caches or test pictures. Pictures for the documentation go to `docs/images` as JPEG.
 - Text in the app uses British spelling and plain words.

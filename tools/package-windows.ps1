@@ -130,4 +130,4 @@ Get-ChildItem $upload | ForEach-Object {
 }
 Write-Output ''
 if ($section.Value -match 'not released yet') { Write-Output "CHANGELOG.md still says that $version is not released yet." }
-Write-Output 'Nothing has been published. Test the update with tools\test-update.ps1, then follow docs\RELEASING.md.'
+Write-Output 'Nothing has been published. Test the update with tools\test-update.ps1 before you publish.'

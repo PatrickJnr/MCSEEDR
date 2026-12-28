@@ -130,7 +130,7 @@ MCSEEDR needs no account. It asks Mojang for game files, and for the skin of a p
 | For | Read |
 | --- | --- |
 | Using MCSEEDR | [Versions](docs/VERSION_SUPPORT.md), [accuracy](docs/ACCURACY.md), [Bedrock](docs/BEDROCK.md), [mobs](docs/MOBS.md), [links](docs/LINKS.md), [updates](docs/UPDATES.md), [changes](CHANGELOG.md) |
-| Working on it | [Contributing](CONTRIBUTING.md), [development](docs/DEVELOPMENT.md), [architecture](docs/ARCHITECTURE.md), [releasing](docs/RELEASING.md), [branding](docs/BRANDING.md) |
+| Working on it | [Contributing](CONTRIBUTING.md), [development](docs/DEVELOPMENT.md), [architecture](docs/ARCHITECTURE.md) |
 | Reporting a security problem | [Security](SECURITY.md) |
 
 ## Licence
