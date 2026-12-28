@@ -5,7 +5,7 @@
 | What | Address |
 | --- | --- |
 | Website | <https://mcseedr.grimtech.co.uk/> |
-| Download page | <https://mcseedr.grimtech.co.uk/download/> (no files there yet) |
+| Download page | <https://mcseedr.grimtech.co.uk/download/> |
 | Releases | <https://github.com/PatrickJnr/MCSEEDR/releases> |
 | Privacy page | <https://mcseedr.grimtech.co.uk/privacy/> |
 | Repository | <https://github.com/PatrickJnr/MCSEEDR> |
