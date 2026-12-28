@@ -2,6 +2,8 @@ use super::*;
 
 const PACK: &str = "GrimTech.MCSEEDR";
 const PROGRAM: &str = "mcseedr-ui.exe";
+const UPDATER: &str = "Update.exe";
+const NEST: &str = "mcseedr-setup-";
 const SHARING_VIOLATION: i32 = 32;
 static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.bin"));
 
@@ -56,22 +58,30 @@ pub(super) fn open_app(folder: &Path) -> std::io::Result<()> {
         .map(|_| ())
 }
 
+pub(super) fn only_uninstalls() -> bool {
+    PAYLOAD.is_empty()
+}
+
+fn nest() -> std::io::Result<PathBuf> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let name = format!("{NEST}{}-{}", std::process::id(), now.as_nanos());
+    let nest = std::env::temp_dir().join(name);
+    std::fs::create_dir(&nest).map(|()| nest)
+}
+
 fn unpack() -> Result<(PathBuf, PathBuf), Trouble> {
     if PAYLOAD.is_empty() {
         return Err(Trouble::new("This build of the setup carries no program."));
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
-    let name = format!("mcseedr-setup-{}-{}", std::process::id(), now.as_nanos());
-    let nest = std::env::temp_dir().join(name);
+    let failed = |error| Trouble::new(format!("The files could not be unpacked: {error}"));
+    let nest = nest().map_err(failed)?;
     let program = nest.join("MCSEEDR-setup.exe");
-    std::fs::create_dir(&nest)
-        .and_then(|()| std::fs::write(&program, PAYLOAD))
-        .map_err(|error| {
-            clear(&nest);
-            Trouble::new(format!("The files could not be unpacked: {error}"))
-        })?;
+    std::fs::write(&program, PAYLOAD).map_err(|error| {
+        clear(&nest);
+        failed(error)
+    })?;
     Ok((nest, program))
 }
 
@@ -99,6 +109,8 @@ pub(super) fn install(folder: &Path) -> Result<(), Trouble> {
         .status();
     let trouble = match ended {
         Ok(status) if status.success() && installed(folder) == Some(version()) => {
+            #[cfg(windows)]
+            uninstall::claim();
             clear(&nest);
             return Ok(());
         }
@@ -118,8 +130,86 @@ pub(super) fn hand_over(words: impl Iterator<Item = OsString>) -> i32 {
         return 1;
     };
     let ended = Command::new(&program).args(words).status();
+    #[cfg(windows)]
+    uninstall::claim();
     clear(&nest);
     ended.ok().and_then(|status| status.code()).unwrap_or(1)
+}
+
+pub(super) fn uninstall(folder: &Path) -> Result<(), Trouble> {
+    let nest = nest()
+        .map_err(|error| Trouble::new(format!("No folder could be made for the log: {error}")))?;
+    let log = nest.join("uninstall.log");
+    let ended = Command::new(folder.join(UPDATER))
+        .args(["--uninstall", "--silent", "--log"])
+        .arg(&log)
+        .current_dir(std::env::temp_dir())
+        .status();
+    let text = match ended {
+        Ok(_) if !folder.join("current").join(PROGRAM).exists() => {
+            clear(&nest);
+            return Ok(());
+        }
+        Ok(_) => "MCSEEDR could not be removed completely.".to_string(),
+        Err(error) => format!(
+            "Windows did not start the program that removes MCSEEDR: {error}. Run the setup of MCSEEDR once more to repair it, then uninstall."
+        ),
+    };
+    let log = log.is_file().then_some(log);
+    if log.is_none() {
+        clear(&nest);
+    }
+    Err(Trouble { text, log })
+}
+
+pub(super) fn uninstall_plainly(folder: &Path) -> i32 {
+    let ended = Command::new(folder.join(UPDATER))
+        .arg("--uninstall")
+        .status();
+    ended.ok().and_then(|status| status.code()).unwrap_or(1)
+}
+
+pub(super) fn around(program: &Path) -> Option<PathBuf> {
+    let current = program.parent().filter(|path| path.ends_with("current"))?;
+    let root = current.parent()?;
+    let owned = root.join(UPDATER).is_file() && !root.join(".portable").exists();
+    owned.then(|| root.to_path_buf())
+}
+
+pub(super) fn step_aside(program: &Path, root: &Path) -> std::io::Result<()> {
+    let nest = nest()?;
+    let copy = nest.join("MCSEEDR-uninstall.exe");
+    std::fs::copy(program, &copy)
+        .and_then(|_| {
+            Command::new(&copy)
+                .arg(root)
+                .current_dir(std::env::temp_dir())
+                .spawn()
+        })
+        .map(|_| ())
+        .inspect_err(|_| clear(&nest))
+}
+
+fn own_nest(program: &Path) -> Option<&Path> {
+    let nest = program.parent()?;
+    let named = nest.file_name()?.to_str()?.starts_with(NEST);
+    let real = |path: &Path| path.canonicalize().ok();
+    let inside = real(nest.parent()?)? == real(&std::env::temp_dir())?;
+    (named && inside).then_some(nest)
+}
+
+#[cfg(windows)]
+pub(super) fn tidy(program: &Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Some(nest) = own_nest(program) {
+        let _ = Command::new("cmd.exe")
+            .raw_arg(r#"/D /V:OFF /C choice /C Y /N /D Y /T 2 >nul & rmdir /S /Q "%MCSEEDR_NEST%""#)
+            .env("MCSEEDR_NEST", nest)
+            .current_dir(std::env::temp_dir())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
 }
 
 pub(super) fn settings_path() -> PathBuf {
@@ -218,10 +308,44 @@ mod tests {
     }
 
     #[test]
+    fn only_an_installed_copy_is_uninstalled() {
+        let root = lab("around");
+        let program = root.join("current/uninstall.exe");
+        assert_eq!(around(&program), None);
+        std::fs::write(root.join(UPDATER), "").unwrap();
+        assert_eq!(around(&program), Some(root.clone()));
+        assert_eq!(around(&root.join("uninstall.exe")), None);
+        std::fs::write(root.join(".portable"), "").unwrap();
+        assert_eq!(around(&program), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn only_a_folder_of_its_own_is_cleared_away() {
+        let nest = nest().unwrap();
+        assert_eq!(own_nest(&nest.join("a.exe")), Some(nest.as_path()));
+        let deeper = nest.join(format!("{NEST}1"));
+        std::fs::create_dir(&deeper).unwrap();
+        assert_eq!(own_nest(&deeper.join("a.exe")), None);
+        assert_eq!(own_nest(&std::env::temp_dir().join("a.exe")), None);
+        std::fs::remove_dir_all(nest).unwrap();
+    }
+
+    #[test]
+    fn an_uninstall_that_cannot_start_says_so() {
+        let root = lab("gone");
+        let trouble = uninstall(&root).unwrap_err();
+        assert!(trouble.text.contains("did not start") && trouble.log.is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn a_setup_without_a_program_says_so() {
         if PAYLOAD.is_empty() {
-            let trouble = install(&lab("empty")).unwrap_err();
+            let lab = lab("empty");
+            let trouble = install(&lab).unwrap_err();
             assert!(trouble.text.contains("carries no program") && trouble.log.is_none());
+            std::fs::remove_dir_all(lab).unwrap();
         }
     }
 }

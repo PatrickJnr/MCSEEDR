@@ -27,6 +27,8 @@ An installed copy and a portable copy never touch each other's folder. They shar
 
 The setup has a window of its own in the colours of the app. It says which version is installed and whether it installs, updates, repairs or goes back to an older one, and closes a running MCSEEDR after saying so. It asks two things, usage statistics and Discord status. Both are off until the user switches them on, and a later run shows what was chosen before. `MCSEEDR-windows-x64-setup.exe --silent` installs without a window and without questions, and leaves both choices as they were: off on a new computer.
 
+If MCSEEDR is already installed, the setup also has an **Uninstall** button. The Windows settings open the same window through `current\uninstall.exe`, which is the setup without the app inside. It says what is removed and what stays before anything happens.
+
 ## What stays
 
 | Place | Content | During an update |
@@ -39,7 +41,7 @@ The setup has a window of its own in the colours of the app. It says which versi
 
 MCSEEDR has never kept user data beside its programs, so nothing had to move. The package is called `GrimTech.MCSEEDR` because the installer owns the folder of that name and deletes it when MCSEEDR is uninstalled. With the name `MCSEEDR` that would be the folder with the settings. A test keeps the two names apart.
 
-Uninstalling removes the program folder, the shortcuts and the entry for links. `%LOCALAPPDATA%\MCSEEDR` stays until the user deletes it. The updater writes `%LOCALAPPDATA%\velopack\velopack_GrimTech.MCSEEDR.log`. If the setup fails, it keeps its own log in a folder `mcseedr-setup-…` in `%TEMP%` and shows it with **Show the log**.
+Uninstalling removes the program folder, the shortcuts and the entry for links. `%LOCALAPPDATA%\MCSEEDR` stays until the user deletes it. The updater writes `%LOCALAPPDATA%\velopack\velopack_GrimTech.MCSEEDR.log`. If installing or uninstalling fails, the window keeps its own log in a folder `mcseedr-setup-…` in `%TEMP%` and shows it with **Show the log**.
 
 ## How it works
 
@@ -51,7 +53,7 @@ The framework is [Velopack](https://velopack.io). `crates/ui/src/updates.rs` dec
 4. The SHA-256 of the file has to match the list. If it does not, the file is deleted, the notice says so and the old version goes on running.
 5. MCSEEDR closes. `Update.exe` unpacks the package, moves `current` away, puts the new folder in its place and starts the new version.
 
-The setup has 61 MB, the portable zip and the full package 41 MB. A difference is much smaller. The first update of a portable copy always loads the full package, and so does every update that follows one put together from a difference, because that package has the published content but is compressed differently.
+The setup has 67 MB, the full package 47 MB and the portable zip 41 MB. A difference is much smaller. The first update of a portable copy always loads the full package, and so does every update that follows one put together from a difference, because that package has the published content but is compressed differently.
 
 The update check is not telemetry. It works with the statistics switched off. The request carries the address of the file and the name MCSEEDR, but no version, no ID and nothing about the computer. As with every website, GitHub sees the IP address.
 

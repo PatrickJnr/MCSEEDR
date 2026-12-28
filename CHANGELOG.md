@@ -71,5 +71,7 @@ MCSEEDR shows the world behind a Minecraft seed without starting the game: in 3D
 
 ### Files
 
-- The setup installs MCSEEDR for your user and needs no administrator rights. The portable zip only has to be unpacked.
+- MCSEEDR-windows-x64-setup.exe installs MCSEEDR for your user and needs no administrator rights. Run it again to repair or uninstall.
+- MCSEEDR-windows-x64-portable.zip only has to be unpacked.
+- The .nupkg file and releases.win.json are for the updater inside the app. You do not need them.
 - GitHub lists the SHA-256 of every file on the page of the release. In PowerShell, Get-FileHash followed by the name of the file shows yours.

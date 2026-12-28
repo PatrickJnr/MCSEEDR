@@ -31,6 +31,8 @@ mod telemetry;
 mod tests;
 mod theme;
 mod tour;
+#[cfg(windows)]
+mod uninstall;
 mod updates;
 mod view;
 mod viewport;
@@ -368,6 +370,7 @@ fn main() -> eframe::Result {
         #[cfg(windows)]
         let start = start
             .on_after_install_fast_callback(|_| links::on_install())
+            .on_after_update_fast_callback(|_| uninstall::claim())
             .on_before_uninstall_fast_callback(|_| links::on_uninstall());
         let mut start = start;
         start.run();

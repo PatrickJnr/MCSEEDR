@@ -2381,6 +2381,7 @@ dependencies = [
  "serde",
  "serde_json",
  "wgpu",
+ "windows-registry",
  "winresource",
 ]
 

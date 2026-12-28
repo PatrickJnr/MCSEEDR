@@ -14,7 +14,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 | `crates/saves` | Reads the saves of Minecraft: seed, version, spawn, world type, chunks and places. Finds the worlds on this computer. Never writes. |
 | `crates/ui` | The desktop app, built with egui. |
 | `crates/cli` | The `mcseedr` command. |
-| `crates/setup` | The window of the Windows setup. |
+| `crates/setup` | The window that installs and uninstalls MCSEEDR on Windows. |
 
 `vendor/chunker-data` and `vendor/chunker-worldgen` are copies of the chunker crates 0.3.3 with support for 20 older versions added. `native/dxc` holds the shader compiler that ships with the Windows build.
 

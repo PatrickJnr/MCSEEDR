@@ -29,6 +29,9 @@ if (-not $SkipBuild) {
     cargo build --workspace --release @private
     if ($LASTEXITCODE -ne 0) { throw 'cargo build --workspace --release failed' }
 }
+$env:MCSEEDR_PAYLOAD = $null
+cargo build --release -p mcseedr-setup @private
+if ($LASTEXITCODE -ne 0) { throw 'cargo build --release -p mcseedr-setup failed' }
 
 $stage = "$root/target/package/$tag"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -45,7 +48,8 @@ foreach ($file in $files) {
     if (-not (Test-Path $file)) { throw "missing package input $file" }
     Copy-Item $file $stage
 }
-foreach ($name in 'mcseedr-ui.exe', 'mcseedr.exe') {
+Copy-Item 'target/release/mcseedr-setup.exe' "$stage/uninstall.exe"
+foreach ($name in 'mcseedr-ui.exe', 'mcseedr.exe', 'uninstall.exe') {
     if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$stage/$name")) -match 'VCRUNTIME\d+\.dll') {
         throw "$name needs the Visual C++ runtime, which a fresh Windows does not have"
     }
@@ -116,6 +120,7 @@ for ($try = 1; -not $archive; $try++) {
     }
 }
 try {
+    $archive.GetEntry('current/uninstall.exe').Delete()
     [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive, "$stage/README.txt", 'README.txt')
     $names = @($archive.Entries | ForEach-Object { $_.FullName })
 } finally {

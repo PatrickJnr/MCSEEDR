@@ -43,8 +43,8 @@ Good to know
 Remove
 ------
 Delete the folder with MCSEEDR.exe. If you used the setup program, uninstall
-MCSEEDR in the Windows settings under Apps. Both leave your settings, saved
-seeds and game files. Delete %LOCALAPPDATA%\MCSEEDR to remove those too.
+MCSEEDR in the Windows settings under Apps, or run the setup again and choose
+Uninstall. Both leave your settings, saved seeds and game files. Delete %LOCALAPPDATA%\MCSEEDR to remove those too.
 
 Command line
 ------------

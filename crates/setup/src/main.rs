@@ -7,6 +7,9 @@ mod install;
 #[allow(dead_code)]
 #[path = "../../ui/src/theme.rs"]
 mod theme;
+#[cfg(windows)]
+#[path = "../../ui/src/uninstall.rs"]
+mod uninstall;
 #[allow(dead_code)]
 #[path = "../../ui/src/widgets.rs"]
 mod widgets;
@@ -37,13 +40,16 @@ const ISLAND: &[u8] = include_bytes!("../../../assets/branding/app/island-600.pn
 enum Stage {
     Asking,
     Reading,
+    Leaving,
     Working(mpsc::Receiver<Result<Option<String>, Trouble>>),
     Ready(Option<String>),
+    Gone,
     Failed(Trouble),
 }
 
 struct Setup {
     stage: Stage,
+    removing: bool,
     folder: PathBuf,
     before: Option<Version>,
     open: bool,
@@ -66,10 +72,19 @@ fn fact(ui: &mut egui::Ui, icon: &str, text: &str) {
     });
 }
 
+fn muted(ui: &mut egui::Ui, text: impl Into<String>) {
+    let text = egui::RichText::new(text).color(c_muted());
+    ui.add(egui::Label::new(text).wrap());
+}
+
 impl Setup {
     fn new(ctx: &egui::Context, folder: PathBuf, choices: Choices) -> Self {
         Self {
-            stage: Stage::Asking,
+            stage: match only_uninstalls() {
+                true => Stage::Leaving,
+                false => Stage::Asking,
+            },
+            removing: only_uninstalls(),
             before: installed(&folder),
             open: is_open(&folder),
             looked: 0.0,
@@ -93,6 +108,18 @@ impl Setup {
             let _ = tell.send(ended);
             ctx.request_repaint();
         });
+        self.removing = false;
+        self.stage = Stage::Working(hear);
+    }
+
+    fn remove(&mut self, ctx: &egui::Context) {
+        let (tell, hear) = mpsc::channel();
+        let (ctx, folder) = (ctx.clone(), self.folder.clone());
+        std::thread::spawn(move || {
+            let _ = tell.send(install::uninstall(&folder).map(|()| None));
+            ctx.request_repaint();
+        });
+        self.removing = true;
         self.stage = Stage::Working(hear);
     }
 
@@ -150,7 +177,7 @@ impl Setup {
         let (title, text, _) = self.plan();
         ui.label(bold(title, 21.0));
         ui.add_space(2.0);
-        ui.add(egui::Label::new(egui::RichText::new(text).color(c_muted())).wrap());
+        muted(ui, text);
         ui.add_space(16.0);
         ui.label(bold("Two things you decide", 14.0));
         let whose = match self.before {
@@ -194,6 +221,68 @@ impl Setup {
         });
     }
 
+    fn leave(&self, ui: &mut egui::Ui) {
+        let Some(version) = &self.before else {
+            ui.label(bold("MCSEEDR is not installed", 21.0));
+            ui.add_space(2.0);
+            muted(
+                ui,
+                "There is nothing to uninstall for your Windows account. To remove a portable copy, delete its folder.",
+            );
+            return;
+        };
+        ui.label(bold("Uninstall MCSEEDR", 21.0));
+        ui.add_space(2.0);
+        muted(
+            ui,
+            format!("Version {version} is installed. This removes it from your Windows account."),
+        );
+        ui.add_space(16.0);
+        ui.label(bold("What is removed", 14.0));
+        ui.add_space(4.0);
+        fact(ui, icons::TRASH, "The program and its updates");
+        fact(
+            ui,
+            icons::TRASH,
+            "The entries in the Start menu and on the desktop",
+        );
+        fact(
+            ui,
+            icons::TRASH,
+            "The entry that opens seed links in MCSEEDR",
+        );
+        ui.add_space(16.0);
+        ui.label(bold("What stays", 14.0));
+        ui.add_space(4.0);
+        fact(
+            ui,
+            icons::CHECK,
+            "Your Minecraft worlds. They are never touched.",
+        );
+        let user = default_user_dir();
+        if user.is_dir() {
+            fact(
+                ui,
+                icons::CHECK,
+                "Your settings and saved seeds, in case you come back. Delete this folder yourself if you want nothing left:",
+            );
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(user.display().to_string())
+                        .size(12.0)
+                        .monospace(),
+                )
+                .wrap(),
+            );
+            ui.add_space(6.0);
+            let show = btn("Show the folder").icon(icons::FOLDER_OPEN).small();
+            if show.clicked(ui) {
+                let _ = Command::new("explorer.exe").arg(user).spawn();
+            }
+        }
+    }
+
     fn read(&self, ui: &mut egui::Ui) {
         ui.label(bold("Usage statistics", 21.0));
         ui.add_space(4.0);
@@ -220,9 +309,14 @@ impl Setup {
         match &self.stage {
             Stage::Asking => self.ask(ui),
             Stage::Reading => self.read(ui),
+            Stage::Leaving => self.leave(ui),
             Stage::Working(_) => {
                 ui.add_space(150.0);
-                ui.label(bold("Putting MCSEEDR in place", 21.0));
+                let title = match self.removing {
+                    true => "Removing MCSEEDR",
+                    false => "Putting MCSEEDR in place",
+                };
+                ui.label(bold(title, 21.0));
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new("This takes a few seconds.").color(c_muted()));
                 ui.add_space(14.0);
@@ -239,11 +333,26 @@ impl Setup {
                 ui.label(bold("MCSEEDR is ready", 21.0));
                 ui.add_space(4.0);
                 let text = "You find it in the Start menu and on the desktop. This setup file is no longer needed.";
-                ui.add(egui::Label::new(egui::RichText::new(text).color(c_muted())).wrap());
+                muted(ui, text);
                 if let Some(trouble) = trouble {
                     ui.add_space(10.0);
                     problem(ui, trouble);
                 }
+            }
+            Stage::Gone => {
+                ui.add_space(130.0);
+                ui.label(
+                    egui::RichText::new(icons::CHECK_CIRCLE)
+                        .size(40.0)
+                        .color(c_accent()),
+                );
+                ui.add_space(4.0);
+                ui.label(bold("MCSEEDR is removed", 21.0));
+                ui.add_space(4.0);
+                muted(
+                    ui,
+                    "Thank you for trying it. Your Minecraft worlds, settings and saved seeds are still there.",
+                );
             }
             Stage::Failed(trouble) => {
                 ui.add_space(130.0);
@@ -278,11 +387,26 @@ impl Setup {
                     self.start(&ctx);
                 }
                 leave = btn("Cancel").clicked(ui);
-                if self.open {
+                if self.before.is_some() {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        let text = "MCSEEDR is open. It will be closed.";
-                        ui.label(egui::RichText::new(text).size(12.0).color(c_approx()));
+                        if btn("Uninstall").icon(icons::TRASH).clicked(ui) {
+                            self.stage = Stage::Leaving;
+                        }
                     });
+                }
+            }
+            Stage::Leaving => {
+                if self.before.is_some() && btn("Uninstall").danger().width(wide).clicked(ui) {
+                    self.remove(&ctx);
+                }
+                if only_uninstalls() {
+                    let word = match self.before {
+                        Some(_) => "Cancel",
+                        None => "Close",
+                    };
+                    leave = btn(word).clicked(ui);
+                } else if btn("Back").clicked(ui) {
+                    self.stage = Stage::Asking;
                 }
             }
             Stage::Reading => {
@@ -307,10 +431,14 @@ impl Setup {
                 }
                 leave |= btn("Close").clicked(ui);
             }
+            Stage::Gone => leave = btn("Close").primary().width(wide).clicked(ui),
             Stage::Failed(trouble) => {
                 let log = trouble.log.clone();
                 if btn("Try again").primary().width(wide).clicked(ui) {
-                    self.stage = Stage::Asking;
+                    self.stage = match self.removing {
+                        true => Stage::Leaving,
+                        false => Stage::Asking,
+                    };
                 }
                 leave = btn("Close").clicked(ui);
                 if let Some(log) = log
@@ -332,6 +460,7 @@ impl eframe::App for Setup {
         if let Stage::Working(hear) = &self.stage {
             if let Ok(ended) = hear.try_recv() {
                 self.stage = match ended {
+                    Ok(_) if self.removing => Stage::Gone,
                     Ok(trouble) => Stage::Ready(trouble),
                     Err(trouble) => Stage::Failed(trouble),
                 };
@@ -360,6 +489,11 @@ impl eframe::App for Setup {
                 .show_separator_line(false)
                 .frame(egui::Frame::new())
                 .show(ui, |ui| {
+                    if self.open && matches!(self.stage, Stage::Asking | Stage::Leaving) {
+                        let text = "MCSEEDR is open. It will be closed.";
+                        ui.label(egui::RichText::new(text).size(12.0).color(c_approx()));
+                        ui.add_space(6.0);
+                    }
                     let row = egui::Layout::right_to_left(egui::Align::Center);
                     ui.allocate_ui_with_layout(
                         egui::vec2(ui.available_width(), CONTROL),
@@ -388,14 +522,39 @@ fn main() {
     #[cfg(windows)]
     only_system_libraries();
     let mut words = std::env::args_os().skip(1).peekable();
-    if words.peek().is_some() {
-        std::process::exit(hand_over(words));
+    if !only_uninstalls() {
+        if words.peek().is_some() {
+            std::process::exit(hand_over(words));
+        }
+        let Some(folder) = folder() else {
+            std::process::exit(hand_over(std::iter::empty()));
+        };
+        if !show("MCSEEDR Setup", folder) {
+            std::process::exit(hand_over(std::iter::empty()));
+        }
+        return;
     }
-    let Some(folder) = folder() else {
-        std::process::exit(hand_over(std::iter::empty()));
+    let program = std::env::current_exe().unwrap_or_default();
+    let root = words.next().map(PathBuf::from);
+    if root.is_none()
+        && let Some(root) = around(&program)
+        && step_aside(&program, &root).is_ok()
+    {
+        return;
+    }
+    let Some(root) = root.or_else(|| around(&program)).or_else(folder) else {
+        std::process::exit(1);
     };
+    let plainly = !show("MCSEEDR Uninstall", root.clone());
+    let code = if plainly { uninstall_plainly(&root) } else { 0 };
+    #[cfg(windows)]
+    tidy(&program);
+    std::process::exit(code);
+}
+
+fn show(title: &str, folder: PathBuf) -> bool {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("MCSEEDR Setup")
+        .with_title(title)
         .with_inner_size(SIZE)
         .with_resizable(false)
         .with_maximize_button(false);
@@ -419,7 +578,7 @@ fn main() {
     };
     let saved = settings(&settings_path());
     let ended = eframe::run_native(
-        "MCSEEDR Setup",
+        title,
         options,
         Box::new(move |cc| {
             install_fonts(&cc.egui_ctx);
@@ -427,7 +586,5 @@ fn main() {
             Ok(Box::new(Setup::new(&cc.egui_ctx, folder, choices(&saved))))
         }),
     );
-    if ended.is_err() {
-        std::process::exit(hand_over(std::iter::empty()));
-    }
+    ended.is_ok()
 }
