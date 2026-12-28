@@ -23,14 +23,7 @@ pub(super) struct Palette {
     at: usize,
 }
 
-const COMMANDS: [(&str, &str, &str, &str, Command); 19] = [
-    (
-        icons::COMPASS,
-        "Start an expedition",
-        "",
-        "game play walk explore landmarks glider adventure",
-        |app, ctx| app.start_expedition(ctx),
-    ),
+const COMMANDS: [(&str, &str, &str, &str, Command); 18] = [
     (
         icons::HOUSE,
         "Back to the start",
@@ -306,6 +299,16 @@ impl McseedrApp {
             .into_iter()
             .map(|(icon, title, keys, words, run)| entry(icon, title, keys, words, run))
             .collect();
+        if expedition::OFFERED {
+            let words = "game play walk explore landmarks glider adventure";
+            all.push(entry(
+                icons::COMPASS,
+                "Start an expedition",
+                "",
+                words,
+                |app, ctx| app.start_expedition(ctx),
+            ));
+        }
         for dimension in self.dimensions() {
             let title = match dimension {
                 Dimension::Overworld => "Go to the Overworld",

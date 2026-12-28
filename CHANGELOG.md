@@ -44,11 +44,6 @@ MCSEEDR shows the world behind a Minecraft seed without starting the game: in 3D
 - Four colour themes with readable contrast, names for screen readers, and sound that is off until you turn it on.
 - A log is written after a crash, and the app says where it is.
 
-### Expedition
-
-- A small game inside the viewer: walk and glide from the spawn of a seed to five of its landmarks. Type "expedition" after Ctrl+K.
-- You have a compass, health, breath, a glider and flares. At the end a card shows your route, your times and your best time in that world.
-
 ### Maps
 
 - Biomes, structures and slime chunks for Java from Beta 1.7 to 1.17.

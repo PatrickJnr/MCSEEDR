@@ -43,8 +43,6 @@ It is a free, open source app for Windows 10 and 11. You need neither Minecraft 
 
 **Find.** Press Ctrl+K and type "village", "cherry grove", "fox" or coordinates. Search for structures and biomes, compare two seeds, or let MCSEEDR look for a seed that has what you want. The map adds slime chunks and height lines. On versions with a map only, structures are [candidates](docs/ACCURACY.md#known-differences).
 
-**Go on an expedition.** Start on foot at the spawn of the seed and follow a compass to five real landmarks. The first one gives you a glider. At the end you get a card with your route, your time and a picture of every landmark. Press Ctrl+K and type "expedition".
-
 **Open your own worlds.** Drop the folder of a Minecraft world or its `level.dat` on the window, or let MCSEEDR look for worlds in the folders of Minecraft and the usual launchers. It takes the seed, the version and the spawn from the save. In the 3D versions the chunks you visited look as you left them, and everything further away comes from the seed. A list finds buildings, signs, beds, portals, players and everything with a name. MCSEEDR never changes anything in the folder.
 
 **Look closer.** The gallery shows every mob of the chosen version with its variants, young and movements. The player view shows any skin and cape, from a file or by player name.

@@ -195,11 +195,11 @@ pub(super) fn feel_controls(ui: &mut egui::Ui, prefs: &mut UiSettings) {
         "Sound",
         "Steps, wind, water, rain and animals while you walk or fly",
     );
-    for (value, label) in [
-        (&mut prefs.sound_volume, "Volume"),
-        (&mut prefs.music_volume, "Expedition music"),
-    ] {
-        slider(ui, label, value, 0.0..=1.0, 0.01, percent);
+    let volume = &mut prefs.sound_volume;
+    slider(ui, "Volume", volume, 0.0..=1.0, 0.01, percent);
+    if expedition::OFFERED {
+        let volume = &mut prefs.music_volume;
+        slider(ui, "Expedition music", volume, 0.0..=1.0, 0.01, percent);
     }
     slider(
         ui,

@@ -620,7 +620,10 @@ impl McseedrApp {
                         self.load(ctx, true);
                     }
                     let game = icon_btn(icons::COMPASS, "Start an expedition: find five landmarks");
-                    if width >= 800.0 && game.enabled(self.world_ready()).clicked(ui) {
+                    if expedition::OFFERED
+                        && width >= 800.0
+                        && game.enabled(self.world_ready()).clicked(ui)
+                    {
                         self.start_expedition(ctx);
                     }
                     self.version_button(ui, ctx, width >= 900.0);

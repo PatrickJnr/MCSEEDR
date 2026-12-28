@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 type Picture = (usize, [u32; 2], Vec<u8>);
 
+pub(super) const OFFERED: bool = false;
 const STOPS: usize = 5;
 const LEGS: [f64; STOPS] = [250.0, 420.0, 600.0, 750.0, 900.0];
 const NEAREST_LEG: f64 = 90.0;
