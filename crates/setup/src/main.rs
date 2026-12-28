@@ -134,7 +134,7 @@ impl Setup {
             );
         });
         let middle = ui.max_rect().center() + egui::vec2(0.0, 34.0);
-        let size = egui::vec2(SIDE - 24.0, (SIDE - 24.0) * 443.0 / 600.0);
+        let size = egui::vec2(SIDE - 24.0, (SIDE - 24.0) * 441.0 / 600.0);
         egui::Image::new((self.island.id(), size))
             .paint_at(ui, egui::Rect::from_center_size(middle, size));
         ui.painter().text(
