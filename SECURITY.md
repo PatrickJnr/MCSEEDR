@@ -12,7 +12,7 @@ One person looks after MCSEEDR in their spare time, so there are no guaranteed t
 
 ## Which versions are looked after
 
-Only the newest release. Corrections come as a new version, which the app offers by itself. Until the first release, that means the newest state of `main`.
+Only the newest release. Corrections come as a new version, which the app offers by itself.
 
 ## What counts
 

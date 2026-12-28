@@ -1,6 +1,6 @@
 # Updates
 
-MCSEEDR tells its users about a new version and installs it after one click. This page explains what happens, what is checked and why it is built this way. Nothing has been released yet, so it describes what the finished app does once there is a release.
+MCSEEDR tells its users about a new version and installs it after one click. This page explains what happens, what is checked and why it is built this way.
 
 ## What a user sees
 

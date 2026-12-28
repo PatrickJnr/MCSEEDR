@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.0 (not released yet)
+## 0.1.0 (28 December 2026)
 
 MCSEEDR shows the world behind a Minecraft seed without starting the game: in 3D for Java 1.18.2 to 26.4.1, as a map for older Java versions and for Bedrock. This is the first release.
 

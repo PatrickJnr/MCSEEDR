@@ -14,7 +14,7 @@
 
 MCSEEDR shows the world of a Minecraft seed in 3D without starting the game. It reads the official files of the version you choose, generates the world from them and draws it with the game's own blocks and mobs.
 
-It is a free, open source app for Windows 10 and 11. You need neither Minecraft nor Java. **Nothing has been released yet:** for now you [build it from the source](#get-started).
+It is a free, open source app for Windows 10 and 11. You need neither Minecraft nor Java. [Download the newest version](https://github.com/PatrickJnr/MCSEEDR/releases/latest) or [build it from the source](#get-started).
 
 <table>
   <tr>
@@ -53,7 +53,14 @@ It is a free, open source app for Windows 10 and 11. You need neither Minecraft 
 
 ## Get started
 
-There is no download yet, so build the app yourself. You need [Rust](https://rustup.rs) and, on Windows, the C++ build tools of Visual Studio.
+Take one of these two files from the [newest release](https://github.com/PatrickJnr/MCSEEDR/releases/latest):
+
+- **MCSEEDR-windows-x64-setup.exe** installs the app for your user, without administrator rights.
+- **MCSEEDR-windows-x64-portable.zip** only has to be unpacked.
+
+The programs are not signed, so Windows may show a warning before they start.
+
+To build the app yourself, you need [Rust](https://rustup.rs) and, on Windows, the C++ build tools of Visual Studio.
 
 ```sh
 git clone https://github.com/PatrickJnr/MCSEEDR.git
