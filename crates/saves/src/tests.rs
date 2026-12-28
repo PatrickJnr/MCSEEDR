@@ -1047,6 +1047,8 @@ fn the_code_that_reads_worlds_cannot_write() {
     let code = [
         include_str!("lib.rs"),
         include_str!("nbt.rs"),
+        include_str!("places.rs"),
+        include_str!("region.rs"),
         include_str!("scan.rs"),
         include_str!("versions.rs"),
     ];
