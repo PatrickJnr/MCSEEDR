@@ -7,6 +7,9 @@ Set-Location $root
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
 $env:MCSEEDR_TEST_FEED = $null
+$env:CFLAGS = "/d1trimfile:$HOME\"
+$home_path = $HOME -replace '\\', '\\'
+$private = @('--config', "target.x86_64-pc-windows-msvc.rustflags=[`"--remap-path-prefix=$home_path=~`"]")
 
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
     throw 'The installer is made with Velopack, which needs the .NET SDK 8 or newer. Get it from https://dotnet.microsoft.com/download'
@@ -23,7 +26,7 @@ $section = [regex]::Match($changes, "(?ms)^## $([regex]::Escape($version))(?![\w
 if (-not $section.Success) { throw "CHANGELOG.md has no section for $version" }
 
 if (-not $SkipBuild) {
-    cargo build --workspace --release
+    cargo build --workspace --release @private
     if ($LASTEXITCODE -ne 0) { throw 'cargo build --workspace --release failed' }
 }
 
@@ -90,7 +93,7 @@ Copy-Item "$releases/releases.win.json" $upload
 $carried = "$releases/GrimTech.MCSEEDR-win-Setup.exe"
 $env:MCSEEDR_PAYLOAD = $carried
 try {
-    cargo build --release -p mcseedr-setup
+    cargo build --release -p mcseedr-setup @private
     if ($LASTEXITCODE -ne 0) { throw 'cargo build --release -p mcseedr-setup failed' }
 } finally {
     $env:MCSEEDR_PAYLOAD = $null
