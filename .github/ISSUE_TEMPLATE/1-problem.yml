@@ -28,5 +28,5 @@ body:
     id: world
     attributes:
       label: Seed, Minecraft version and coordinates
-      description: Only if it happens in one place. The button with the chain copies all of it as a link.
+      description: Only if it happens in one place. For a Java release, the button with the chain copies seed, version, x and z as a link.
       placeholder: dasboot, Java 26.3, 1734 76 -2072

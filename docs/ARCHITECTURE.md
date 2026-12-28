@@ -6,7 +6,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 
 | Crate | Job |
 | --- | --- |
-| `crates/core` | Types that everything shares: seeds, versions, biomes, structures, voxel and mob data. No dependencies apart from serde. |
+| `crates/core` | Types that everything shares: seeds, links, versions, biomes, structures, voxel and mob data. Depends on serde and thiserror only. |
 | `crates/java` | Reads the game jars, generates worlds, lets fluids flow, builds far terrain, runs the game's model code, keeps the chunk cache. |
 | `crates/cubiomes` | Safe wrapper around the C library in `native/cubiomes`: biome maps and structure positions for old Java and for Bedrock. |
 | `crates/renderer` | Meshes, GPU renderer, sky, water, shadows and a small software rasteriser for the command line. |
@@ -20,7 +20,7 @@ MCSEEDR turns a seed and a version into a picture in four steps: it reads the ga
 
 ## Reading the game
 
-Nothing from Minecraft is part of this repository. The app downloads the client and server jar of a version from Mojang and checks them against Mojang's checksums.
+The app downloads the client and server jar of a version from Mojang and checks them against Mojang's checksums. Apart from the few tables named in [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md#minecraft), nothing from Minecraft is part of this repository.
 
 - **Server jar:** world settings, noise, biomes, structures, templates, loot tables and tags. The generator reads the JSON and NBT files as they are.
 - **Client jar:** block states, block models, textures, colour maps, sky colours, language files. `crates/java/src/textures` bakes them into one 4096 x 4096 atlas with mip levels.
@@ -45,7 +45,7 @@ Finished chunks go to a disk cache, packed with lz4 and limited to 2 GB. `CHUNK_
 
 A stream can be longer than the ring of neighbours is wide. A tile therefore ends its streams 15 blocks from where they start and remembers these places. In the app `streams.rs` lets them run on as soon as the chunks around them are there, and the chunks they reach are drawn again. This part is not stored, because it depends on the chunks that are loaded.
 
-**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, up to 32 km. It is a set of square tiles of 32 x 32 columns. A column stands for 1 block next to the loaded chunks, and for 2, 4, 8 and up to 256 blocks farther out: a tile is split as long as it is closer than 128 times its step.
+**Far terrain** (`far.rs`) covers everything beyond the loaded chunks, 16 km by default and up to 32 km. It is a set of square tiles of 32 x 32 columns. A column stands for 1 block next to the loaded chunks, and for 2, 4, 8 and up to 256 blocks farther out: a tile is split as long as it is closer than 128 times its step.
 
 | Distance | Step | Ground | Trees | Buildings |
 | --- | --- | --- | --- | --- |
@@ -63,15 +63,14 @@ In the End, columns of up to 8 blocks use the grid of the game itself, so the fa
 
 | In the End | Shown up to |
 | --- | --- |
-| Whole chorus plants | 512 blocks |
-| Stems of chorus plants | 1 km |
+| Chorus plants | 1 km |
 | Small islands | 2 km |
 | End cities and ships | 4 km |
 | Obsidian pillars of the main island | 8 km |
 
 In the Nether a column has several storeys, so a tile holds one sheet of tops and undersides for each of them. The carving masks of the game cut the caves into the rock. Lava fills everything below its sea level and lights the rock for the 14 blocks above. Fungi, basalt columns, deltas, glowstone and buildings are boxes in this space. The far Nether ends after 768 blocks, where the haze has long hidden it.
 
-`building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. The map uses the same tiles. In the 3D view, pins name the structures within 640 blocks, also where no chunks are loaded.
+`building.rs` places the pieces of a structure on the far ground, closes everything that cannot be seen from outside and keeps the faces of what is left. Buildings that lie mostly below the ground or the sea are not drawn there: ancient cities, strongholds, mineshafts, trial chambers, trail ruins, buried treasure, ocean ruins and nether fossils. The map uses the same tiles. In the 3D view, pins name the structures within 640 blocks, also where no chunks are loaded.
 
 **Old Java versions and Bedrock** have no generator here. For them the Cubiomes library supplies biomes, structure positions and slime chunks.
 
@@ -84,7 +83,7 @@ In the Nether a column has several storeys, so a tile holds one sheet of tops an
 - **Nothing is trusted.** Names lose control characters and formatting codes and are cut to 120 characters. The name of a data pack is used as a path only if it is a plain file name.
 - **The backup is the second choice.** `level.dat_old` is read when `level.dat` is missing or damaged, never when another program holds it, and the summary says so.
 
-`scan.rs` knows the folders of the launchers and looks at fixed depths in them. Folders that the user adds are searched five levels deep. Links are not followed, and a search ends after 2,000 worlds or 100,000 entries.
+`scan.rs` knows the folders of the launchers and looks at fixed depths in them. Folders that the user adds are searched five levels deep. Links to other folders are not followed there, and a search ends after 2,000 worlds or 100,000 entries.
 
 `region.rs` reads the region files (`.mca`): packed with gzip, zlib or lz4 or not at all, and chunks in files of their own (`.mcc`). A damaged chunk is left out and does not stop the others. `places.rs` searches chunks, entities, points of interest and players for signs, named things, beds, portals and groups of things that only players place, on several threads and with fixed limits.
 
@@ -102,15 +101,15 @@ One frame consists of these passes:
 | --- | --- |
 | Shadows | Four cascades around the camera |
 | Reflection | The world mirrored at the water surface |
-| Terrain | Chunks, far terrain, mobs, sky, stars, clouds, particles on the other side of the water surface |
-| Soft light | Ambient occlusion from the depth buffer |
-| See-through | Water, ice, glass, rain, the other particles |
-| Steady | Light shafts, then a blend with the earlier frames that smooths edges and flicker (`gpu/steady.rs`) |
+| Terrain | Chunks, far terrain, mobs, sky, stars, clouds seen from below, particles on the other side of the water surface |
+| Soft light | Ambient occlusion from the depth buffer, and the light shafts |
+| See-through | Water, ice, glass, rain, clouds seen from above, the other particles |
+| Steady | Adds the light shafts and blends with the earlier frames, which smooths edges and flicker (`gpu/steady.rs`) |
 | Finish | Glow, tone mapping, output |
 
 Particles live in `crates/java/src/particles/`. `emit.rs` picks blocks around the viewer as the game does and says what they send out, `flier.rs` moves every particle on its own rules. Both run 20 times a second, and the picture shows places between two ticks. They see the world through the trait `Surroundings`, which `crates/ui/src/air.rs` answers from the loaded chunks. For pictures of a tour the particles start again from the same numbers, so that two runs give the same picture.
 
-The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. Shaders have to compile with both DXC and the older FXC compiler.
+The renderer uses wgpu, which means Direct3D 12 on Windows, and Vulkan or OpenGL on Linux. Shaders have to compile with both DXC and the older FXC compiler.
 
 ## The app
 
@@ -133,7 +132,7 @@ The renderer uses wgpu, which means Direct3D 12 on Windows and Vulkan on Linux. 
 
 MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for updates (`updates.rs`, described in [UPDATES.md](UPDATES.md)). Two more connections exist, both off by default:
 
-**Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants in `consent.rs`, which the setup shows as well. The privacy page of the website has the same ones, so change both or neither.
+**Usage statistics** (`telemetry.rs`). `Usage::notice` compares each frame with the one before and is the only place that makes events, so nothing from before the switch was turned on can be sent. A worker collects events for three seconds, sends them to `mcseedr.grimtech.co.uk` and forgets them if that fails. Seeds have a switch of their own, which starts off, and are sent as numbers, never as the text that was typed. The sentences on the Privacy page are constants in `consent.rs`, which the setup shows as well. The privacy page of the website has the same ones, so change both or neither.
 
 **Discord status** (`presence.rs`). It writes to the pipe of the Discord app on the same computer: no bot, no login, no token, no network, and no party, invite or join fields, because MCSEEDR is a single player program. It is off by default because it shows other people what somebody is looking at, and a seed can belong to a private world.
 
@@ -152,15 +151,30 @@ MCSEEDR talks to Mojang for game files and skins, and to GitHub to look for upda
 - The first window that shows a status holds a lock on `discord.lock` in the user folder. Other windows wait for it, so they never overwrite each other. Windows releases the lock when a window ends in any way.
 - On exit the status is cleared. After a crash the pipe closes with the process, and Discord drops the status of a closed pipe.
 
-The ID of the application, the keys of the pictures, the links and the labels of the two buttons are constants at the top of the file. Others see the buttons, the user does not: that is how Discord works. **On the day of the first public download** change `"Get MCSEEDR"` there to `"Download MCSEEDR"`, one line.
+The ID of the application, the keys of the pictures, the links and the labels of the two buttons are constants at the top of the file. Others see the buttons, the user does not: that is how Discord works.
 
 A choice about privacy holds for every open window: each one looks every two seconds whether the settings file has changed and takes over the Discord status, the statistics and the ID.
 
-The pipe is handled by the crate `discord-rich-presence`, pinned to 1.2.0. It is MIT licensed, had its last release in December 2026, has no unsafe code and opens nothing but the local pipe. It has no async runtime and no TLS, brings `uuid` 0.8, `getrandom` 0.2 and `serde_repr` along, and makes the program about 30 KB larger. `discord-presence` is heavier, `filthy-rich` needs an async runtime, and `discord-sdk` had its last release in 2024.
+The pipe is handled by the crate `discord-rich-presence`, pinned to one version. It opens nothing but the local pipe and needs neither an async runtime nor TLS.
 
 **Setup** (`crates/setup`). A small egui window around the setup that Velopack makes. `build.rs` puts the file named in `MCSEEDR_PAYLOAD` into the program, and `tools/package-windows.ps1` sets that variable. Without it the crate still builds, but such a setup only says that it carries no program. The window takes `theme.rs`, `widgets.rs` and `consent.rs` from `crates/ui`, so colours, buttons and sentences are the same in both. It runs Velopack's setup with `--silent`, waits, and then writes the two choices about statistics and Discord into `ui-settings.json`, where all other settings stay as they are. Any word on the command line goes to Velopack's setup without a window, and so does everything on a computer where the window cannot open.
 
-The programs carry the C runtime (`.cargo/config.toml`), because a fresh Windows does not have it. The packaging script stops if one of them asks for it again.
+The programs carry the C runtime (`.cargo/config.toml`), because a fresh Windows does not have it. The packaging script stops if the app or the command line asks for it again.
+
+## Where new code belongs
+
+| What | Where |
+| --- | --- |
+| A new version, or a type that several crates need | `crates/core` |
+| Anything read from Minecraft's files, the generator, mobs | `crates/java` |
+| Biomes and structures of the map-only versions | `crates/cubiomes` |
+| Reading a Minecraft world | `crates/saves`, which never writes |
+| Meshes, shaders, everything on the graphics card | `crates/renderer` |
+| Pictures and maps as files, downloads from Mojang | `crates/export` |
+| Panels, input, settings, updates, statistics | `crates/ui`, which generates nothing itself |
+| Commands | `crates/cli`, as a thin layer over the other crates |
+
+A change in `vendor` is the last choice, and only when the generator itself is wrong or lacks a version.
 
 ## Tools
 
@@ -170,8 +184,13 @@ The programs carry the C runtime (`.cargo/config.toml`), because a fresh Windows
 | `tools/test-update.ps1` | Updates a test copy from a server on the same computer, with `-Broken` from a damaged package |
 | `tools/tour.py` | Starts the app, visits a list of views, saves a picture and the timings of each |
 | `tools/names.py`, `tools/fetch_mappings.py` | Rebuild the name table for obfuscated versions |
-| `tools/block_tables.py` | Asks the classes of a version about its blocks and animals and writes the tables in `vendor/chunker-data`, needs a JDK |
+| `tools/block_tables.py`, `tools/tables/BlockTables.java` | Asks the classes of a version about its blocks and animals and writes the tables in `vendor/chunker-data`, needs a JDK |
 | `tools/generator_classes.py` | Writes the checksums of the generator classes of the newest releases, to compare snapshots with |
-| `tools/check-docs.py` | Checks links, pictures and the version table of the documentation |
+| `tools/check-docs.py` | Checks links, pictures, the version table and the list of crates in the documentation |
+| `tools/notices.py` | Writes the crates and their licences into `THIRD_PARTY_NOTICES.md` |
+| `tools/release-due.ps1` | Tells the workflow whether `CHANGELOG.md` holds a version to publish |
 | `tools/compare_official_chunks.py` | Compares generated chunks with region files of an official server |
+| `tools/verify-structures.py` | Checks for every version that each kind of structure is found |
+| `tools/verify-26.3.sh` | Builds the command line on Linux and tries it with 26.3: terrain, a picture and the generator tests |
+| `tools/package/README.txt` | Becomes the read-me file in the portable zip |
 | `tools/make_branding.py` | Draws every logo, icon and banner in `assets/branding`, `--check` compares them with the drawings |

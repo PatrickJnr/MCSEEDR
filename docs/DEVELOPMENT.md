@@ -14,7 +14,7 @@
 ```sh
 cargo run --release -p mcseedr-ui
 cargo test --workspace --release
-cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --all
 python tools/check-docs.py
 ```
@@ -53,6 +53,25 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 
 `python tools/tour.py [shots.json] [folder] [size]` starts the release build, visits a list of views and saves a picture of each, together with loading and frame times. `tools/tour.json` is an example. A shot can set the seed, version, camera, time, weather and panels, and can press keys and click. With `burst` it saves a series of pictures with a gliding or turning camera, to look for flicker. `rush` in a burst takes the pictures without waiting for the land to load, from the moment the world opens, to see how it arrives. During an expedition every frame of a tour lasts 1/60 of a second, `eye` puts the player at that place, `landmark` puts them near the next landmark, and `burst` moves the game on by exactly `seconds` between two pictures.
 
+## Measuring speed
+
+`tools/tour.py` prints how long each view takes to load and how long a frame takes. Run it before and after a change, with the same shots and window size. To see where the time goes, build with symbols and open the program in a sampling profiler:
+
+```sh
+cargo build --release -p mcseedr-ui --config profile.release.debug=true
+```
+
+## When something fails
+
+| Problem | Way out |
+| --- | --- |
+| `linker 'link.exe' not found` | Install the C++ build tools of Visual Studio |
+| `failed to remove file ... mcseedr-ui.exe`, access denied | Close MCSEEDR, Windows locks a running program |
+| `no usable official 26.3 server jar`, `no official 26.3 client jar` | Load that version once in the app |
+| Tests of the generator end at once | They skipped themselves, because the game files are missing |
+| Chunks look as they did before the change | Raise `CHUNK_CACHE_REVISION`, or press the button that clears the cache in the settings |
+| `THIRD_PARTY_NOTICES.md is older than Cargo.lock` | Run `python tools/notices.py` |
+
 ## New game versions
 
 1. Add the version to `crates/core/src/version.rs`.
@@ -75,11 +94,13 @@ If a change alters generated chunks on purpose, update the recorded hashes and r
 | `MCSEEDR_WINDOW_SIZE` | Window size at start, for example `1600x1000` |
 | `MCSEEDR_TELEMETRY_URL` | Server that gets the usage statistics, to test against a website on your own computer |
 | `MCSEEDR_TOUR` | Plan of a picture tour, set by `tools/tour.py` |
+| `MCSEEDR_PAYLOAD` | Read when the setup is compiled: the package it installs, set by `tools/package-windows.ps1` |
 | `MCSEEDR_TEST_FEED` | Read when the app is compiled, not when it runs: another place to look for updates, set by `tools/test-update.ps1` |
 
 ## Conventions
 
-- Do not add comments of any kind to code, including line comments, block comments, doc comments, TODOs, commented-out code or section headers. The vendored crates keep the style of their authors.
-- Make local commits only; do not push, publish releases or upload artifacts unless explicitly asked.
+- No comments in code: no line, block or doc comments, no TODOs, no section headers, no commented-out code. The vendored crates keep the style of their authors.
+- Commit messages are plain sentences in the imperative, without trailers such as `Signed-off-by`.
+- A push to `main` can publish a release, see [RELEASING.md](RELEASING.md). Work on a branch.
 - Keep generated or downloaded data out of the repository: no jars, worlds, caches or test pictures. Pictures for the documentation go to `docs/images` as JPEG.
 - Text in the app uses British spelling and plain words.

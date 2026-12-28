@@ -1,8 +1,18 @@
 # Version support
 
-The short version: Java 1.18.2 and newer can be explored in 3D, older Java versions and Bedrock have maps. [Snapshots](#java-snapshots) of Java 26.1 and newer open in 3D too.
+| Version | What MCSEEDR shows |
+| --- | --- |
+| Java 1.18.2 to 26.4.1 (23 versions) | 3D world and map of all three dimensions, structures, mobs, seed search |
+| Java Beta 1.7 to 1.17 (21 versions) | Map, structure candidates, seed search. The Nether from 1.16, the End from 1.9 |
+| Java [snapshots](#java-snapshots) since 26.1 | 3D world and map, marked as approximate |
+| Bedrock 1.18 to 1.21 | [Biome map](BEDROCK.md) of the Overworld and slime chunks |
+| Bedrock 1.16 and 1.17 | Slime chunks |
 
-The tables come from the version list in the program:
+[ACCURACY.md](ACCURACY.md) says how close the 3D worlds come to the game and how that was checked.
+
+## Every version in detail
+
+The two tables below come from the version list in the program:
 
 ```sh
 mcseedr versions --edition java --matrix
@@ -11,14 +21,15 @@ mcseedr versions --edition bedrock --matrix
 
 | Word | Meaning |
 | --- | --- |
-| Exact | Checked against the lists of the official server and identical |
-| Compatible | Made with the real rules or data of this version. [ACCURACY.md](ACCURACY.md) lists known differences |
+| Exact | The list of biomes is that of the official server. Single cells can still differ, see [ACCURACY.md](ACCURACY.md#known-differences) |
+| Compatible | Made with the real rules or data of this version |
 | Approximate | An estimate, for example whether a structure really fits at a place |
 | Unsupported | Not available. The app says so and never shows a stand-in |
 
 `chunker-worldgen` is the full generator, `cubiomes` the map library for older Java versions, `cubiomes-biomes` the same library limited to Bedrock biomes.
 
-## Java Edition
+<details>
+<summary>Java Edition, 44 versions</summary>
 
 | Version | Backend | Biomes | Terrain | Heightmaps | Caves | Structures | Structure viability | Features | Overworld | Nether | End | Slime chunks | Spawn | Block rendering |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -67,6 +78,22 @@ mcseedr versions --edition bedrock --matrix
 | 26.4 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 | 26.4.1 | chunker-worldgen | Exact | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible | Compatible |
 
+</details>
+
+<details>
+<summary>Bedrock Edition, 6 versions</summary>
+
+| Version | Backend | Biomes | Terrain | Heightmaps | Caves | Structures | Structure viability | Features | Overworld | Nether | End | Slime chunks | Spawn | Block rendering |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Bedrock 1.16 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.17 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.18 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.19 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.20 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+| Bedrock 1.21 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+
+</details>
+
 ## Java snapshots
 
 Snapshots, pre-releases and release candidates of Java 26.1 and newer open like a release. The version picker lists them under **Snapshots** after you ask Mojang for the list, and so does `mcseedr snapshots`. Older snapshots are not supported: their code has no readable names.
@@ -106,19 +133,12 @@ MCSEEDR can open the folder of a Minecraft world and use its seed, version and s
 | Java 26.1 and newer | `data/minecraft/world_gen_settings.dat`, `data.seed`. A copy of `level.dat` alone has no seed |
 | Bedrock | `level.dat`, `RandomSeed`, with the bytes in the other order and without compression |
 
-The version comes from the save too. Java 1.19.1, 1.20, 1.20.3, 1.20.5, 1.21 and 1.21.2 are not in the list, because each builds the same world as the version after it: the code and the data that make the world are the same in Mojang's files. Their worlds open as 1.19.2, 1.20.1, 1.20.4, 1.20.6, 1.21.1 and 1.21.3. For any other version MCSEEDR does not have, it takes the closest later version of the same family, for example 1.20.4 for a world from 1.20.2, and says so. Worlds from before 1.9 do not name their version. MCSEEDR guesses it from the settings in the file and says that as well.
+The version comes from the save too. Java 1.19.1, 1.20, 1.20.3, 1.20.5, 1.21 and 1.21.2 are not in the list, because each builds the same world as the version after it: the code and the data that make the world are the same in Mojang's files. Their worlds open as 1.19.2, 1.20.1, 1.20.4, 1.20.6, 1.21.1 and 1.21.3. On the command line `--version 1.20` means 1.20.6 and `--version 1.18` means 1.18.2. For any other version MCSEEDR does not have, it takes the closest later version of the same family, for example 1.20.4 for a world from 1.20.2, and says so. A world newer than every version in the list opens with the newest one. Worlds from before 1.9 do not name their version. MCSEEDR guesses it from the settings in the file and says that as well.
 
 In the versions with a 3D world, chunks that were saved are shown as they are in the save, with everything built there. This covers worlds saved by Java 1.13 or later. Versions with a map only, and Bedrock, show the places of the seed. Blocks of mods are drawn as similar blocks, and the app says how many there are.
 
-What a save cannot tell is how the rest was made. MCSEEDR builds everything that was never visited with one version, so land next to parts that were explored in an older version can meet them with a step, as in the game. World types without normal terrain, such as superflat, amplified and large biomes, open only after a warning, because MCSEEDR would show the normal terrain of the seed.
+What a save cannot tell is how the rest was made. MCSEEDR builds everything that was never visited with one version, so land next to parts that were explored in an older version can meet them with a step, as in the game. World types without normal terrain, such as superflat, amplified and large biomes, show only the saved places of the Overworld, while the Nether and the End are complete. In a version with a map only, or without saved chunks, the app warns first, because it would show the normal terrain of the seed.
 
-## Bedrock Edition
+## New versions
 
-| Version | Backend | Biomes | Terrain | Heightmaps | Caves | Structures | Structure viability | Features | Overworld | Nether | End | Slime chunks | Spawn | Block rendering |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Bedrock 1.16 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
-| Bedrock 1.17 | none | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
-| Bedrock 1.18 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
-| Bedrock 1.19 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
-| Bedrock 1.20 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
-| Bedrock 1.21 | cubiomes-biomes | Compatible | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Unsupported | Compatible | Unsupported | Unsupported | Compatible | Unsupported | Unsupported |
+A new release of Java works only after it has been added, because its generator and blocks have to be checked first. Until then its worlds open with the newest version in the list, and a snapshot opens as described above. [DEVELOPMENT.md](DEVELOPMENT.md#new-game-versions) has the steps.

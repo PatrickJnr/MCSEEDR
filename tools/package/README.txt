@@ -60,5 +60,6 @@ MCSEEDR is published under the MIT licence, see LICENSE in the folder
 "current". The licences of the libraries are in THIRD_PARTY_NOTICES.md next
 to it.
 
-No Minecraft files are part of this package. Minecraft is a trademark of
-Mojang Synergies AB. MCSEEDR is not affiliated with Mojang or Microsoft.
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG
+OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB. The few data
+tables that come from Minecraft are named in THIRD_PARTY_NOTICES.md.

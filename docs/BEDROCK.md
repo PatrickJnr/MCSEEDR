@@ -1,8 +1,8 @@
 # Bedrock Edition
 
-For Bedrock 1.18 to 1.21 MCSEEDR shows two things:
+MCSEEDR has maps for Bedrock, but no 3D worlds and no structures. For Bedrock 1.18 to 1.21 it shows two things:
 
-- **Biome map of the Overworld.** Since 1.18.30 Bedrock and Java use the same seeds and place the same biomes, so the map comes from the same code. Text seeds work as well.
+- **Biome map of the Overworld.** Bedrock and Java place the same biomes for the same seed, so the map comes from the same code. That of 1.21 has the pale garden, which Bedrock added in 1.21.50. Text seeds work as well.
 - **Slime chunks.** On Bedrock they do not depend on the seed: every world has the same pattern.
 
 A Bedrock world from this computer can be [opened like a Java world](VERSION_SUPPORT.md#opening-saves). MCSEEDR takes the seed from it and shows the map.
@@ -13,9 +13,6 @@ For Bedrock 1.16 and 1.17 the map shows slime chunks only. Their biomes come fro
 
 Bedrock is a separate game with its own code. Terrain, caves, plants, structures, the Nether and the End are generated differently, and the rules are not stored in readable data files as they are in Java. Showing a Java world under a Bedrock label would be wrong, so MCSEEDR leaves these parts out.
 
-Structure positions are a special case: some community tools can compute part of them for Bedrock. None covers all types and versions, and none could be checked against real worlds here.
+Structure positions are left out for the same reason: no source for them covers all types and versions, and none could be checked against real worlds.
 
-## What would change this
-
-- An open implementation of the Bedrock generator with a licence that allows its use, and
-- chunks from official Bedrock worlds to check it against.
+None of this is planned. It would take an open implementation of the Bedrock generator with a suitable licence, and chunks from official Bedrock worlds to check it against.

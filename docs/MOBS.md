@@ -11,14 +11,38 @@ MCSEEDR ships no mob models, textures or animations. Everything comes from the M
 3. The recording becomes an `ActorClip`: meshes, one matrix per part and frame, a sheet inside the texture atlas and a finish (cutout, blend, glow, swirl). A clip has 20 frames per second and loops without a visible seam.
 4. The renderer draws all mobs of one look with one instanced call. They cast shadows, show up in water reflections and move in step with the game clock.
 
-Opening a jar takes about 0.3 seconds and one moving clip about 30 milliseconds. Clips are made on a background thread and kept in memory; a mob stands still for a moment before it starts to move.
+Clips are made on a background thread and kept in memory; a mob stands still for a moment before it starts to move.
+
+## Coverage
+
+Mobs are drawn in the 23 versions with a 3D world, and in [snapshots](VERSION_SUPPORT.md#java-snapshots). In each of the 23, every entity type with a model has a picture. The numbers include boats, minecarts, arrows, item frames and other entities that are not mobs:
+
+| Version | Entity types drawn |
+| --- | --- |
+| 1.18.2 | 110 |
+| 1.19 and 1.19.2 | 115 |
+| 1.19.3 | 116 |
+| 1.19.4 and 1.20.1 | 120 |
+| 1.20.4 | 122 |
+| 1.20.6 and 1.21.1 | 126 |
+| 1.21.3 | 146 |
+| 1.21.4 | 145 |
+| 1.21.5 | 146 |
+| 1.21.6 to 1.21.8 | 147 |
+| 1.21.9 and 1.21.10 | 148 |
+| 1.21.11 and 26.1 | 152 |
+| 26.2 | 153 |
+| 26.3 | 156 |
+| 26.4 and 26.4.1 | 158 |
+
+From 1.21.3 on each kind of wood has a boat type of its own. `mcseedr entities` prints the number for a version, see [Command line](#command-line).
 
 ## Looks
 
 A look is the entity name with choices in brackets, for example `cow[variant=cold]`, `sheep[color=lime,baby=true]` or `zombie[head=iron_helmet,mainhand=iron_sword,walking=true]`. The choices are not written down in a table. The reader tries them on the mob and keeps those that change the picture, so each version offers exactly what it has:
 
 | Choice | Examples |
-|---|---|
+| --- | --- |
 | Kind and colour | `variant`, `color`, `markings`, `pattern`, `size`, `biome`, `job`, `level`, `wood` |
 | State | `baby`, `sitting`, `sleeping`, `angry`, `aggressive`, `sheared`, `tame`, `charged`, `open`, `rolled_up`, `cracks`, `hangs_on`, `walking` |
 | Gear | `mainhand`, `head`, `chest`, `legs`, `feet`, `body`, `saddle`, `collar`, `carried` |

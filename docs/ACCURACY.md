@@ -1,6 +1,6 @@
 # Accuracy
 
-The goal is a picture that matches the game. This page says what comes straight from the game files, what is rebuilt, how it is checked and where differences are known.
+MCSEEDR aims to show what the game would generate. This page says what comes straight from the game files, what is rebuilt, how it is checked and where differences are known.
 
 ## What comes straight from the game
 
@@ -17,11 +17,13 @@ The goal is a picture that matches the game. This page says what comes straight 
 
 ## How it is checked
 
+MCSEEDR shows 23 versions in 3D. "21 versions" below means all of them except 1.19.2 and 26.4.1, which two rows of the table compare with their neighbours. The large comparisons need the game's own files, so they were run by the author and are not part of the tests in this repository. `tools/compare_official_chunks.py` repeats the comparison with chunks of an official server.
+
 | Check | Result |
 | --- | --- |
-| Slices of two chunks saved by official servers, in each of the 21 versions | Identical |
+| Slices of two chunks saved by official servers, in each of 21 versions | Identical |
 | 240 random chunks per dimension against chunker 0.3.3, the Overworld in 26.3 and 26.4 | Identical, apart from the two points below |
-| Code of terrain features and trees, compared method by method across the jars of all 21 versions | The differences that change the world are built in |
+| Code of terrain features and trees, compared method by method across the jars of the 21 versions | The differences that change the world are built in |
 | Facts about every block state of 26.3 and 26.4, read by `tools/block_tables.py`, against the tables of chunker | Identical |
 | Animals of 4,097 new Overworld chunks and 2,469 Nether chunks in the 21 versions. The spawn, light and set-up code of each official server ran on chunks made by MCSEEDR | Same kinds, numbers, places, turns and light. Same looks and gear, apart from the point about looks below |
 | Loading of new chunks: 48 areas of 12 by 12 chunks, half in the Overworld and half in the Nether, made by MCSEEDR and then loaded by the official code of 26.4.1 | Identical in all 93,753 blocks that changed |
@@ -51,8 +53,9 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 
 **Worlds from your computer**
 
-- MCSEEDR reads the seed, the version and the spawn of a save, not its chunks. What players built, and places that an older version of the game made, are not shown.
-- It sees that mods were used but not what they change. A mod that alters the terrain can make the real world look completely different.
+- A world of a version with 3D shows the chunks saved in it, with everything that was built there. The rest comes from the seed and looks as it would in a new world. Where chunks were made by an older version of the game, the edges can show a step.
+- A world of a map-only version shows what the seed gives, not what was built.
+- In a world with mods the visited places are shown as saved, with similar blocks in place of unknown ones. Land that nobody has visited is shown without the mods, so it can look completely different in the game.
 
 **Water and lava**
 
@@ -78,7 +81,7 @@ The two points: chunker leaves out the basalt pillars of 26.3 and 26.4, MCSEEDR 
 - Up to 512 blocks the ground, trees, boulders and houses are the real ones, on columns of 1 or 2 blocks. In most of the biomes tested all 4,096 columns of an area of 64 x 64 blocks match finished chunks, in the others at least 4,047.
 - Beyond 512 blocks the Overworld has an approximate surface without caves, grass, flowers, waterfalls or mobs. Up to 1 km the trees of the game grow on it with the seed of the world, so some stand elsewhere than in the chunks. Farther away trees stand in the right density only.
 - Villages, temples, monuments, outposts and other buildings are drawn for about 4 km from their real pieces. They are plain blocks without furniture, get coarser with the distance, and sit on the approximate ground beyond 512 blocks. Up to 256 blocks they are complete. Those below the ground are left out.
-- In the End the far ground is the real one for about 2 km, and chorus plants stand where the chunks have them. From 512 blocks on they are bare stems, from 1 km on they are left out.
+- In the End the far ground is the real one for about 2 km, and chorus plants stand where the chunks have them. From 1 km on they are left out.
 - In the Nether the far rock, its caves and its lava sea are the real ones. Lava falls, ores, vines, fire, small plants and the blobs of basalt, blackstone and gravel are left out, and glowstone does not light the rock around it. The far Nether ends after 768 blocks.
 
 **Maps of other versions**

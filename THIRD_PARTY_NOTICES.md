@@ -24,7 +24,7 @@ Some facts about the game are included, because the official files do not hold t
 - `vendor/chunker-data/data/1.18.2/worldgen.zip` and `data/1.19/worldgen.zip` hold the world generation settings of these two versions as JSON files. Mojang's own data generator wrote them. Later versions carry these files in the server file, where MCSEEDR reads them.
 - The text files under `vendor/chunker-data/data` hold tables of block, item and mob properties.
 - `crates/java/src/jvm/names.txt` and `generator-classes.txt` hold the names and checksums of the classes MCSEEDR asks the official files for.
-- The pictures in `docs/images` and `assets/branding/social` were taken with MCSEEDR and show the game's blocks and mobs.
+- The pictures in `docs/images` were taken with MCSEEDR and show the game's blocks and mobs. The artwork under `assets/branding` is original.
 
 Player skins and capes that are looked up by name come from Mojang's servers and stay in the local cache.
 
