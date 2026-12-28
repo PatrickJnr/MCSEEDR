@@ -1,24 +1,34 @@
 use super::*;
-use egui::{Align2, CornerRadius, FontId, Rect, RichText, Sense, Stroke, vec2};
+use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, vec2};
 
-const CREDITS: [(&str, &str); 4] = [
+const CREDITS: [(&str, &str, &str, &str); 4] = [
     (
+        icons::GAME_CONTROLLER,
         "Game files",
-        "Textures, models and world data belong to Mojang and are not part of MCSEEDR. They are read from the official jars or your own Minecraft folder and stay on this computer.",
+        "Belong to Mojang",
+        "Textures, models and sounds belong to Mojang and are not part of MCSEEDR. They are read from the official jars or your own Minecraft folder and stay on this computer.",
     ),
     (
+        icons::MOUNTAINS,
         "World generation",
-        "chunker-worldgen for real terrain and Cubiomes for biome maps and seed searches.",
+        "chunker-worldgen and Cubiomes",
+        "chunker-worldgen builds the real terrain. Cubiomes draws the biome maps and searches for seeds.",
     ),
     (
+        icons::PACKAGE,
         "Libraries",
-        "Rust, egui and eframe, wgpu, serde, ureq, zip, png, rayon, lz4_flex, rustc-hash, rfd and the DirectX shader compiler.",
+        "Rust, egui, wgpu and more",
+        "Rust, egui and eframe, wgpu, serde, ureq, zip, png, rayon, lz4_flex, rustc-hash, rfd, rodio, Velopack and the DirectX shader compiler. The file THIRD_PARTY_NOTICES.md in the program folder has the full list with the licences.",
     ),
     (
+        icons::TEXT_AA,
         "Icons and fonts",
+        "Phosphor, Ubuntu Light and more",
         "Phosphor Icons, Ubuntu Light, Hack, Noto Emoji and emoji-icon-font.",
     ),
 ];
+
+const FORGET: &str = "statistics";
 
 pub(super) struct Quality {
     pub(super) name: &'static str,
@@ -164,10 +174,16 @@ fn theme_card(ui: &mut egui::Ui, theme: Theme, on: bool, width: f32) -> egui::Re
 fn facts(ui: &mut egui::Ui, facts: &[&str]) {
     for fact in facts {
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            note(ui, "·");
-            note(ui, *fact);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            passage(ui, "•");
+            passage(ui, *fact);
         });
+    }
+}
+
+fn link(ui: &mut egui::Ui, icon: &str, title: &str, detail: &str, address: String) {
+    if row(ui, icon, title, detail).clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(address));
     }
 }
 
@@ -595,37 +611,31 @@ impl McseedrApp {
             ui,
             format!("Both are off until you switch them on. {}", YOUNG),
         );
-        note(ui, "This is sent while the first one is on:");
-        facts(ui, &SENT);
-        ui.add(egui::Label::new(bold(NEVER_SENT, 11.5)).wrap());
-        note(ui, "This is what the server does with it:");
-        facts(ui, &STORED);
-        note(ui, STOPPING);
+        ui.spacing_mut().item_spacing.y = 4.0;
+        fold(
+            ui,
+            icons::PAPER_PLANE_TILT,
+            "What is sent",
+            "And what never is",
+            !self.prefs.telemetry,
+            |ui| {
+                facts(ui, &SENT);
+                ui.add(egui::Label::new(bold(NEVER_SENT, 12.5)).wrap());
+            },
+        );
+        fold(
+            ui,
+            icons::HARD_DRIVES,
+            "What the server keeps",
+            "Single entries for 90 days",
+            false,
+            |ui| {
+                facts(ui, &STORED);
+                passage(ui, STOPPING);
+            },
+        );
         if !self.prefs.install_id.is_empty() {
-            let id = RichText::new(&self.prefs.install_id).monospace().size(11.5);
-            ui.label("Your ID");
-            ui.add(egui::Label::new(id).wrap());
-            ui.horizontal(|ui| {
-                if btn("Copy").small().clicked(ui) {
-                    self.copy(ctx, self.prefs.install_id.clone());
-                }
-                let new = btn("New ID").tip("What was sent before stays under the old ID");
-                if new.small().enabled(!busy).clicked(ui) {
-                    self.renew_install_id();
-                }
-                let text = if busy { "Deleting" } else { "Delete my data" };
-                let delete = btn(text).tip("Also switches the statistics off");
-                if delete.small().danger().enabled(!busy).clicked(ui) {
-                    self.forget_me(ctx);
-                }
-            });
-        }
-        let page = btn("Privacy page")
-            .icon(icons::ARROW_SQUARE_OUT)
-            .tip("The same facts on the website");
-        if page.small().clicked(ui) {
-            let page = format!("{}/privacy/", WEBSITE);
-            ctx.open_url(egui::OpenUrl::new_tab(page));
+            self.install_id_rows(ui, ctx, busy);
         }
 
         section(ui, "Discord status");
@@ -633,66 +643,164 @@ impl McseedrApp {
         segments(ui, &DISCORD, &mut self.prefs.discord, Some(width));
         note(ui, self.prefs.discord.promise());
         if let Some(answer) = self.presence.answer() {
-            note(ui, &answer);
+            passage(ui, &answer);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        note(ui, NEVER_SHOWN);
-        note(
+        fold(
             ui,
-            "With several windows open, Discord shows the one that was first.",
+            icons::EYE_SLASH,
+            "What is never shown",
+            "Your position, names and files",
+            false,
+            |ui| {
+                passage(ui, NEVER_SHOWN);
+                passage(
+                    ui,
+                    "With several windows open, Discord shows the one that was first.",
+                );
+            },
         );
 
-        section(ui, "Your Minecraft worlds");
-        note(ui, WORLDS_STAY);
-
-        section(ui, "Connections");
+        section(ui, "This computer");
+        fold(
+            ui,
+            icons::FOLDER_OPEN,
+            "Your Minecraft worlds",
+            "Read only when you ask, never sent",
+            false,
+            |ui| passage(ui, WORLDS_STAY),
+        );
+        fold(
+            ui,
+            icons::GLOBE,
+            "Connections",
+            "Mojang for game files and skins",
+            false,
+            |ui| {
+                passage(
+                    ui,
+                    "MCSEEDR gets game files from Mojang, and the skin of a player when you enter a name. It contacts nobody else by itself.",
+                );
+            },
+        );
         toggle(
             ui,
             &mut self.prefs.update_on_launch,
             "Check for updates at the start",
             "Asks GitHub for the newest version. Nothing is downloaded until you choose it.",
         );
-        note(
+        link(
             ui,
-            "MCSEEDR gets game files from Mojang, and the skin of a player when you enter a name. It contacts nobody else by itself.",
+            icons::ARROW_SQUARE_OUT,
+            "Privacy page",
+            "The same facts on the website",
+            format!("{WEBSITE}/privacy/"),
         );
     }
 
-    pub(super) fn about_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.add_space(4.0);
-        self.shell.lockup(ui);
-        ui.add_space(6.0);
-        note(
-            ui,
-            format!("Version {}  ·  MIT licence", env!("CARGO_PKG_VERSION")),
-        );
-        ui.label("Created by Patrick Jr.");
-        ui.horizontal(|ui| {
-            let busy = self.updates.looking();
-            let text = if busy {
-                "Checking"
-            } else {
-                "Check for updates"
-            };
-            if btn(text).small().enabled(!busy).clicked(ui) {
-                self.check_updates(false, ctx);
+    fn install_id_rows(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, busy: bool) {
+        let id = self.prefs.install_id.clone();
+        let line = Row {
+            icon: icons::FINGERPRINT.into(),
+            title: "Your ID",
+            detail: &id,
+            on: false,
+        };
+        let (response, _) = line.show(ui, |ui| {
+            let new = icon_btn(
+                icons::ARROWS_CLOCKWISE,
+                "New ID. What was sent before stays under the old ID",
+            );
+            if new.small().enabled(!busy).clicked(ui) {
+                self.renew_install_id();
             }
-            if btn("GitHub")
-                .icon(icons::ARROW_SQUARE_OUT)
-                .small()
-                .clicked(ui)
-            {
-                ctx.open_url(egui::OpenUrl::new_tab(HOME_PAGE));
+            if icon_btn(icons::COPY, "Copy").small().clicked(ui) {
+                self.copy(ctx, id.clone());
             }
         });
-        for (title, text) in CREDITS {
-            section(ui, title);
-            note(ui, text);
+        response.on_hover_text(&id);
+        let asked = self.data.asked == Some(FORGET);
+        let line = Row {
+            icon: icons::TRASH.into(),
+            title: "Delete my data",
+            detail: match (busy, asked) {
+                (true, _) => "Deleting",
+                (_, true) => "Really delete it?",
+                _ => "Also switches the statistics off",
+            },
+            on: false,
+        };
+        let (response, _) = line.show(ui, |ui| {
+            if busy || !asked {
+                return;
+            }
+            if icon_btn(icons::X, "Keep").small().clicked(ui) {
+                self.data.asked = None;
+            }
+            if btn("Delete").small().danger().clicked(ui) {
+                self.data.asked = None;
+                self.forget_me(ctx);
+            }
+        });
+        if response.clicked() && !busy {
+            self.data.asked = Some(FORGET);
         }
-        section(ui, "Versions");
-        note(ui, all_versions_text());
-        let text = RichText::new("Not an official Minecraft product.").size(11.5);
-        ui.label(text.color(c_muted()));
+    }
+
+    pub(super) fn about_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.add_space(8.0);
+        ui.vertical_centered(|ui| {
+            self.shell.lockup(ui);
+            ui.add_space(4.0);
+            ui.label(bold(format!("Version {}", env!("CARGO_PKG_VERSION")), 13.0));
+            note(ui, "Created by Patrick Jr.  ·  MIT licence");
+        });
+        ui.add_space(6.0);
+        let busy = self.updates.looking();
+        let look = btn(if busy {
+            "Checking"
+        } else {
+            "Check for updates"
+        });
+        let look = look
+            .icon(icons::ARROWS_CLOCKWISE)
+            .width(ui.available_width());
+        if look.enabled(!busy).clicked(ui) {
+            self.check_updates(false, ctx);
+        }
+        ui.spacing_mut().item_spacing.y = 4.0;
+        link(
+            ui,
+            icons::GLOBE,
+            "Website",
+            WEBSITE.trim_start_matches("https://"),
+            WEBSITE.to_string(),
+        );
+        link(
+            ui,
+            icons::GITHUB_LOGO,
+            "GitHub",
+            "Source code and problem reports",
+            HOME_PAGE.to_string(),
+        );
+
+        section(ui, "Minecraft versions");
+        for group in version_groups() {
+            fold(ui, group.icon, &group.title, &group.range, false, |ui| {
+                passage(ui, group.names.join(", "));
+            });
+        }
+        note(ui, "Java snapshots since 26.1 open as well.");
+
+        section(ui, "Made with");
+        for (icon, title, detail, text) in CREDITS {
+            fold(ui, icon, title, detail, false, |ui| passage(ui, text));
+        }
+        ui.add_space(8.0);
+        note(
+            ui,
+            "Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft.",
+        );
     }
 }
 

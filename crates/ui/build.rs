@@ -7,7 +7,10 @@ fn main() {
         resource.set("FileDescription", "MCSEEDR World Explorer");
         resource.set("ProductName", "MCSEEDR");
         resource.set("CompanyName", "GrimTech");
-        resource.set("LegalCopyright", "Copyright © 2026 Patrick Jr. and MCSEEDR contributors");
+        resource.set(
+            "LegalCopyright",
+            "Copyright © 2026 Patrick Jr. and MCSEEDR contributors",
+        );
         resource.set("InternalName", "mcseedr-ui");
         resource.set("OriginalFilename", "mcseedr-ui.exe");
         resource.set_language(0x0809);

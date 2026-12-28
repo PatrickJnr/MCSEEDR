@@ -81,17 +81,15 @@ fn compare_summary_reports_counts_nearest_and_errors() {
 }
 
 #[test]
-fn version_list_includes_every_registered_entry() {
-    let text = all_versions_text();
-    let [java, bedrock] =
-        [Edition::Java, Edition::Bedrock].map(|edition| for_edition(edition).count());
-    let start = format!("{} entries: Java {java}", java + bedrock);
-    assert!(text.starts_with(&start), "{text}");
-    assert!(text.contains(&format!("Bedrock {bedrock}")), "{text}");
-    for entry in for_edition(Edition::Java).chain(for_edition(Edition::Bedrock)) {
-        assert!(text.contains(entry.id), "missing {}", entry.id);
-    }
-    assert_eq!(text.matches(',').count(), java + bedrock - 2);
+fn version_groups_hold_every_registered_entry() {
+    let groups = version_groups();
+    let shown: Vec<&String> = groups.iter().flat_map(|group| &group.names).collect();
+    let known = for_edition(Edition::Java).count() + for_edition(Edition::Bedrock).count();
+    assert_eq!(shown.len(), known);
+    let ranges = groups.each_ref().map(|group| group.range.as_str());
+    let newest = mcseedr_core::DEFAULT_JAVA_VERSION;
+    assert_eq!(ranges[0], format!("1.18.2 to {newest}"));
+    assert_eq!(ranges[1..], ["Beta 1.7 to 1.17", "1.16 to 1.21"]);
 }
 
 #[test]

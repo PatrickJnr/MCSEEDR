@@ -136,19 +136,39 @@ pub(super) fn pretty(name: &str) -> String {
     out
 }
 
-pub(super) fn all_versions_text() -> String {
-    let java: Vec<&str> = for_edition(Edition::Java).map(|entry| entry.id).collect();
-    let bedrock: Vec<&str> = for_edition(Edition::Bedrock)
-        .map(|entry| entry.id)
-        .collect();
-    format!(
-        "{} entries: Java {} ({}); Bedrock {} ({}). Java snapshots since 26.1 open as well.",
-        java.len() + bedrock.len(),
-        java.len(),
-        java.join(", "),
-        bedrock.len(),
-        bedrock.join(", ")
-    )
+pub(super) struct VersionGroup {
+    pub(super) icon: &'static str,
+    pub(super) title: String,
+    pub(super) range: String,
+    pub(super) names: Vec<String>,
+}
+
+pub(super) fn version_groups() -> [VersionGroup; 3] {
+    let group = |icon, name: &str, edition, terrain| {
+        let names: Vec<String> = for_edition(edition)
+            .filter(|entry| is_terrain(entry) == terrain)
+            .map(|entry| version_name(edition, entry.id).replace('b', "Beta "))
+            .collect();
+        VersionGroup {
+            icon,
+            title: format!("{name}: {} versions", names.len()),
+            range: match names.as_slice() {
+                [oldest, .., newest] => format!("{oldest} to {newest}"),
+                _ => names.concat(),
+            },
+            names,
+        }
+    };
+    [
+        group(icons::CUBE, "Java in 3D", Edition::Java, true),
+        group(icons::MAP_TRIFOLD, "Java as a map", Edition::Java, false),
+        group(
+            icons::DEVICE_MOBILE,
+            "Bedrock as a map",
+            Edition::Bedrock,
+            false,
+        ),
+    ]
 }
 
 pub(super) fn edition_short(edition: Edition) -> &'static str {

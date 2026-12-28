@@ -708,6 +708,61 @@ pub(super) fn row(ui: &mut Ui, icon: &str, title: &str, detail: &str) -> Respons
     line.show(ui, |_| ()).0
 }
 
+pub(super) fn fold(
+    ui: &mut Ui,
+    icon: &str,
+    title: &str,
+    detail: &str,
+    open_at_first: bool,
+    body: impl FnOnce(&mut Ui),
+) {
+    let id = ui.make_persistent_id(("fold", title));
+    let mut open = ui.data_mut(|data| *data.get_temp_mut_or(id, open_at_first));
+    let card = egui::Frame::new().fill(c_card());
+    card.corner_radius(CornerRadius::same(RADIUS_SMALL))
+        .show(ui, |ui| {
+            let head = Row {
+                icon: icon.into(),
+                title,
+                detail,
+                on: false,
+            };
+            let (response, _) = head.show(ui, |ui| {
+                let caret = if open {
+                    icons::CARET_DOWN
+                } else {
+                    icons::CARET_RIGHT
+                };
+                ui.label(RichText::new(caret).size(14.0).color(c_muted()));
+            });
+            if response.clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
+            response
+                .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, title));
+            if open {
+                let inside = egui::Margin {
+                    left: 12,
+                    right: 12,
+                    top: 4,
+                    bottom: 12,
+                };
+                egui::Frame::new().inner_margin(inside).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    body(ui);
+                });
+            }
+        });
+}
+
+pub(super) fn passage(ui: &mut Ui, text: impl Into<String>) {
+    let color = mix_color(c_text(), c_muted(), 0.35);
+    let text = RichText::new(text).size(12.5).color(color);
+    ui.add(egui::Label::new(text).wrap());
+}
+
 pub(super) fn line(ui: &mut Ui, icon: Glyph, label: &str, side: &str, on: bool) -> Response {
     let size = egui::vec2(ui.available_width(), 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
