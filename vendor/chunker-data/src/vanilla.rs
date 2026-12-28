@@ -1,7 +1,8 @@
 //! Locating the vanilla server jar for a version.
 //!
-//! chunker-worldgen never redistributes Mojang data. At runtime it reads the built-in data pack straight
-//! from the server jar that already sits next to the world (vanilla, Paper, Purpur, ...), from a
+//! Only the world generation settings of 1.18.2 and 1.19 are part of this crate, because the server jars
+//! of these versions do not hold them. For every other version the crate reads the built-in data pack at
+//! runtime from the server jar that already sits next to the world (vanilla, Paper, Purpur, ...), from a
 //! local cache, or downloads the official jar from Mojang's servers.
 
 use std::fs;

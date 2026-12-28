@@ -72,8 +72,18 @@ def check_version_matrix():
         failures.append(f"VERSION_SUPPORT.md has {rows} matrix rows but registry has {entries} entries")
 
 
+def check_notices():
+    lock = set(re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"\nsource', (ROOT / "Cargo.lock").read_text(encoding="utf-8")))
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    listed = re.findall(r"(?m)^\| `([^`]+)` \| (\d[^ ]*) \|", notices)
+    stale = [f"{name} {version}" for name, version in listed if (name, version) not in lock]
+    if stale or not listed:
+        failures.append(f"THIRD_PARTY_NOTICES.md is older than Cargo.lock, run tools/notices.py: {', '.join(stale)}")
+
+
 def main():
     check_links()
+    check_notices()
     check_csv_headers()
     check_version_matrix()
     if failures:
